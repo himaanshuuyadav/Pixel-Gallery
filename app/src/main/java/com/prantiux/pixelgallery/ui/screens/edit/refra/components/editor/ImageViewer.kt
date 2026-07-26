@@ -11,6 +11,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -287,8 +289,17 @@ fun ImageViewer(
         AnimatedVisibility(
             modifier = Modifier.fillMaxSize(),
             visible = resizedBitmap != null && cropState.showCropper,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(250)) + scaleIn(
+                initialScale = 0.9f, 
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow
+                )
+            ),
+            exit = fadeOut(tween(200)) + scaleOut(
+                targetScale = 0.9f,
+                animationSpec = tween(200)
+            )
         ) {
             val bitmap = currentImage ?: return@AnimatedVisibility
             val previewBitmap = remember(bitmap) {

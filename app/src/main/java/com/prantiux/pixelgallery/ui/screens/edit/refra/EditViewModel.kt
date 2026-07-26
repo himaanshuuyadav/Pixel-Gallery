@@ -201,7 +201,33 @@ class EditViewModel : ViewModel() {
         return applyColorMatrix(base, matrix.values)
     }
 
-    /** Bake the composed matrix into a real bitmap checkpoint */
+    private fun enforceUndoLimit() {
+        val maxStates = 5
+        // Remove oldest from redoStack if it exceeds limit
+        while (redoStack.size > maxStates) {
+            val entry = redoStack.removeAt(0)
+            val b = entry.first
+            if (b != null && b != _originalBitmap.value && b != _currentBitmap.value && b != _targetBitmap.value) {
+                b.recycle()
+            }
+            if (_redoAdjustments.value.isNotEmpty()) {
+                _redoAdjustments.value = _redoAdjustments.value.drop(1)
+            }
+        }
+        
+        // Remove oldest from undo stack (keeping index 0 as original base)
+        while (bitmaps.size > maxStates + 1) {
+            val entry = bitmaps.removeAt(1)
+            val b = entry.first
+            if (b != null && b != _originalBitmap.value && b != _currentBitmap.value && b != _targetBitmap.value) {
+                b.recycle()
+            }
+            if (_appliedAdjustments.value.isNotEmpty()) {
+                _appliedAdjustments.value = _appliedAdjustments.value.drop(1)
+            }
+        }
+    }
+
     private suspend fun flattenComposedMatrix() {
         val matrix = _previewMatrix.value ?: return
         val base = lastRealBitmap() ?: return
@@ -211,6 +237,7 @@ class EditViewModel : ViewModel() {
         // Remove all trailing null-bitmap entries and replace with one real bitmap
         repeat(trailing.size) { bitmaps.removeAt(bitmaps.lastIndex) }
         bitmaps.add(flattened to null) // null adjustment = flatten checkpoint
+        enforceUndoLimit()
         _currentBitmap.value = flattened
         _targetBitmap.value = flattened
         // Clear preview on Main so the UI renders the flattened bitmap first
@@ -365,18 +392,25 @@ class EditViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val bitmap = Glide.with(context)
                 .asBitmap()
-                .load(activeMedia.value)
-                .skipMemoryCache(true)
-                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .load(_uri.value)
                 .submit()
                 .get()
-            _originalBitmap.value = bitmap
-            _targetBitmap.value = bitmap
-            if (_currentBitmap.value == null) {
+                
+            withContext(Dispatchers.Main) {
+                _originalBitmap.value = bitmap
                 _currentBitmap.value = bitmap
+                _targetBitmap.value = bitmap
+                bitmaps.clear()
+                redoStack.clear()
+                _appliedAdjustments.value = emptyList()
+                _redoAdjustments.value = emptyList()
+                bitmaps.add(0, bitmap to null)
+                
+                // Keep history clean initially
+                _canUndo.value = false
+                _canRedo.value = false
+                _isSaving.value = false
             }
-            bitmaps.add(0, bitmap to null)
-            _isSaving.value = false
         }
     }
 
@@ -410,6 +444,7 @@ class EditViewModel : ViewModel() {
                 }
 
                 updateUndoRedoState()
+                enforceUndoLimit()
             }
         }
     }
@@ -429,6 +464,7 @@ class EditViewModel : ViewModel() {
                 _targetBitmap.value = _currentBitmap.value
                 _previewMatrix.value = null
                 updateUndoRedoState()
+                enforceUndoLimit()
             }
         }
     }
@@ -496,8 +532,7 @@ class EditViewModel : ViewModel() {
                 is ImageFilter -> filters.filterNot { it is ImageFilter }
                 else -> filters
             }
-            _appliedAdjustments.value = adjustmentsWithout + adjustment
-
+            
             // Always create a new bitmap (original behaviour)
             _currentBitmap.value?.let {
                 if (adjustment is ImageFilter) {
@@ -517,12 +552,6 @@ class EditViewModel : ViewModel() {
 
                 val newBitmap = adjustment.apply(baseBitmap)
                 // No-op guard: drop adjustments that produce no visible change so the tool icon
-                // stops showing as "modified" (#957) and identical actions don't stack on the
-                // undo/revert history (#961). A variable filter scrubbed back to its default
-                // value is treated as a no-op directly: pixel comparison alone is unreliable
-                // because some filters aren't perfectly pixel-identical at their default and,
-                // when this is the only filter, the base falls back to the already-filtered
-                // bitmap. Falling back to adjustmentsWithout removes the filter entirely.
                 val isDefaultVariableFilter = adjustment is VariableFilter &&
                         kotlin.math.abs(adjustment.value - adjustment.defaultValue) < 1e-4f
                 if (isDefaultVariableFilter || newBitmap.sameAs(baseBitmap)) {
@@ -539,13 +568,22 @@ class EditViewModel : ViewModel() {
                     _isProcessing.value = false
                     return@launch
                 }
-                _currentBitmap.value = newBitmap
-                if (adjustment !is ImageFilter) {
+            
+                withContext(Dispatchers.Main) {
+                    redoStack.clear()
+                    _redoAdjustments.value = emptyList()
+
+                    _appliedAdjustments.value = adjustmentsWithout + adjustment
+                    _currentBitmap.value = newBitmap
                     _targetBitmap.value = newBitmap
+                    bitmaps.add(newBitmap to adjustment)
+                    
+                    enforceUndoLimit()
+                    updateUndoRedoState()
+                    _isProcessing.value = false
+                    _canOverride.value = true
                 }
-                bitmaps.add(newBitmap to adjustment)
-                // Clear previews on Main after bitmap is set, so the UI
-                // renders the new bitmap before the preview overlay disappears
+                
                 withContext(Dispatchers.Main) {
                     _previewMatrix.value = null
                     if (adjustment is Rotate) {
@@ -982,9 +1020,6 @@ class EditViewModel : ViewModel() {
                     }
                     
                     viewModelScope.launch(Dispatchers.Main) {
-                        // Small delay to allow MediaContentObserver and Room DB to sync
-                        // so the gallery overlay updates instantly when we return
-                        kotlinx.coroutines.delay(600)
                         _isSaving.value = false
                         onSuccess()
                     }

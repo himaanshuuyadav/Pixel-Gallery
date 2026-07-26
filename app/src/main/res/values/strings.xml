@@ -41,4 +41,5 @@
     <string name="editor_add_or_select_text">Add or select a text to change color</string>
     <string name="editor_type_something">Type something</string>
     <string name="editor_remove">Remove</string>
+    <string name="editor_eraser">Eraser</string>
 </resources>

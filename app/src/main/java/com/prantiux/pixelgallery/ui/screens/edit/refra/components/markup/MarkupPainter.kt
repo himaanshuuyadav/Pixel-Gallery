@@ -602,7 +602,10 @@ fun MarkupPainter(
                         drawPath(
                             path = selPath,
                             color = Color.White.copy(alpha = 0.7f),
-                            style = Stroke(width = 2f)
+                            style = Stroke(
+                                width = 2f,
+                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                            )
                         )
                         // Delete handle at top-left (white circle with X)
                         val handleRadius = 28f

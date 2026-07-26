@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1031,27 +1032,27 @@ fun EditScreen2(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                            IconButton(
+                            // Cancel / Clear button
+                            androidx.compose.material3.Surface(
                                 onClick = {
                                     clearDrawing()
                                     navController.popBackStack()
                                 },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        shape = CircleShape
-                                    )
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.size(width = 64.dp, height = 48.dp)
                             ) {
-                                FontIcon(
-                                    unicode = FontIcons.Close,
-                                    size = 24.sp,
-                                    contentDescription = "Cancel markup",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = FontIcons.Close,
+                                        fontFamily = com.prantiux.pixelgallery.ui.icons.MaterialSymbolsRounded,
+                                        fontSize = 24.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
 
+                            // Center tools (Undo / Redo / Add Text)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1059,72 +1060,61 @@ fun EditScreen2(
                                 val undoEnabled by rememberedDerivedState(paths) { paths.isNotEmpty() }
                                 IconButton(
                                     onClick = undoLastPath,
-                                    enabled = undoEnabled
+                                    enabled = undoEnabled,
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     FontIcon(
                                         unicode = FontIcons.Undo,
                                         size = 24.sp,
                                         contentDescription = "Undo",
-                                        tint = if (undoEnabled) Color.White else Color.White.copy(alpha = 0.3f),
-                                        modifier = Modifier.size(20.dp)
+                                        tint = if (undoEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                                     )
                                 }
 
                                 if (drawMode == DrawMode.Text) {
-                                    TextButton(onClick = onRequestTextInput) {
+                                    IconButton(
+                                        onClick = onRequestTextInput,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
                                         FontIcon(
                                             unicode = FontIcons.Add,
                                             size = 24.sp,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Add text",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = Color.White
+                                            contentDescription = "Add Text",
+                                            tint = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
-                                } else {
-                                    Text(
-                                        text = "Markup",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = Color.White
-                                    )
                                 }
 
                                 val redoEnabled by rememberedDerivedState(pathsUndone) { pathsUndone.isNotEmpty() }
                                 IconButton(
                                     onClick = redoLastPath,
-                                    enabled = redoEnabled
+                                    enabled = redoEnabled,
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     FontIcon(
                                         unicode = FontIcons.Redo,
                                         size = 24.sp,
                                         contentDescription = "Redo",
-                                        tint = if (redoEnabled) Color.White else Color.White.copy(alpha = 0.3f),
-                                        modifier = Modifier.size(20.dp)
+                                        tint = if (redoEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                                     )
                                 }
                             }
 
-                            IconButton(
+                            // Apply button
+                            androidx.compose.material3.Surface(
                                 onClick = { requestMarkupApply = true },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = CircleShape
-                                    )
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(width = 64.dp, height = 48.dp)
                             ) {
-                                FontIcon(
-                                    unicode = FontIcons.Check,
-                                    size = 24.sp,
-                                    contentDescription = "Apply markup",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = FontIcons.Check,
+                                        fontFamily = com.prantiux.pixelgallery.ui.icons.MaterialSymbolsRounded,
+                                        fontSize = 24.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         }
                     }

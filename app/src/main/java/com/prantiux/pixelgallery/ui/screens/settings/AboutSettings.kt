@@ -15,6 +15,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.prantiux.pixelgallery.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,7 +60,7 @@ fun AboutSettings(
         DeveloperCard(
             name = "Prantiux",
             onGithubClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com"))
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/himaanshuuyadav"))
                 context.startActivity(intent)
             },
             onWebsiteClick = {
@@ -68,7 +71,28 @@ fun AboutSettings(
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://whatsapp.com"))
                 context.startActivity(intent)
             },
-            shape = if (developerModeEnabled) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+            shape = RoundedCornerShape(8.dp)
+        )
+
+        AboutActionCard(
+            title = "Check for updates",
+            subtitle = "App is up to date",
+            iconUnicode = FontIcons.Refresh,
+            shape = RoundedCornerShape(8.dp),
+            onClick = {
+                Toast.makeText(context, "Checking for updates...", Toast.LENGTH_SHORT).show()
+            }
+        )
+
+        AboutActionCard(
+            title = "View repository",
+            subtitle = "Source code on GitHub",
+            iconUnicode = FontIcons.Settings,
+            shape = if (developerModeEnabled) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+            onClick = {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/himaanshuuyadav/Pixel-Gallery"))
+                context.startActivity(intent)
+            }
         )
 
         if (developerModeEnabled) {
@@ -123,19 +147,15 @@ fun AppInfoCard(
                 .fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
+            Box(
                 modifier = Modifier.size(64.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    FontIcon(
-                        unicode = FontIcons.Image,
-                        contentDescription = null,
-                        size = 32.sp,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "App Logo",
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             Spacer(modifier = Modifier.width(20.dp))
@@ -280,7 +300,7 @@ fun AboutActionCard(
                 if (subtitle.isNotEmpty()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

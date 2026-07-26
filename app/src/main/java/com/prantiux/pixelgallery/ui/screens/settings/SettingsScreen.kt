@@ -39,14 +39,7 @@ fun SettingsScreen(
     onNavigateToDebug: () -> Unit = {},
     onBackClick: () -> Unit = {}
 ) {
-    // Get current grid type
-    val currentGridType by viewModel.gridType.collectAsState()
-    val gridTypeText = when (currentGridType) {
-        com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> "Day · 3"
-        com.prantiux.pixelgallery.viewmodel.GridType.DAY_4 -> "Day · 4"
-        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6 -> "Month · 6"
-        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> "Month · 9"
-    }
+    // Subtitles are now descriptive lists like Zenith
     
     SubPageScaffold(
         title = "Settings",
@@ -61,49 +54,49 @@ fun SettingsScreen(
             SettingsGroup {
                 GroupedSettingItem(
                     title = "Layout",
-                    subtitle = gridTypeText,
+                    subtitle = "Grid size, spacing, card style",
                     iconUnicode = FontIcons.GridView,
                     position = SettingPosition.TOP,
                     onClick = onNavigateToGridType
                 )
                 GroupedSettingItem(
                     title = "Photos view",
-                    subtitle = "Choose folders to show",
+                    subtitle = "Included folders, hidden albums, sorting",
                     iconUnicode = FontIcons.Folder,
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToGalleryView
                 )
                 GroupedSettingItem(
                     title = "Theme",
-                    subtitle = "System default",
+                    subtitle = "Dark mode, accent colors, pure black",
                     iconUnicode = FontIcons.Palette,
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToTheme
                 )
                 GroupedSettingItem(
                     title = "Previews",
-                    subtitle = "Thumbnail and media settings",
+                    subtitle = "Autoplay videos, thumbnail quality, EXIF info",
                     iconUnicode = FontIcons.Image,
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToPreviews
                 )
                 GroupedSettingItem(
                     title = "Gestures",
-                    subtitle = "Swipe and tap controls",
+                    subtitle = "Swipe to dismiss, double tap to zoom",
                     iconUnicode = FontIcons.SwipeDown,
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToGestures
                 )
                 GroupedSettingItem(
                     title = "Playback",
-                    subtitle = "Video and audio settings",
+                    subtitle = "Loop video, auto-mute, playback controls",
                     iconUnicode = FontIcons.PlayArrow,
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToPlayback
                 )
                 GroupedSettingItem(
                     title = "Viewing",
-                    subtitle = "Display and zoom preferences",
+                    subtitle = "Max brightness, immersive mode, rotation",
                     iconUnicode = FontIcons.ZoomIn,
                     position = SettingPosition.BOTTOM,
                     onClick = { /* TODO */ }
@@ -122,21 +115,21 @@ fun SettingsScreen(
             SettingsGroup {
                 GroupedSettingItem(
                     title = "Storage",
-                    subtitle = "Manage space and cache",
+                    subtitle = "Clear cache, trash bin, recycle period",
                     iconUnicode = FontIcons.Storage,
                     position = SettingPosition.TOP,
                     onClick = { /* TODO */ }
                 )
                 GroupedSettingItem(
                     title = "Hidden",
-                    subtitle = "Hidden albums and items",
+                    subtitle = "Hidden albums, pin protection, biometrics",
                     iconUnicode = FontIcons.VisibilityOff,
                     position = SettingPosition.MIDDLE,
                     onClick = { /* TODO */ }
                 )
                 GroupedSettingItem(
                     title = "Performance",
-                    subtitle = "Optimize app performance",
+                    subtitle = "Animation speed, hardware acceleration",
                     iconUnicode = FontIcons.Settings,
                     position = SettingPosition.BOTTOM,
                     onClick = { /* TODO */ }
@@ -235,7 +228,7 @@ internal fun GroupedSettingItem(
                 if (subtitle.isNotBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                     )
@@ -320,7 +313,7 @@ internal fun GroupedSettingToggle(
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant 
                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                 )

@@ -119,9 +119,7 @@ fun ImageCropper(
 
         with(LocalDensity.current) {
             imageWidthPx = imageWidth.roundToPx()
-            imageHeightPx =
-                imageHeight.roundToPx() - if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT) 0
-                else WindowInsets.navigationBars.getBottom(LocalDensity.current)
+            imageHeightPx = imageHeight.roundToPx()
             containerWidth = containerWidthPx.toDp()
             containerHeight = containerHeightPx.toDp()
         }

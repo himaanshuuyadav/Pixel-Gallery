@@ -178,6 +178,156 @@ class MediaRepository(private val context: Context) {
         }
     }.flowOn(Dispatchers.IO)
 
+    suspend fun fetchInitialFastBatch(limit: Int = 250): List<MediaItem> = withContext(Dispatchers.IO) {
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = mutableListOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.BUCKET_ID,
+            MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Files.FileColumns.WIDTH,
+            MediaStore.Files.FileColumns.HEIGHT,
+            MediaStore.Video.Media.DURATION,
+            "datetaken"
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            projection.add(MediaStore.MediaColumns.DATA)
+        }
+
+        val mediaTypeSelection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?)"
+        val visibilitySelection = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                "${MediaStore.MediaColumns.IS_PENDING} = 0"
+            }
+            else -> null
+        }
+
+        val selection = if (visibilitySelection != null) {
+            "$mediaTypeSelection AND $visibilitySelection"
+        } else {
+            mediaTypeSelection
+        }
+
+        val selectionArgs = arrayOf(
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+        )
+
+        val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
+        val batch = ArrayList<MediaItem>(limit)
+
+        try {
+            val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val queryArgs = android.os.Bundle().apply {
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                    putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder)
+                    // Use limit to heavily optimize the initial query
+                    putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+                }
+                context.contentResolver.query(collection, projection.toTypedArray(), queryArgs, null)
+            } else {
+                context.contentResolver.query(
+                    collection,
+                    projection.toTypedArray(),
+                    selection,
+                    selectionArgs,
+                    "$sortOrder LIMIT $limit"
+                )
+            }
+
+            cursor?.use { c ->
+                val idColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val dateColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+                val sizeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val mimeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+                val bucketIdColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_ID)
+                val bucketNameColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME)
+                val mediaTypeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val widthColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.WIDTH)
+                val heightColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.HEIGHT)
+                val durationColumn = c.getColumnIndex(MediaStore.Video.Media.DURATION)
+                val dateTakenColumn = c.getColumnIndex("datetaken")
+                val relativePathColumn = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val dataColumn = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                } else {
+                    -1
+                }
+
+                while (c.moveToNext() && batch.size < limit) {
+                    val id = c.getLong(idColumn)
+                    val name = c.getString(nameColumn) ?: ""
+                    val rawDateAdded = c.getLong(dateColumn)
+                    val dateTaken = if (dateTakenColumn >= 0) c.getLong(dateTakenColumn) else 0L
+                    val dateAdded = if (dateTaken > 0) dateTaken / 1000 else rawDateAdded
+                    val size = c.getLong(sizeColumn)
+                    val mimeType = c.getString(mimeColumn) ?: ""
+                    val bucketId = c.getString(bucketIdColumn) ?: "unknown"
+                    val bucketName = c.getString(bucketNameColumn) ?: "Unknown"
+                    val mediaType = c.getInt(mediaTypeColumn)
+                    val isVideo = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                    val width = c.getInt(widthColumn)
+                    val height = c.getInt(heightColumn)
+                    val duration = if (durationColumn >= 0 && isVideo) c.getLong(durationColumn) else 0L
+                    val relativePath = if (relativePathColumn >= 0) c.getString(relativePathColumn) else null
+                    val legacyPath = if (dataColumn >= 0) c.getString(dataColumn) else null
+                    val path = buildMediaPath(relativePath, legacyPath, name)
+
+                    val contentUri = if (isVideo) {
+                        val videoCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        } else {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        }
+                        ContentUris.withAppendedId(videoCollection, id)
+                    } else {
+                        val imageCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        } else {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        }
+                        ContentUris.withAppendedId(imageCollection, id)
+                    }
+
+                    batch.add(
+                        MediaItem(
+                            id = id,
+                            uri = contentUri,
+                            displayName = name,
+                            dateAdded = dateAdded,
+                            size = size,
+                            mimeType = mimeType,
+                            bucketId = bucketId,
+                            bucketName = bucketName,
+                            isVideo = isVideo,
+                            duration = duration,
+                            width = width,
+                            height = height,
+                            path = path,
+                            latitude = null,
+                            longitude = null
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e(GALLERY_PERF_TAG, "Error fetching fast batch", e)
+        }
+        return@withContext batch
+    }
+
     suspend fun getMediaItemByUri(uri: Uri): MediaItem? = withContext(Dispatchers.IO) {
         val projection = mutableListOf(
             MediaStore.Files.FileColumns._ID,

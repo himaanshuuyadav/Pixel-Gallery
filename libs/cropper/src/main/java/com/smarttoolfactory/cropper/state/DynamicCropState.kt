@@ -184,41 +184,44 @@ class DynamicCropState internal constructor(
     }
 
     override suspend fun onUp(change: PointerInputChange) = coroutineScope {
-        if (touchRegion != TouchRegion.None) {
+        val region = touchRegion
+        touchRegion = TouchRegion.None
 
-            // Resizing/moving the crop box with a handle no longer zooms the image to fit the
-            // selection (the old one-way zoom-in felt klunky and could not be zoomed back out).
-            // Constrain the crop box to the *visible image* (intersection of the container and
-            // the image draw area), not just the container. Previously a box dragged past the
-            // image edge - common when the image is letterboxed and the draw area is smaller than
-            // the container - made animateTransformationToOverlayBounds() zoom the image in to
-            // cover the oversized box. Clamping the overlay to the image first means no zoom-in is
-            // ever required, so the crop box behaves like a plain selection rectangle (#956).
-            val imageBounds = Rect(
-                left = maxOf(rectBounds.left, drawAreaRect.left),
-                top = maxOf(rectBounds.top, drawAreaRect.top),
-                right = minOf(rectBounds.right, drawAreaRect.right),
-                bottom = minOf(rectBounds.bottom, drawAreaRect.bottom)
-            )
-            val clampedOverlay = calculateOverlayRectInBounds(imageBounds, overlayRect)
-            if (clampedOverlay != overlayRect) {
+        try {
+            if (region != TouchRegion.None) {
 
-                // Animate overlay to new bounds inside the visible image
-                rectTemp = clampedOverlay
-                animateOverlayRectTo(rectTemp)
+                // Resizing/moving the crop box with a handle no longer zooms the image to fit the
+                // selection (the old one-way zoom-in felt klunky and could not be zoomed back out).
+                // Constrain the crop box to the *visible image* (intersection of the container and
+                // the image draw area), not just the container. Previously a box dragged past the
+                // image edge - common when the image is letterboxed and the draw area is smaller than
+                // the container - made animateTransformationToOverlayBounds() zoom the image in to
+                // cover the oversized box. Clamping the overlay to the image first means no zoom-in is
+                // ever required, so the crop box behaves like a plain selection rectangle (#956).
+                val imageBounds = Rect(
+                    left = maxOf(rectBounds.left, drawAreaRect.left),
+                    top = maxOf(rectBounds.top, drawAreaRect.top),
+                    right = minOf(rectBounds.right, drawAreaRect.right),
+                    bottom = minOf(rectBounds.bottom, drawAreaRect.bottom)
+                )
+                val clampedOverlay = calculateOverlayRectInBounds(imageBounds, overlayRect)
+                if (clampedOverlay != overlayRect) {
+
+                    // Animate overlay to new bounds inside the visible image
+                    rectTemp = clampedOverlay
+                    animateOverlayRectTo(rectTemp)
+                }
+
+                // Pan the image so it keeps covering the (now in-bounds) overlay. Because the overlay
+                // already fits within the image draw area, this no longer zooms in.
+                animateTransformationToOverlayBounds(overlayRect, true)
+
+                // Update image draw area after animating pan, zoom or rotation is completed
+                drawAreaRect = updateImageDrawRectFromTransformation()
             }
-
-            // Pan the image so it keeps covering the (now in-bounds) overlay. Because the overlay
-            // already fits within the image draw area, this no longer zooms in.
-            animateTransformationToOverlayBounds(overlayRect, true)
-
-            // Update image draw area after animating pan, zoom or rotation is completed
-            drawAreaRect = updateImageDrawRectFromTransformation()
-
-            touchRegion = TouchRegion.None
+        } finally {
+            gestureInvoked = false
         }
-
-        gestureInvoked = false
     }
 
     override suspend fun onGesture(

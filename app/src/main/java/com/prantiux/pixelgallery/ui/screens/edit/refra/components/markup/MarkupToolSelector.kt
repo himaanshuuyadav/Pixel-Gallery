@@ -23,7 +23,7 @@ fun MarkupToolSelector(
     onToolClick: (MarkupItems) -> Unit = {}
 ) {
     val tools = remember {
-        listOf(MarkupItems.Stylus, MarkupItems.Highlighter, MarkupItems.Text)
+        listOf(MarkupItems.Stylus, MarkupItems.Highlighter, MarkupItems.Text, MarkupItems.Eraser)
     }
 
     val padding = remember(isSupportingPanel) {

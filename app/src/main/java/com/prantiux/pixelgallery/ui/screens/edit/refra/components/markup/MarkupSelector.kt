@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,12 +30,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -135,6 +141,7 @@ private fun MarkupSelectorPhone(
             val isPen = drawMode == DrawMode.Draw && drawType == DrawType.Stylus
             val isHighlighter = drawMode == DrawMode.Draw && drawType == DrawType.Highlighter
             val isText = drawMode == DrawMode.Text
+            val isEraser = drawMode == DrawMode.Erase
             // Pen tab
             Text(
                 text = stringResource(R.string.editor_pen),
@@ -185,6 +192,21 @@ private fun MarkupSelectorPhone(
                     }
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             )
+            // Eraser tab
+            Text(
+                text = stringResource(R.string.editor_eraser),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (isEraser) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 14.sp
+                ),
+                color = if (isEraser) Color.White else Color.White.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        setDrawMode(DrawMode.Erase)
+                    }
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+            )
         }
 
         val isText = drawMode == DrawMode.Text
@@ -207,16 +229,17 @@ private fun MarkupSelectorPhone(
             currentPathProperty.color.copy(alpha = 1f)
         }
 
-        // Color dots row in dark rounded container
+        // Color dots row in pill-shaped container
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
+                .height(48.dp)
                 .background(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(24.dp)
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+                    shape = CircleShape
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Tool icon reflecting the current tool
@@ -227,7 +250,7 @@ private fun MarkupSelectorPhone(
                 modifier = Modifier.size(20.dp)
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             if (isText && !textColorsEnabled) {
                 // Hint text when no text is selected
@@ -251,32 +274,55 @@ private fun MarkupSelectorPhone(
                         .weight(1f)
                         .horizontalFadingEdge(0.06f)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Spacer(modifier = Modifier.width(4.dp))
                     presetColors.forEach { color ->
                         val isSelected = effectiveColor == color ||
                                 (color == Color(0xFF1A1A1A) && effectiveColor == Color.Black)
+                        
+                        var isPressed by remember { mutableStateOf(false) }
+                        val scale by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (isPressed) 0.85f else 1f,
+                            animationSpec = androidx.compose.animation.core.spring(
+                                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+                            ),
+                            label = "colorScale"
+                        )
+                        
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
                                 .then(
                                     if (isSelected) Modifier.border(2.dp, Color.White, CircleShape)
                                     else Modifier
                                 )
-                                .padding(3.dp)
+                                .padding(4.dp)
                                 .background(color = color, shape = CircleShape)
                                 .clip(CircleShape)
-                                .clickable {
-                                    if (isText && selectedTextIndex in textAnnotations.indices) {
-                                        // Change selected text annotation's color
-                                        val updated = textAnnotations.toMutableList()
-                                        updated[selectedTextIndex] = updated[selectedTextIndex].copy(color = color)
-                                        onTextAnnotationsChange(updated)
-                                    } else {
-                                        setCurrentPathProperty(currentPathProperty.copy(color = color))
-                                    }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            isPressed = true
+                                            try { awaitRelease() } finally { isPressed = false }
+                                        },
+                                        onTap = {
+                                            if (isText && selectedTextIndex in textAnnotations.indices) {
+                                                // Change selected text annotation's color
+                                                val updated = textAnnotations.toMutableList()
+                                                updated[selectedTextIndex] = updated[selectedTextIndex].copy(color = color)
+                                                onTextAnnotationsChange(updated)
+                                            } else {
+                                                setCurrentPathProperty(currentPathProperty.copy(color = color))
+                                            }
+                                        }
+                                    )
                                 }
                         )
                     }

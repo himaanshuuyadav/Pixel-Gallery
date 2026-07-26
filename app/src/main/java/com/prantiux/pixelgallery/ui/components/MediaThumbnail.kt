@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFrameMicros
 import coil.size.Size
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
@@ -217,11 +218,7 @@ fun MediaThumbnail(
                 onLongClick = onLongClick
             )
 
-        val thumbnailData = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            com.prantiux.pixelgallery.image.MediaThumbnailRequest(item.uri, item.isVideo)
-        } else {
-            item.uri
-        }
+        val thumbnailData = item.uri
 
         val imageRequest = remember(thumbnailData, targetSize, context, item.size) {
             coil.request.ImageRequest.Builder(context)
@@ -230,6 +227,11 @@ fun MediaThumbnail(
                 .memoryCacheKey("${item.uri}_${item.size}")
                 .diskCacheKey("${item.uri}_${item.size}")
                 .crossfade(false)
+                .apply {
+                    if (item.isVideo) {
+                        videoFrameMicros(0L)
+                    }
+                }
                 .build()
         }
 

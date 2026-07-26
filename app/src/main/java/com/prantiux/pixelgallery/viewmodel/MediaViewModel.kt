@@ -70,6 +70,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.paging.insertSeparators
 import androidx.paging.map
+import androidx.room.withTransaction
 import com.prantiux.pixelgallery.model.MediaGridItem
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -139,6 +140,9 @@ class MediaViewModel : ViewModel() {
 
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+    
+    // Fast path flow for immediate UI rendering on first launch
+    private val _fastMediaFlow = MutableStateFlow<List<MediaItem>?>(null)
     
     private val _mediaPermissionsGranted = MutableStateFlow(false)
     val mediaPermissionsGranted: StateFlow<Boolean> = _mediaPermissionsGranted.asStateFlow()
@@ -400,16 +404,27 @@ class MediaViewModel : ViewModel() {
             if (!ready) {
                 flowOf(emptyList())
             } else {
-                mediaEntitiesFlow
-                    .combine(database.favoriteDao().getAllFavoriteIdsFlow()) { entities, favIds ->
-                        withContext(Dispatchers.Default) {
+                _fastMediaFlow.combine(mediaEntitiesFlow) { fastMedia, entities ->
+                    Pair(fastMedia, entities)
+                }
+                .combine(database.favoriteDao().getAllFavoriteIdsFlow()) { pair, favIds ->
+                    val (fastMedia, entities) = pair
+                    withContext(Dispatchers.Default) {
+                        if (fastMedia != null && entities.isEmpty()) {
+                            if (BuildConfig.DEBUG) {
+                                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(GALLERY_PERF_TAG, "mediaFlow: Emitting FAST PATH batch (${fastMedia.size} items)")
+                            }
+                            val favSet = favIds.toSet()
+                            if (favSet.isEmpty()) fastMedia else fastMedia.map { if (it.id in favSet) it.copy(isFavorite = true) else it }
+                        } else {
                             traceGalleryPerf("mediaFlow.mapEntities") {
                                 logPerfIfLarge("mediaFlow.toMediaItems", entities.size)
                                 entities.toMediaItems(favIds.toSet()).toList()
                             }
                         }
                     }
-                    .combine(_selectedAlbums) { mediaItems, selectedAlbums ->
+                }
+                .combine(_selectedAlbums) { mediaItems, selectedAlbums ->
                         withContext(Dispatchers.Default) {
                             if (BuildConfig.DEBUG) {
                                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count before filter: ${mediaItems.size}")
@@ -1385,21 +1400,24 @@ class MediaViewModel : ViewModel() {
             
             try {
                 // ═════════════════════════════════════════════════════════════
-                // ROOM-FIRST ARCHITECTURE: SYNC-ONLY OPERATION
-                // ═════════════════════════════════════════════════════════════
-                // MediaStore → Room sync only
-                // UI updates automatically via Room flows (mediaFlow, albumsFlow, etc.)
-                // NO direct UI StateFlow updates
+                // FAST PATH + ROOM-FIRST ARCHITECTURE
                 // ═════════════════════════════════════════════════════════════
                 
-                    val zoneId = java.time.ZoneId.systemDefault()
-                    val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
-                    val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
-                    
-                    val allMediaEntities = mutableListOf<MediaEntity>()
-
-                    // STEP 1: Stream MediaStore rows and accumulate into a single batch
-                    // Inserting all at once prevents multiple Paging 3 invalidations
+                // Trigger fast path first for immediate UI rendering
+                val fastBatch = repository.fetchInitialFastBatch(250)
+                _fastMediaFlow.value = fastBatch
+                
+                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                    android.util.Log.d("SYNC_ENGINE", "Fast path batch fetched: ${fastBatch.size} items")
+                }
+                
+                val zoneId = java.time.ZoneId.systemDefault()
+                val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
+                val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
+                
+                // STEP 1: Stream MediaStore rows and insert in chunks inside a single transaction
+                // This prevents multiple Flow invalidations while keeping memory usage flat
+                database.withTransaction {
                     repository.streamAllMediaBatches().collect { mediaBatch ->
                         streamedItemCount += mediaBatch.size
                         
@@ -1429,21 +1447,17 @@ class MediaViewModel : ViewModel() {
                         }
 
                         streamedIds.addAll(mediaEntities.map { it.id })
-                        allMediaEntities.addAll(mediaEntities)
-                    }
-
-                    // Insert all media into Room in a single transaction
-                    if (allMediaEntities.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
+                        
+                        if (mediaEntities.isNotEmpty()) {
                             try {
-                                database.mediaDao().upsertAll(allMediaEntities)
+                                database.mediaDao().upsertAll(mediaEntities)
                             } catch (e: Exception) {
-                                android.util.Log.e("SYNC_ENGINE", "Error syncing all media to Room", e)
+                                android.util.Log.e("SYNC_ENGINE", "Error syncing chunk to Room", e)
                             }
                         }
                     }
 
-                withContext(Dispatchers.IO) {
+                    // STEP 2: Delete missing IDs inside the same transaction
                     try {
                         val existingIds = database.mediaDao().getAllIds()
                         val missingIds = existingIds.filterNot { it in streamedIds }
@@ -1451,13 +1465,12 @@ class MediaViewModel : ViewModel() {
                             if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "Deleting ${missingIds.size} stale items from Room")
                             database.mediaDao().deleteByIds(missingIds)
                         }
-
-                        roomWriteCompleted = true
                     } catch (e: Exception) {
-                        android.util.Log.e("SYNC_ENGINE", "Error finalizing Room sync", e)
+                        android.util.Log.e("SYNC_ENGINE", "Error finalizing Room sync deletion", e)
                     }
                 }
-
+                
+                roomWriteCompleted = true
                 if (BuildConfig.DEBUG) {
                     val queryDuration = SystemClock.elapsedRealtime() - loadStart
                     if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "MediaStore streaming query completed: ${queryDuration}ms (${streamedItemCount} items)")
