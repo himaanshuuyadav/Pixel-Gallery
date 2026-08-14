@@ -58,7 +58,7 @@ fun PhotosTabHeader(
                 Text(
                     text = title,
                     fontSize = titleSize,
-                    fontFamily = com.prantiux.pixelgallery.ui.theme.zenithTimeFont,
+                    fontFamily = com.prantiux.pixelgallery.ui.theme.expressiveTimeFont,
                     fontWeight = titleFontWeight,
                     color = MaterialTheme.colorScheme.onSurface,
                     lineHeight = titleSize * 1.1f

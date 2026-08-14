@@ -12,6 +12,9 @@
     <!-- Permission to access location data embedded in media files -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
+    <!-- Unrestricted Media Management (Custom popups) for Android 12+ -->
+    <uses-permission android:name="android.permission.MANAGE_MEDIA" />
+
     <!-- Permissions for Android 12 and below -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -55,13 +58,23 @@
             </intent-filter>
         </activity>
         <activity
-            android:name=".ui.screens.edit.refra.EditActivity"
+            android:name=".ui.screens.edit.editor.EditActivity"
             android:exported="false"
             android:theme="@style/Theme.PixelGallery" />
-            <activity
-            android:name=".ui.screens.edit.refra.VideoEditActivity"
+        <activity
+            android:name=".ui.screens.edit.editor.VideoEditActivity"
             android:theme="@style/Theme.PixelGallery"
             android:configChanges="orientation|screenSize" />
-</application>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
 
 </manifest>

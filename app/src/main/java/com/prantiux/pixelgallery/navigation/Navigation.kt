@@ -5,6 +5,7 @@ package com.prantiux.pixelgallery.navigation
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.ExitTransition
@@ -12,11 +13,17 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +37,11 @@ import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.toShape
+import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.ShortNavigationBarItemDefaults
+import androidx.compose.material3.NavigationItemIconPosition
 import com.prantiux.pixelgallery.ui.shapes.SmoothCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -103,13 +115,16 @@ sealed class Screen(val route: String, val title: String, val iconUnicode: Strin
     object AllAlbums : Screen("all_albums", "All Albums")
     object RecycleBin : Screen("recycle_bin", "Recycle Bin")
     object Favorites : Screen("favorites", "Favourites")
+    object SecureFolderSetup : Screen("secure_folder_setup", "Secure Folder Setup")
+    object SecureFolder : Screen("secure_folder", "Secure Folder")
     object GridTypeSetting : Screen("grid_type_setting", "Layout")
     object GalleryViewSetting : Screen("gallery_view_setting", "Photos view")
     object ThemeSetting : Screen("theme_setting", "Theme")
     object PreviewsSetting : Screen("previews_setting", "Previews")
-    object GesturesSetting : Screen("gestures_setting", "Gestures")
-    object PlaybackSetting : Screen("playback_setting", "Playback")
+    object ViewingSetting : Screen("viewing_setting", "Viewing")
     object DebugSetting : Screen("debug_setting", "Debug")
+    object SecureFolderSettings : Screen("secure_folder_settings", "Secure Folder Settings")
+    object ChangePin : Screen("secure_folder_change_pin", "Change PIN")
 }
 
 private const val OVERLAY_DEBUG_TAG = "OverlayDebug"
@@ -120,15 +135,19 @@ private object HierarchicalNavMotion {
         Screen.AllAlbums.route,
         Screen.RecycleBin.route,
         Screen.Favorites.route,
+        Screen.SecureFolderSetup.route,
+        Screen.SecureFolder.route,
         Screen.GridTypeSetting.route,
         Screen.GalleryViewSetting.route,
         Screen.ThemeSetting.route,
         Screen.PreviewsSetting.route,
-        Screen.GesturesSetting.route,
-        Screen.PlaybackSetting.route,
+        Screen.ViewingSetting.route,
         Screen.DebugSetting.route,
         Screen.AlbumDetail.route,
-        Screen.SmartAlbumView.route
+        Screen.SmartAlbumView.route,
+        "settings/navigation",
+        Screen.SecureFolderSettings.route,
+        Screen.ChangePin.route
     )
 
     private fun isHierarchicalRoute(route: String?): Boolean {
@@ -288,28 +307,35 @@ fun PixelStyleFloatingNavBar(
     selectedRoute: String,
     onItemSelected: (NavItem) -> Unit,
     modifier: Modifier = Modifier,
-    isSelectionMode: Boolean = false
+    isSelectionMode: Boolean = false,
+    animateIcons: Boolean = true
 ) {
     // Get system navigation bar inset
     val navBarInsetPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomMargin = if (navBarInsetPadding > 0.dp) 8.dp else 24.dp
     // Outer padding here acts like margin so the pill truly floats
     Box(
         modifier = modifier
-            .padding(start = 24.dp, end = 24.dp, bottom = navBarInsetPadding)
+            .padding(start = 24.dp, end = 24.dp, bottom = navBarInsetPadding + bottomMargin)
     ) {
+        val topCorner by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (isSelectionMode) 12.dp else 26.dp,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+            ),
+            label = "PixelNavBarTopCorner"
+        )
+        
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(72.dp),
-            shape = if (isSelectionMode) {
-                SmoothCornerShape(
-                    cornerRadiusTL = 12.dp, cornerRadiusTR = 12.dp,
-                    cornerRadiusBL = 26.dp, cornerRadiusBR = 26.dp,
-                    smoothnessAsPercent = 60
-                )
-            } else {
-                SmoothCornerShape(26.dp, 60)
-            },
+            shape = SmoothCornerShape(
+                cornerRadiusTL = topCorner, cornerRadiusTR = topCorner,
+                cornerRadiusBL = 26.dp, cornerRadiusBR = 26.dp,
+                smoothnessAsPercent = 60
+            ),
             color = MaterialTheme.colorScheme.surfaceContainer, // Make pill fully opaque
             tonalElevation = 0.dp,
             shadowElevation = 8.dp // Increased shadow for better depth
@@ -321,12 +347,183 @@ fun PixelStyleFloatingNavBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items.forEach { item ->
-                    PixelNavBarItem(
-                        item = item,
-                        selected = selectedRoute == item.route,
-                        onClick = { onItemSelected(item) }
-                    )
+                androidx.compose.animation.AnimatedContent(
+                    targetState = items,
+                    label = "PixelNavBarItems",
+                    transitionSpec = {
+                        if (animateIcons) {
+                            (androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(200)) + 
+                             androidx.compose.animation.scaleIn(initialScale = 0.85f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessLow)))
+                                .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(150)))
+                                .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                        } else {
+                            androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.snap())
+                                .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.snap()))
+                                .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                        }
+                    }
+                ) { targetItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        targetItems.forEach { item ->
+                            PixelNavBarItem(
+                                item = item,
+                                selected = selectedRoute == item.route,
+                                onClick = { onItemSelected(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExpressiveStyleFloatingNavBar(
+    items: List<NavItem>,
+    selectedRoute: String,
+    onItemSelected: (NavItem) -> Unit,
+    modifier: Modifier = Modifier,
+    animateIcons: Boolean = true,
+    isSelectionMode: Boolean = false
+) {
+    val navBarInsetPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomMargin = if (navBarInsetPadding > 0.dp) 8.dp else 24.dp
+    
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = navBarInsetPadding + bottomMargin),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        val topCorner by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (isSelectionMode) 12.dp else 30.dp,
+            animationSpec = androidx.compose.animation.core.spring(
+                dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+            ),
+            label = "ExpressiveNavBarTopCorner"
+        )
+        
+        HorizontalFloatingToolbar(
+            expanded = true,
+            modifier = Modifier
+                .animateContentSize(
+                    animationSpec = if (animateIcons) {
+                        androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+                        )
+                    } else {
+                        androidx.compose.animation.core.snap()
+                    }
+                )
+                .height(60.dp),
+            shape = RoundedCornerShape(topStart = topCorner, topEnd = topCorner, bottomStart = 30.dp, bottomEnd = 30.dp),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainer
+            )
+        ) {
+            androidx.compose.animation.AnimatedContent(
+                targetState = items,
+                label = "ExpressiveNavBarItems",
+                transitionSpec = {
+                    if (animateIcons) {
+                        (androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(200)) + 
+                         androidx.compose.animation.scaleIn(initialScale = 0.85f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessLow)))
+                            .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(150)))
+                            .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                    } else {
+                        androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.snap())
+                            .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.snap()))
+                            .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                    }
+                }
+            ) { targetItems ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    targetItems.forEach { screen ->
+                        val selected = selectedRoute == screen.route
+                        
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.15f else 1.0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessLow
+                            ),
+                            label = "iconScale"
+                        )
+                        
+                        ShortNavigationBarItem(
+                            selected = selected,
+                            onClick = { onItemSelected(screen) },
+                            icon = {
+                                Box(
+                                    modifier = Modifier.height(36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    FontIcon(
+                                        unicode = screen.iconUnicode,
+                                        contentDescription = screen.title,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            },
+                                        filled = selected
+                                    )
+                                }
+                            },
+                            label = {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = selected,
+                                    enter = fadeIn() + slideInHorizontally(
+                                        initialOffsetX = { -15 },
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioLowBouncy,
+                                            stiffness = Spring.StiffnessLow
+                                        )
+                                    ) + expandHorizontally(expandFrom = Alignment.Start),
+                                    exit = fadeOut() + slideOutHorizontally(
+                                        targetOffsetX = { -15 }) + shrinkHorizontally(
+                                        shrinkTowards = Alignment.Start
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier.height(36.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = screen.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(start = 2.dp, end = 4.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            iconPosition = NavigationItemIconPosition.Start,
+                            colors = ShortNavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                selectedIndicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .fillMaxHeight()
+                        )
+                    }
                 }
             }
         }
@@ -521,6 +718,10 @@ fun AppNavigation(
         if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("ONBOARDING", "Permission check at startup: $allGranted")
         mutableStateOf(allGranted)
     }
+
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
     
     // If permissions not granted, show onboarding screen
     if (!permissionsGranted) {
@@ -540,6 +741,8 @@ fun AppNavigation(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
+    val isTrashSelectionMode by viewModel.isTrashSelectionMode.collectAsState()
+    val anySelectionMode = isSelectionMode || isTrashSelectionMode
     val haptic = LocalHapticFeedback.current
     
     // Determine start destination based on default tab setting
@@ -708,13 +911,14 @@ fun AppNavigation(
             val searchOffsetX = tabOffsets[2].value
 
             // Media overlay data collection - only when visible (performance)
-            // Skip if trash mode (RecycleBinScreen shows its own overlay)
-            if (isOverlayVisible && overlayState.mediaType != "trash") {
+            if (isOverlayVisible) {
                 val sortedMediaForOverlay by viewModel.mediaFlow.collectAsState()
                                 val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
                 val searchQuery = overlayState.searchQuery ?: ""
                 val searchResults by viewModel.searchMediaFlow(searchQuery).collectAsState(initial = emptyList())
                 val favoriteItems by viewModel.favoritesFlow.collectAsState()
+                val trashedItems by viewModel.trashedItems.collectAsState()
+                val secureItems by viewModel.secureMediaFlow.collectAsState()
                 val overlayContext = androidx.compose.ui.platform.LocalContext.current
                 val isAlbumOverlay = overlayState.mediaType == "album" || overlayState.mediaType == "smartalbum"
                 val isSmartAlbumOverlay = isAlbumOverlay && SmartAlbumGenerator.isSmartAlbum(overlayState.albumId)
@@ -727,6 +931,8 @@ fun AppNavigation(
                     albumMediaForOverlay,
                     searchResults,
                     favoriteItems,
+                    trashedItems,
+                    secureItems,
                     isSmartAlbumOverlay
                 ) {
                     if (isSmartAlbumOverlay) {
@@ -736,6 +942,8 @@ fun AppNavigation(
                             "album", "smartalbum" -> albumMediaForOverlay
                             "search" -> searchResults
                             "favorites" -> favoriteItems
+                            "trash" -> trashedItems
+                            "secure" -> secureItems
                             else -> sortedMediaForOverlay
                         }
                     }
@@ -815,6 +1023,12 @@ fun AppNavigation(
                                 },
                                 onNavigateToFavorites = {
                                     navController.navigate(Screen.Favorites.route)
+                                },
+                                onNavigateToSecureFolder = {
+                                    navController.navigate(Screen.SecureFolder.route)
+                                },
+                                onNavigateToSecureFolderSetup = {
+                                    navController.navigate(Screen.SecureFolderSetup.route)
                                 },
                                 onNavigateToSettings = {
                                     navController.navigate(Screen.Settings.route)
@@ -949,14 +1163,44 @@ fun AppNavigation(
                     ) {
                             com.prantiux.pixelgallery.ui.screens.settings.SettingsScreen(
                             viewModel = viewModel,
+                            settingsDataStore = settingsDataStore,
                             onNavigateToGridType = { navController.navigate(Screen.GridTypeSetting.route) },
                             onNavigateToGalleryView = { navController.navigate(Screen.GalleryViewSetting.route) },
                             onNavigateToTheme = { navController.navigate(Screen.ThemeSetting.route) },
                             onNavigateToPreviews = { navController.navigate(Screen.PreviewsSetting.route) },
-                            onNavigateToGestures = { navController.navigate(Screen.GesturesSetting.route) },
-                            onNavigateToPlayback = { navController.navigate(Screen.PlaybackSetting.route) },
+                            onNavigateToViewing = { navController.navigate(Screen.ViewingSetting.route) },
+                            onNavigateToNavigation = { navController.navigate("settings/navigation") },
                             onNavigateToDebug = { navController.navigate(Screen.DebugSetting.route) },
+                            onNavigateToSecureFolderSettings = { navController.navigate(Screen.SecureFolderSettings.route) },
                             onBackClick = { navController.popBackStack() }
+                        )
+                    }
+                    
+                    composable(
+                        route = Screen.SecureFolderSettings.route
+                    ) {
+                        com.prantiux.pixelgallery.ui.screens.settings.SecureFolderSettingsScreen(
+                            settingsDataStore = settingsDataStore,
+                            onNavigateToChangePin = { navController.navigate(Screen.ChangePin.route) },
+                            onBackClick = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Screen.ChangePin.route
+                    ) {
+                        com.prantiux.pixelgallery.ui.screens.settings.ChangePinScreen(
+                            settingsDataStore = settingsDataStore,
+                            onNavigateBack = { navController.popBackStack() }
+                        )
+                    }
+                    
+                    composable(
+                        route = "settings/navigation"
+                    ) {
+                        com.prantiux.pixelgallery.ui.screens.settings.NavigationSettingsScreen(
+                            settingsDataStore = settingsDataStore,
+                            onNavigateBack = { navController.popBackStack() }
                         )
                     }
                     
@@ -999,18 +1243,9 @@ fun AppNavigation(
                     }
 
                     composable(
-                        route = Screen.GesturesSetting.route
+                        route = Screen.ViewingSetting.route
                     ) {
-                            com.prantiux.pixelgallery.ui.screens.settings.GesturesSettingScreen(
-                            settingsDataStore = settingsDataStore,
-                            onBackClick = { navController.popBackStack() }
-                        )
-                    }
-
-                    composable(
-                        route = Screen.PlaybackSetting.route
-                    ) {
-                            com.prantiux.pixelgallery.ui.screens.settings.PlaybackSettingScreen(
+                            com.prantiux.pixelgallery.ui.screens.settings.ViewingSettingScreen(
                             settingsDataStore = settingsDataStore,
                             onBackClick = { navController.popBackStack() }
                         )
@@ -1052,6 +1287,30 @@ fun AppNavigation(
                                 settingsDataStore = settingsDataStore
                             )
                         }
+
+                        composable(Screen.SecureFolderSetup.route) {
+                            val scope = rememberCoroutineScope()
+                            com.prantiux.pixelgallery.ui.screens.SecureFolderSetupScreen(
+                                onSetupComplete = { useCustomPin, pinHash ->
+                                    scope.launch {
+                                        settingsDataStore.saveSecureFolderSetup(useCustomPin, pinHash)
+                                        navController.popBackStack()
+                                        navController.navigate(Screen.SecureFolder.route) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(Screen.SecureFolder.route) {
+                            com.prantiux.pixelgallery.ui.screens.SecureFolderScreen(
+                                viewModel = viewModel,
+                                onNavigateBack = { navController.popBackStack() },
+                                settingsDataStore = settingsDataStore
+                            )
+                        }
                     }
                 }
             }
@@ -1072,7 +1331,7 @@ fun AppNavigation(
             }
 
             AnimatedVisibility(
-                visible = isOverlayVisible && overlayState.mediaType != "trash",
+                visible = isOverlayVisible,
                 enter = fadeIn(animationSpec = tween(200, easing = LinearOutSlowInEasing)) +
                         scaleIn(initialScale = 0.85f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
                 exit = fadeOut(animationSpec = tween(150, easing = FastOutLinearInEasing)) +
@@ -1112,27 +1371,72 @@ fun AppNavigation(
                 )
             }
             
-            val showNavBar = !isOverlayVisible && !isScrollbarDragging && isTabRoute
-            var delayedShowNavBar by remember { mutableStateOf(showNavBar) }
+            // Secure Folder Dialogs
+            val isSecureFolderSetup by settingsDataStore.secureFolderSetupCompletedFlow.collectAsState(initial = false)
+            val secureFolderUseCustomPin by settingsDataStore.secureFolderUseCustomPinFlow.collectAsState(initial = false)
+            var showPinPromptForSecureMove by remember { mutableStateOf(false) }
+            var showSetupRequiredDialog by remember { mutableStateOf(false) }
+            val secureMediaRepository = remember { com.prantiux.pixelgallery.data.SecureMediaRepository(context) }
+            
+            if (showPinPromptForSecureMove) {
+                com.prantiux.pixelgallery.ui.components.PinPromptDialog(
+                    onConfirm = { pin ->
+                        showPinPromptForSecureMove = false
+                        viewModel.moveSelectedToSecureFolder(context, secureMediaRepository, pin) { success ->
+                            if (!success) {
+                                android.widget.Toast.makeText(context, "Failed to move items", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onDismiss = { showPinPromptForSecureMove = false }
+                )
+            }
+        
+            if (showSetupRequiredDialog) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showSetupRequiredDialog = false },
+                    title = { androidx.compose.material3.Text("Setup Required") },
+                    text = { androidx.compose.material3.Text("You need to set up the Secure Folder before you can move items into it. Please set it up via the Albums tab.") },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { showSetupRequiredDialog = false }) {
+                            androidx.compose.material3.Text("OK")
+                        }
+                    }
+                )
+            }
+            
+            val showNavBar = (!isOverlayVisible && !isScrollbarDragging && isTabRoute) || anySelectionMode
+            var isDelayed by remember { mutableStateOf(showNavBar) }
             
             androidx.compose.runtime.LaunchedEffect(showNavBar) {
                 if (showNavBar) {
                     // Delay to let screen slide-out animation finish first
+                    // We bypass this delay entirely when anySelectionMode is true
                     kotlinx.coroutines.delay(250)
-                    delayedShowNavBar = true
+                    isDelayed = true
                 } else {
                     // Hide instantly so it doesn't get in the way
-                    delayedShowNavBar = false
+                    isDelayed = false
                 }
             }
 
+            // Bypass LaunchedEffect for selection mode to achieve frame-perfect sync
+            val effectiveShowNavBar = if (anySelectionMode) showNavBar else isDelayed
+
             val navBarAnimProgress by animateFloatAsState(
-                targetValue = if (delayedShowNavBar) 1f else 0f,
-                animationSpec = if (delayedShowNavBar) {
-                    androidx.compose.animation.core.spring(
-                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                    )
+                targetValue = if (effectiveShowNavBar) 1f else 0f,
+                animationSpec = if (effectiveShowNavBar) {
+                    if (anySelectionMode) {
+                        androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+                        )
+                    } else {
+                        androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+                        )
+                    }
                 } else {
                     androidx.compose.animation.core.spring(
                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
@@ -1210,18 +1514,14 @@ fun AppNavigation(
                     }
                 }
 
-                // Use regular navbar layout but with different icons in selection mode
-                PixelStyleFloatingNavBar(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(bottom = bottomPadding)
-                        .graphicsLayer {
-                            translationY = (1f - navBarAnimProgress) * 200f
-                            alpha = navBarAnimProgress
-                        },
-                    isSelectionMode = isSelectionMode && currentRoute == Screen.Photos.route,
-                    items = if (isSelectionMode && currentRoute == Screen.Photos.route) {
+                // Render the navbar based on selected style
+                val navBarItems = if (anySelectionMode) {
+                    if (currentRoute == Screen.RecycleBin.route) {
+                        listOf(
+                            NavItem("restore", "Restore", FontIcons.Refresh),
+                            NavItem("delete", "Permanently Delete", FontIcons.Delete)
+                        )
+                    } else if (currentRoute == Screen.SecureFolder.route) {
                         listOf(
                             NavItem("copy", "Copy to", FontIcons.Copy),
                             NavItem("share", "Share", FontIcons.Share),
@@ -1229,74 +1529,259 @@ fun AppNavigation(
                             NavItem("more", "More", FontIcons.MoreVert)
                         )
                     } else {
-                        bottomNavItems
-                    },
-                    selectedRoute = activeRoute,
-                    onItemSelected = { item ->
-                        if (isSelectionMode || item.route == "more") {
-                            // Handle selection mode actions for any screen
-                            when (item.route) {
-                                "copy" -> { 
-                                    // Show copy to album dialog
-                                    viewModel.showCopyToAlbumDialog(selectedItems.toList())
-                                }
-                                "share" -> { viewModel.shareSelectedItems(context) }
-                                "delete" -> { 
-                                    // Directly trigger delete - will show system dialog on Android 11+
-                                    viewModel.deleteSelectedItems(context) { success ->
-                                        // Handle result for older Android versions
-                                    }
-                                }
-                                "more" -> { showMoreMenu = true }
-                            }
-                        }
-                        if (!isSelectionMode) {
-                            when (item.route) {
-                                Screen.Photos.route -> {
-                                    if (activeRoute != Screen.Photos.route) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        navController.navigate(Screen.Photos.route) {
-                                            launchSingleTop = true
-                                            restoreState = true
-                                            popUpTo(startDestination) { saveState = true }
-                                        }
-                                    }
-                                }
-                                Screen.Albums.route -> {
-                                    if (activeRoute != Screen.Albums.route) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        navController.navigate(Screen.Albums.route) {
-                                            launchSingleTop = true
-                                            restoreState = true
-                                            popUpTo(startDestination) { saveState = true }
-                                        }
-                                    }
-                                }
-                                Screen.Search.route -> {
-                                    if (activeRoute != Screen.Search.route) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        navController.navigate(Screen.Search.route) {
-                                            launchSingleTop = true
-                                            restoreState = true
-                                            popUpTo(startDestination) { saveState = true }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        listOf(
+                            NavItem("copy", "Copy to", FontIcons.Copy),
+                            NavItem("share", "Share", FontIcons.Share),
+                            NavItem("delete", "Delete", FontIcons.Delete),
+                            NavItem("more", "More", FontIcons.MoreVert)
+                        )
                     }
-                )
+                } else {
+                    bottomNavItems
+                }
+                
+                if (navBarStyle == com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING) {
+                    ExpressiveStyleFloatingNavBar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationY = (1f - navBarAnimProgress) * 200f
+                                alpha = navBarAnimProgress
+                            },
+                        items = navBarItems,
+                        selectedRoute = activeRoute,
+                        animateIcons = navBarAnimProgress > 0.1f,
+                        isSelectionMode = anySelectionMode,
+                        onItemSelected = { item ->
+                            if (anySelectionMode || item.route == "more") {
+                                // Handle selection mode actions for any screen
+                                when (item.route) {
+                                    "copy" -> {
+                                        if (currentRoute == Screen.SecureFolder.route) {
+                                            android.widget.Toast.makeText(context, "Copy not supported for secure items yet", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            viewModel.showCopyToAlbumDialog(selectedItems.toList())
+                                        }
+                                    }
+                                    "share" -> {
+                                        if (currentRoute == Screen.SecureFolder.route) {
+                                            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.currentSessionPin
+                                            viewModel.shareSelectedItems(context, isSecure = true, pin = pin)
+                                        } else {
+                                            viewModel.shareSelectedItems(context)
+                                        }
+                                    }
+                                    "delete" -> { 
+                                        if (currentRoute == Screen.RecycleBin.route) {
+                                            viewModel.deleteSelectedTrashItems(context)
+                                        } else if (currentRoute == Screen.SecureFolder.route) {
+                                            viewModel.deleteSelectedSecureItems(context)
+                                        } else {
+                                            // Directly trigger delete - will show system dialog on Android 11+
+                                            viewModel.deleteSelectedItems(context) { success ->
+                                                // Handle result for older Android versions
+                                            }
+                                        }
+                                    }
+                                    "restore" -> { viewModel.restoreSelectedTrashItems(context) }
+                                    "remove_secure" -> { viewModel.removeSelectedFromSecureFolder(context) }
+                                    "more" -> { showMoreMenu = true }
+                                }
+                            } else {
+                                when (item.route) {
+                                    Screen.Photos.route -> {
+                                        if (activeRoute != Screen.Photos.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Photos.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Albums.route -> {
+                                        if (activeRoute != Screen.Albums.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Albums.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Search.route -> {
+                                        if (activeRoute != Screen.Search.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Search.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                } else if (navBarStyle == com.prantiux.pixelgallery.data.NavBarStyle.STANDARD_BOTTOM_BAR) {
+                    StandardBottomNavBar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationY = (1f - navBarAnimProgress) * 200f
+                                alpha = navBarAnimProgress
+                            },
+                        items = navBarItems,
+                        selectedRoute = activeRoute,
+                        animateIcons = navBarAnimProgress > 0.1f,
+                        onItemSelected = { item ->
+                            if (anySelectionMode || item.route == "more") {
+                                // Handle selection mode actions for any screen
+                                when (item.route) {
+                                    "copy" -> {
+                                        if (currentRoute == Screen.SecureFolder.route) {
+                                            android.widget.Toast.makeText(context, "Copy not supported for secure items yet", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            viewModel.showCopyToAlbumDialog(selectedItems.toList())
+                                        }
+                                    }
+                                    "share" -> {
+                                        if (currentRoute == Screen.SecureFolder.route) {
+                                            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.currentSessionPin
+                                            viewModel.shareSelectedItems(context, isSecure = true, pin = pin)
+                                        } else {
+                                            viewModel.shareSelectedItems(context)
+                                        }
+                                    }
+                                    "delete" -> { 
+                                        if (currentRoute == Screen.RecycleBin.route) {
+                                            viewModel.deleteSelectedTrashItems(context)
+                                        } else if (currentRoute == Screen.SecureFolder.route) {
+                                            viewModel.deleteSelectedSecureItems(context)
+                                        } else {
+                                            // Directly trigger delete - will show system dialog on Android 11+
+                                            viewModel.deleteSelectedItems(context) { success ->
+                                                // Handle result for older Android versions
+                                            }
+                                        }
+                                    }
+                                    "restore" -> { viewModel.restoreSelectedTrashItems(context) }
+                                    "more" -> { showMoreMenu = true }
+                                }
+                            } else {
+                                when (item.route) {
+                                    Screen.Photos.route -> {
+                                        if (activeRoute != Screen.Photos.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Photos.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Albums.route -> {
+                                        if (activeRoute != Screen.Albums.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Albums.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Search.route -> {
+                                        if (activeRoute != Screen.Search.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Search.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    PixelStyleFloatingNavBar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                translationY = (1f - navBarAnimProgress) * 200f
+                                alpha = navBarAnimProgress
+                            },
+                        isSelectionMode = anySelectionMode,
+                        items = navBarItems,
+                        selectedRoute = activeRoute,
+                        animateIcons = navBarAnimProgress > 0.1f,
+                        onItemSelected = { item ->
+                            if (anySelectionMode || item.route == "more") {
+                                // Handle selection mode actions for any screen
+                                when (item.route) {
+                                    "copy" -> { viewModel.showCopyToAlbumDialog(selectedItems.toList()) }
+                                    "share" -> { viewModel.shareSelectedItems(context) }
+                                    "delete" -> { 
+                                        if (currentRoute == Screen.RecycleBin.route) {
+                                            viewModel.deleteSelectedTrashItems(context)
+                                        } else {
+                                            // Directly trigger delete - will show system dialog on Android 11+
+                                            viewModel.deleteSelectedItems(context) { success ->
+                                                // Handle result for older Android versions
+                                            }
+                                        }
+                                    }
+                                    "restore" -> { viewModel.restoreSelectedTrashItems(context) }
+                                    "more" -> { showMoreMenu = true }
+                                }
+                            } else {
+                                when (item.route) {
+                                    Screen.Photos.route -> {
+                                        if (activeRoute != Screen.Photos.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Photos.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Albums.route -> {
+                                        if (activeRoute != Screen.Albums.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Albums.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                    Screen.Search.route -> {
+                                        if (activeRoute != Screen.Search.route) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            navController.navigate(Screen.Search.route) {
+                                                launchSingleTop = true
+                                                restoreState = true
+                                                popUpTo(startDestination) { saveState = true }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
                 
                 // More options dropdown for selection mode
                 // Show on all screens when More button is clicked
                 if (showMoreMenu) {
                     // Extract albumId from current route if we're in an album screen
-                    val currentAlbumId = remember(currentRoute) {
-                        currentRoute?.let {
-                            if (it.startsWith("album/")) {
-                                it.substringAfter("album/").substringBefore("/")
-                            } else null
-                        }
+                    val currentAlbumId = remember(navBackStackEntry) {
+                        navBackStackEntry?.arguments?.getString("albumId")
                     }
                     
                     // Check if we're in a smart album
@@ -1403,6 +1888,62 @@ fun AppNavigation(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                             
+                            // Move to/from Secure Folder
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Surface(
+                                            shape = MaterialShapes.Cookie7Sided.toShape(),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                FontIcon(
+                                                    unicode = if (currentRoute == Screen.SecureFolder.route) FontIcons.Restore else FontIcons.Lock,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                    size = 20.sp
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            if (currentRoute == Screen.SecureFolder.route) "Move out of Secure Folder" else "Move to Secure Folder",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    if (currentRoute == Screen.SecureFolder.route) {
+                                        viewModel.removeSelectedFromSecureFolder(context)
+                                    } else {
+                                        if (!isSecureFolderSetup) {
+                                            showSetupRequiredDialog = true
+                                        } else if (secureFolderUseCustomPin) {
+                                            showPinPromptForSecureMove = true
+                                        } else {
+                                            viewModel.moveSelectedToSecureFolder(context, secureMediaRepository, null) { success ->
+                                                if (!success) {
+                                                    android.widget.Toast.makeText(context, "Failed to move items", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            
                             // Hide from this label (only for smart albums)
                             if (isInSmartAlbum) {
                                 DropdownMenuItem(
@@ -1466,4 +2007,54 @@ fun AppNavigation(
         }
     }
 }
+}
+
+@Composable
+fun StandardBottomNavBar(
+    modifier: Modifier = Modifier,
+    items: List<NavItem>,
+    selectedRoute: String,
+    onItemSelected: (NavItem) -> Unit,
+    animateIcons: Boolean = true
+) {
+    androidx.compose.animation.AnimatedContent(
+        targetState = items,
+        label = "StandardNavBarItems",
+        transitionSpec = {
+            if (animateIcons) {
+                (androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(200)) + 
+                 androidx.compose.animation.slideInVertically(initialOffsetY = { 20 }, animationSpec = androidx.compose.animation.core.spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessLow)))
+                    .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(150)) + androidx.compose.animation.slideOutVertically(targetOffsetY = { -20 }, animationSpec = androidx.compose.animation.core.tween(150)))
+                    .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+            } else {
+                androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.snap())
+                    .togetherWith(androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.snap()))
+                    .using(androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+            }
+        },
+        modifier = modifier
+    ) { targetItems ->
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 3.dp
+        ) {
+            targetItems.forEach { item ->
+                val selected = selectedRoute == item.route
+                NavigationBarItem(
+                    icon = {
+                        com.prantiux.pixelgallery.ui.icons.FontIcon(
+                            unicode = item.iconUnicode.ifEmpty { com.prantiux.pixelgallery.ui.icons.FontIcons.Home },
+                            contentDescription = item.title,
+                            size = 24.sp,
+                            filled = selected
+                        )
+                    },
+                    label = { Text(item.title) },
+                    selected = selected,
+                    onClick = { onItemSelected(item) }
+                )
+            }
+        }
+    }
 }

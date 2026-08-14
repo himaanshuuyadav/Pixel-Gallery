@@ -765,6 +765,40 @@ class MediaRepository(private val context: Context) {
         }
     }
     
+    // Trash items silently without system dialog (Requires MANAGE_MEDIA)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    suspend fun trashMediaItemsDirectly(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
+        try {
+            var allTrashed = true
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_TRASHED, 1)
+            }
+            uris.forEach { uri ->
+                val updated = context.contentResolver.update(uri, values, null, null)
+                if (updated == 0) allTrashed = false
+            }
+            allTrashed
+        } catch (e: Exception) {
+            android.util.Log.e("MediaRepository", "Error trashing items directly", e)
+            false
+        }
+    }
+
+    // Delete items silently without system dialog (Requires MANAGE_MEDIA on API 30+)
+    suspend fun deleteMediaItemsDirectly(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
+        try {
+            var allDeleted = true
+            uris.forEach { uri ->
+                val deleted = context.contentResolver.delete(uri, null, null)
+                if (deleted == 0) allDeleted = false
+            }
+            allDeleted
+        } catch (e: Exception) {
+            android.util.Log.e("MediaRepository", "Error deleting items directly", e)
+            false
+        }
+    }
+    
     suspend fun deleteMediaItems(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -858,7 +892,7 @@ class MediaRepository(private val context: Context) {
                     MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
                 )
             )
-            putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC")
+            putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "${MediaStore.Files.FileColumns.DATE_EXPIRES} DESC")
         }
         
         try {
@@ -936,7 +970,7 @@ class MediaRepository(private val context: Context) {
             android.util.Log.e("MediaRepository", "Error loading trashed items", e)
         }
         
-        items.sortedByDescending { it.dateAdded }
+        items.sortedByDescending { it.dateExpires }
     }
     
     // Create MediaStore write request for restoring items from trash

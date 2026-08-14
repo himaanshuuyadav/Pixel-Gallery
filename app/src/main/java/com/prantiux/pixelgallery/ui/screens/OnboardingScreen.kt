@@ -95,6 +95,7 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.85f)
+                .fillMaxHeight()
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(32.dp)

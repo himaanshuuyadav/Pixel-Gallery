@@ -20,6 +20,9 @@ interface MediaDao {
     // ═════════════════════════════════════════════════════════════════════
     @Query("SELECT * FROM media ORDER BY dateAdded DESC, id DESC")
     fun getAllMedia(): Flow<List<MediaEntity>>
+    
+    @Query("SELECT id FROM media")
+    fun getAllMediaIds(): List<Long>
 
     @Query("SELECT * FROM media ORDER BY dateAdded DESC, id DESC")
     fun getPagedMedia(): androidx.paging.PagingSource<Int, MediaEntity>
@@ -192,6 +195,12 @@ interface MediaDao {
         ORDER BY count DESC, bucketId ASC
     """)
     fun getAllBucketsFlow(): Flow<List<BucketInfo>>
+
+    @Query("SELECT * FROM media WHERE bucketId = :bucketId ORDER BY dateAdded DESC, id DESC")
+    fun getMediaByBucketId(bucketId: String): Flow<List<MediaEntity>>
+    
+    @Query("SELECT id FROM media WHERE bucketId = :bucketId")
+    fun getMediaIdsByAlbumId(bucketId: String): List<Long>
 
     @Query("SELECT * FROM media WHERE bucketId = :bucketId ORDER BY dateAdded DESC, id DESC LIMIT :limit")
     fun getTopMediaForBucket(bucketId: String, limit: Int): List<MediaEntity>

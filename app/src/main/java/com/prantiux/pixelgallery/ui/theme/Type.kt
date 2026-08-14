@@ -19,7 +19,7 @@ fun getDisplaySettings(weight: Int) = FontVariation.Settings(
 )
 
 @OptIn(ExperimentalTextApi::class)
-fun getZenithTimeSettings(weight: Int) = FontVariation.Settings(
+fun getExpressiveTimeSettings(weight: Int) = FontVariation.Settings(
     FontVariation.weight(weight),
     FontVariation.width(100f),
     FontVariation.Setting("opsz", 40f),
@@ -27,7 +27,7 @@ fun getZenithTimeSettings(weight: Int) = FontVariation.Settings(
 )
 
 @OptIn(ExperimentalTextApi::class)
-fun getZenithHeadingSettings(weight: Int) = FontVariation.Settings(
+fun getExpressiveHeadingSettings(weight: Int) = FontVariation.Settings(
     FontVariation.weight(weight),
     FontVariation.width(105f),
     FontVariation.Setting("opsz", 24f),
@@ -57,20 +57,20 @@ val displayFont = FontFamily(
 )
 
 @OptIn(ExperimentalTextApi::class)
-val zenithTimeFont = FontFamily(
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Light, variationSettings = getZenithTimeSettings(300)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Normal, variationSettings = getZenithTimeSettings(400)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.ExtraBold, variationSettings = getZenithTimeSettings(800)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Black, variationSettings = getZenithTimeSettings(900))
+val expressiveTimeFont = FontFamily(
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Light, variationSettings = getExpressiveTimeSettings(300)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Normal, variationSettings = getExpressiveTimeSettings(400)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.ExtraBold, variationSettings = getExpressiveTimeSettings(800)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Black, variationSettings = getExpressiveTimeSettings(900))
 )
 
 @OptIn(ExperimentalTextApi::class)
-val zenithHeadingFont = FontFamily(
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Medium, variationSettings = getZenithHeadingSettings(500)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.SemiBold, variationSettings = getZenithHeadingSettings(600)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Bold, variationSettings = getZenithHeadingSettings(700)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.ExtraBold, variationSettings = getZenithHeadingSettings(800)),
-    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Black, variationSettings = getZenithHeadingSettings(900))
+val expressiveHeadingFont = FontFamily(
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Medium, variationSettings = getExpressiveHeadingSettings(500)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.SemiBold, variationSettings = getExpressiveHeadingSettings(600)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Bold, variationSettings = getExpressiveHeadingSettings(700)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.ExtraBold, variationSettings = getExpressiveHeadingSettings(800)),
+    Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Black, variationSettings = getExpressiveHeadingSettings(900))
 )
 
 @OptIn(ExperimentalTextApi::class)
@@ -89,7 +89,7 @@ val bodyFont = FontFamily(
     Font(resId = R.font.google_sans_flex_variable, weight = FontWeight.Bold, variationSettings = getBodySettings(700))
 )
 
-// Material 3 Typography with Expressive styling matching Zenith
+// Material 3 Typography with Expressive styling matching Expressive
 val Typography = Typography(
     displayLarge = TextStyle(fontFamily = displayFont, fontWeight = FontWeight.Normal, fontSize = 57.sp, lineHeight = 64.sp, letterSpacing = (-0.25).sp),
     displayMedium = TextStyle(fontFamily = displayFont, fontWeight = FontWeight.Normal, fontSize = 45.sp, lineHeight = 52.sp, letterSpacing = 0.sp),

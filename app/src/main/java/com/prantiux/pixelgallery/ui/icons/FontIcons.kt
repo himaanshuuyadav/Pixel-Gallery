@@ -50,7 +50,8 @@ object FontIcons {
     const val DeleteSweep = "\ue16c"
     const val Star = "\ue838"
     const val StarBorder = "\ue83a"
-    const val FavoriteBorder = "\ue87d"
+    const val Favorite = "\ue87d"         // filled heart
+    const val FavoriteBorder = "\ue87e"   // outlined heart
     const val Lock = "\ue897"
     
     // View & Layout

@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import com.prantiux.pixelgallery.ui.animation.bounceScale
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -200,6 +201,40 @@ fun MediaOverlay(
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
     onDismiss: () -> Unit
 ) {
+    val isSecure = overlayState.mediaType == "secure"
+    if (isSecure) {
+        com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme(darkTheme = true, amoledMode = true) {
+            MediaOverlayImpl(viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss)
+        }
+    } else {
+        MediaOverlayImpl(viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss)
+    }
+}
+
+@androidx.compose.material3.ExperimentalMaterial3Api
+@Composable
+private fun MediaOverlayImpl(
+    viewModel: MediaViewModel,
+    overlayState: MediaViewModel.MediaOverlayState,
+    mediaItems: List<MediaItem>,
+    settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
+    videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
+    onDismiss: () -> Unit
+) {
+    var isDeleting by remember { mutableStateOf(false) }
+    var deletingItemId by remember { mutableStateOf<Long?>(null) }
+    val frozenMediaItems = remember { mutableStateListOf<MediaItem>() }
+    
+    LaunchedEffect(mediaItems, isDeleting) {
+        if (!isDeleting) {
+            frozenMediaItems.clear()
+            frozenMediaItems.addAll(mediaItems)
+        }
+    }
+    
+    @Suppress("NAME_SHADOWING")
+    val mediaItems = if (isDeleting) frozenMediaItems else mediaItems
+
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
@@ -230,7 +265,7 @@ fun MediaOverlay(
     
     // Check if this is trash mode
     val isTrashMode = overlayState.mediaType == "trash"
-    val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val barColor = if (isDarkTheme) Color.Black else Color.White
 
     // Current index state
@@ -764,32 +799,45 @@ fun MediaOverlay(
         }
     }
     
+    var onAnimateToNextPage: (suspend () -> Unit)? by remember { mutableStateOf(null) }
+    
     val deleteItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
-            if (isTrashMode) {
-                // In trash mode, trigger system delete dialog directly without closing overlay
-                viewModel.permanentlyDelete(context, item)
-                // Don't close overlay - will slide to next item after deletion
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // For Android 11+, trigger system confirmation without closing overlay
-                // User will see the confirmation dialog over the media overlay
-                viewModel.enterSelectionMode(item.id)
-                viewModel.deleteSelectedItems(context) { success ->
+            scope.launch {
+                val onComplete: (Boolean) -> Unit = { success ->
                     if (success) {
-                        // If no more items, close overlay
-                        if (mediaItems.size <= 1) {
-                            onDismiss()
-                        } else {
-                            // Slide to next item without closing
+                        scope.launch {
+                            isDeleting = true
+                            deletingItemId = item.id
+                            
+                            // 1. Shrink animation delay
+                            kotlinx.coroutines.delay(300)
+                            
+                            // 2. Animate to next page
+                            onAnimateToNextPage?.invoke()
+                            
+                            // 3. Unfreeze list
+                            isDeleting = false
+                            deletingItemId = null
+                            
+                            if (mediaItems.size <= 1) {
+                                onDismiss()
+                            }
                             viewModel.exitSelectionMode()
                         }
                     } else {
                         viewModel.exitSelectionMode()
                     }
                 }
-            } else {
-                // For older versions, show confirmation dialog first
-                showDeleteDialog = true
+                
+                if (isTrashMode) {
+                    viewModel.permanentlyDelete(context, item, onComplete)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    viewModel.enterSelectionMode(item.id)
+                    viewModel.deleteSelectedItems(context, onComplete)
+                } else {
+                    showDeleteDialog = true
+                }
             }
         }
     }
@@ -798,9 +846,27 @@ fun MediaOverlay(
     val restoreItem: () -> Unit = {
         if (isTrashMode) {
             mediaItems.getOrNull(currentIndex)?.let { item ->
-                // Trigger system restore dialog directly
-                viewModel.restoreFromTrash(context, item)
-                onDismiss()
+                scope.launch {
+                    val onComplete: (Boolean) -> Unit = { success ->
+                        if (success) {
+                            scope.launch {
+                                isDeleting = true
+                                deletingItemId = item.id
+                                
+                                kotlinx.coroutines.delay(300)
+                                onAnimateToNextPage?.invoke()
+                                
+                                isDeleting = false
+                                deletingItemId = null
+                                
+                                if (mediaItems.size <= 1) {
+                                    onDismiss()
+                                }
+                            }
+                        }
+                    }
+                    viewModel.restoreFromTrash(context, item, onComplete)
+                }
             }
         }
     }
@@ -809,7 +875,7 @@ fun MediaOverlay(
         val currentItem = mediaItems.getOrNull(currentIndex)
         if (currentItem != null) {
             if (!currentItem.isVideo) {
-                val intent = Intent(context, com.prantiux.pixelgallery.ui.screens.edit.refra.EditActivity::class.java).apply {
+                val intent = Intent(context, com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java).apply {
                     data = currentItem.uri
                 }
                 val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
@@ -817,7 +883,7 @@ fun MediaOverlay(
                     com.prantiux.pixelgallery.R.anim.editor_enter,
                     com.prantiux.pixelgallery.R.anim.gallery_exit
                 )
-                androidx.core.content.ContextCompat.startActivity(context, intent, options.toBundle())
+                context.startActivity(intent, options.toBundle())
             } else {
                 showVideoExternalEditors = true
             }
@@ -1157,6 +1223,15 @@ fun MediaOverlay(
             initialPage = activeIndex,
             pageCount = { mediaItems.size }
         )
+        
+        LaunchedEffect(pagerState, mediaItems.size) {
+            onAnimateToNextPage = {
+                if (mediaItems.size > 1) {
+                    val nextIndex = if (pagerState.currentPage < mediaItems.size - 1) pagerState.currentPage + 1 else pagerState.currentPage - 1
+                    pagerState.animateScrollToPage(nextIndex)
+                }
+            }
+        }
 
         // Keep currentIndex synchronized with pagerState
         LaunchedEffect(pagerState.currentPage) {
@@ -1179,6 +1254,7 @@ fun MediaOverlay(
 
         androidx.compose.foundation.pager.HorizontalPager(
             state = pagerState,
+            key = { index -> mediaItems.getOrNull(index)?.id ?: index },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(imageZIndex.value)
@@ -1251,6 +1327,15 @@ fun MediaOverlay(
         ) { page ->
             val pageItem = mediaItems.getOrNull(page) ?: return@HorizontalPager
             
+            val deleteScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (pageItem.id == deletingItemId) 0f else 1f,
+                animationSpec = androidx.compose.animation.core.tween(300)
+            )
+            val deleteAlpha by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (pageItem.id == deletingItemId) 0f else 1f,
+                animationSpec = androidx.compose.animation.core.tween(200)
+            )
+            
             if (pageItem.isVideo) {
                 if (page == pagerState.currentPage) {
                     exoPlayer?.let { player ->
@@ -1296,6 +1381,10 @@ fun MediaOverlay(
                                             this.clip = true
                                         }
                                     }
+                                    
+                                    this.scaleX *= deleteScale
+                                    this.scaleY *= deleteScale
+                                    this.alpha *= deleteAlpha
                                 }
                                 .zoomable(videoZoomState, onTap = { 
                                     if (!isDetailsOpen) {
@@ -1324,7 +1413,15 @@ fun MediaOverlay(
                                     androidx.media3.ui.PlayerView(ctx).apply {
                                         this.player = player
                                         useController = false
+                                        controllerAutoShow = false
                                     }
+                                },
+                                update = { view ->
+                                    if (view.player != player) {
+                                        view.player = player
+                                    }
+                                    view.useController = false
+                                    view.controllerAutoShow = false
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1547,6 +1644,7 @@ unicode = FontIcons.FastForward,
                             .size(targetDecodeSize)
                             .memoryCacheKey("${pageItem.uri}_${pageItem.size}")
                             .diskCacheKey("${pageItem.uri}_${pageItem.size}")
+                            .placeholderMemoryCacheKey("${pageItem.uri}_${pageItem.size}")
                             .build(),
                         contentDescription = pageItem.displayName,
                         contentScale = ContentScale.Fit,
@@ -1571,6 +1669,7 @@ unicode = FontIcons.FastForward,
                         .size(targetDecodeSize)
                         .memoryCacheKey("${pageItem.uri}_${pageItem.size}")
                         .diskCacheKey("${pageItem.uri}_${pageItem.size}")
+                        .placeholderMemoryCacheKey("${pageItem.uri}_${pageItem.size}")
                         .build(),
                     contentDescription = pageItem.displayName,
                     contentScale = ContentScale.Fit,
@@ -1610,6 +1709,10 @@ unicode = FontIcons.FastForward,
                                     this.clip = true
                                 }
                             }
+                            
+                            this.scaleX *= deleteScale
+                            this.scaleY *= deleteScale
+                            this.alpha *= deleteAlpha
                         }
                         .zoomable(zoomState, onTap = { 
                             if (!isDetailsOpen) {
@@ -1719,13 +1822,23 @@ unicode = FontIcons.FastForward,
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Left side: Location + Date/Time stacked
+                        // Left side: Back button
+                        IconButton(onClick = onDismiss) {
+                            FontIcon(
+                                unicode = FontIcons.ArrowBack,
+                                contentDescription = "Back",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        // Middle: Date/Time stacked
                         Column(
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
                         ) {
                             // Date + Time
                             Text(
@@ -1746,11 +1859,14 @@ unicode = FontIcons.FastForward,
                         if (!isTrashMode) {
                             val isFavorited = currentItem?.let { favoriteStates[it.id] ?: it.isFavorite } ?: false
 
-                            IconButton(onClick = toggleFavorite) {
+                            IconButton(
+                                onClick = toggleFavorite,
+                                modifier = Modifier.bounceScale(scaleDown = 0.85f)
+                            ) {
                                 FontIcon(
-                                    unicode = FontIcons.Star,
+                                    unicode = if (isFavorited) FontIcons.Favorite else FontIcons.FavoriteBorder,
                                     contentDescription = if (isFavorited) "Remove from favorites" else "Add to favorites",
-                                    tint = if (isFavorited) Color(0xFFFFD700) else MaterialTheme.colorScheme.onSurface,
+                                    tint = if (isFavorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     filled = isFavorited
                                 )
                             }
@@ -2224,39 +2340,56 @@ unicode = FontIcons.FastForward,
         AnimatedVisibility(
             visible = showFavoritePill,
             enter = fadeIn(animationSpec = tween(200)) + slideInVertically(
-                initialOffsetY = { it / 2 },
-                animationSpec = tween(300, easing = FastOutSlowInEasing)
+                initialOffsetY = { -it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
             ),
             exit = fadeOut(animationSpec = tween(200)) + slideOutVertically(
-                targetOffsetY = { it / 2 },
-                animationSpec = tween(200, easing = FastOutLinearInEasing)
+                targetOffsetY = { -it },
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
             ),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 80.dp) // Space above bottom bar
+                .align(Alignment.TopCenter)
+                .padding(top = with(density) { (topBarBounds?.height?.toDp() ?: 56.dp) + 16.dp }) // Space below top bar
         ) {
             Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 6.dp,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessLow
+                        )
+                    )
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val isAdded = favoriteMessage == "Added to favourites"
                     FontIcon(
-                        unicode = FontIcons.Star,
+                        unicode = if (isAdded) FontIcons.Favorite else FontIcons.FavoriteBorder,
                         contentDescription = null,
                         size = 18.sp,
-                        tint = Color(0xFFFFD700)
+                        tint = MaterialTheme.colorScheme.primary,
+                        filled = isAdded
                     )
-                    Text(
-                        text = favoriteMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    AnimatedContent(
+                        targetState = favoriteMessage,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(150))
+                        },
+                        label = "toast_text_anim"
+                    ) { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
@@ -2477,7 +2610,7 @@ unicode = FontIcons.FastForward,
         ) {
             val currentItem = mediaItems.getOrNull(currentIndex)
             if (currentItem != null && currentItem.isVideo) {
-                com.prantiux.pixelgallery.ui.screens.edit.refra.components.editor.ExternalEditor(
+                com.prantiux.pixelgallery.ui.screens.edit.editor.components.editor.ExternalEditor(
                     currentUri = currentItem.uri,
                     isVideo = true,
                     isSupportingPanel = false

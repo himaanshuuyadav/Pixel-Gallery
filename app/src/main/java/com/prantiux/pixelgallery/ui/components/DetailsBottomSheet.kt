@@ -2,7 +2,7 @@
 
 package com.prantiux.pixelgallery.ui.components
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -115,7 +115,7 @@ fun DetailsBottomSheetContent(
     ) {
         // Scrollable content area
         LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)  // Takes remaining space, scrollable

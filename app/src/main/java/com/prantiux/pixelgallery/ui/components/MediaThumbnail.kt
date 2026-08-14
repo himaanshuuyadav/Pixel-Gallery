@@ -32,12 +32,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.request.videoFrameMicros
 import coil.size.Size
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.animation.bounceScale
+import androidx.compose.ui.viewinterop.AndroidView
+import android.view.TextureView
+import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 
 /**
  * CANONICAL MEDIA THUMBNAIL COMPONENT
@@ -68,7 +72,9 @@ fun MediaThumbnail(
     showFavorite: Boolean = true,
     badgeType: String = "Duration with icon",
     badgeEnabled: Boolean = true,
-    thumbnailQuality: String = "Standard"
+    thumbnailQuality: String = "Standard",
+    isPlaying: Boolean = false,
+    onVideoPlaybackComplete: (() -> Unit)? = null
 ) {
     // Outer BoxWithConstraints so we can scale the border to thumbnail size
     BoxWithConstraints(
@@ -218,31 +224,165 @@ fun MediaThumbnail(
                 onLongClick = onLongClick
             )
 
-        val thumbnailData = item.uri
+        val isHeavyCodec = remember(item.mimeType, item.displayName) {
+            val name = item.displayName.lowercase()
+            name.endsWith(".heic") || name.endsWith(".heif") || name.endsWith(".avif") || name.endsWith(".jxl")
+        }
 
-        val imageRequest = remember(thumbnailData, targetSize, context, item.size) {
+        val useDualLoad = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+
+        val fastThumbnailData = remember(item.uri, item.isVideo, useDualLoad) {
+            if (useDualLoad) {
+                com.prantiux.pixelgallery.image.MediaThumbnailRequest(item.uri, item.isVideo)
+            } else {
+                item.uri
+            }
+        }
+
+        // Fast request: instantly fetches native OS thumbnail (tiny size)
+        val fastImageRequest = remember(fastThumbnailData, context, item.size, useDualLoad) {
+            if (!useDualLoad) null else {
+                coil.request.ImageRequest.Builder(context)
+                    .data(fastThumbnailData)
+                    .size(256) // small bounding box for native thumbnail
+                    .memoryCacheKey("fast_${item.uri}_${item.size}")
+                    .diskCacheKey("fast_${item.uri}_${item.size}")
+                    .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                    .crossfade(false) // fast thumbnail should snap in!
+                    .build()
+            }
+        }
+
+        val mainData = if ((item.isVideo || isHeavyCodec) && useDualLoad) fastThumbnailData else item.uri
+
+        // Main request: full-sized crisp grid thumbnail
+        val imageRequest = remember(mainData, targetSize, context, item.size) {
             coil.request.ImageRequest.Builder(context)
-                .data(thumbnailData)
+                .data(mainData)
                 .size(targetSize)
                 .memoryCacheKey("${item.uri}_${item.size}")
                 .diskCacheKey("${item.uri}_${item.size}")
-                .crossfade(false)
-                .apply {
-                    if (item.isVideo) {
-                        videoFrameMicros(0L)
-                    }
-                }
+                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565) // Cut RAM usage in half
+                .crossfade(true) // crossfade in over the fast thumbnail
                 .build()
         }
 
         val imageModifier = clickModifier
+        val placeholderColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
+        val placeholderPainter = remember(placeholderColor) { androidx.compose.ui.graphics.painter.ColorPainter(placeholderColor) }
 
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = item.displayName,
-            modifier = imageModifier,
-            contentScale = ContentScale.Crop
+        // Track when video has actually rendered pixels to crossfade the thumbnail
+        var isVideoRendered by remember(isPlaying) { mutableStateOf(false) }
+        val thumbnailAlpha by animateFloatAsState(
+            targetValue = if (isVideoRendered) 0f else 1f,
+            animationSpec = tween(300)
         )
+
+        Box(modifier = imageModifier) {
+            // Only draw thumbnail if it hasn't fully faded out
+            if (thumbnailAlpha > 0f) {
+                if (fastImageRequest != null) {
+                    AsyncImage(
+                        model = fastImageRequest,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
+                        contentScale = ContentScale.Crop,
+                        placeholder = placeholderPainter,
+                        error = placeholderPainter,
+                        fallback = placeholderPainter
+                    )
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = item.displayName,
+                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = item.displayName,
+                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
+                        contentScale = ContentScale.Crop,
+                        placeholder = placeholderPainter,
+                        error = placeholderPainter,
+                        fallback = placeholderPainter
+                    )
+                }
+            }
+
+            // Auto-playing video layer
+            if (isPlaying && item.isVideo) {
+                val exoPlayer = remember {
+                    ExoPlayer.Builder(context).build().apply {
+                        volume = 0f
+                        repeatMode = Player.REPEAT_MODE_OFF
+                        setMediaItem(ExoMediaItem.fromUri(item.uri))
+                        prepare()
+                        playWhenReady = true
+                    }
+                }
+
+                var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+                
+                val updateMatrix = {
+                    val tv = textureViewRef
+                    val format = exoPlayer.videoFormat
+                    if (tv != null && format != null && format.width > 0 && format.height > 0) {
+                        val viewWidth = tv.width
+                        val viewHeight = tv.height
+                        if (viewWidth > 0 && viewHeight > 0) {
+                            val matrix = android.graphics.Matrix()
+                            val viewRatio = viewWidth.toFloat() / viewHeight
+                            val videoRatio = format.width.toFloat() / format.height
+                            var scaleX = 1f
+                            var scaleY = 1f
+                            if (videoRatio > viewRatio) {
+                                scaleX = videoRatio / viewRatio
+                            } else {
+                                scaleY = viewRatio / videoRatio
+                            }
+                            matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
+                            tv.setTransform(matrix)
+                        }
+                    }
+                }
+
+                DisposableEffect(exoPlayer) {
+                    val listener = object : Player.Listener {
+                        override fun onRenderedFirstFrame() {
+                            isVideoRendered = true
+                        }
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_ENDED) {
+                                onVideoPlaybackComplete?.invoke()
+                            }
+                        }
+                        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                            updateMatrix()
+                        }
+                    }
+                    exoPlayer.addListener(listener)
+                    onDispose {
+                        exoPlayer.removeListener(listener)
+                        exoPlayer.release()
+                    }
+                }
+
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            clipToOutline = true
+                            exoPlayer.setVideoTextureView(this)
+                            textureViewRef = this
+                            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                                updateMatrix()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         
         val overlayPadding = when {
             thumbnailWidth >= 80.dp -> 6.dp
@@ -459,10 +599,10 @@ fun FavoriteStarBadge(
     modifier: Modifier = Modifier
 ) {
     FontIcon(
-        unicode = FontIcons.Star,
+        unicode = FontIcons.Favorite,
         contentDescription = "Favorited",
         size = 16.sp,
-        tint = Color(0xFFFFD700), // Gold color
+        tint = MaterialTheme.colorScheme.primary,
         filled = true,
         modifier = modifier
     )

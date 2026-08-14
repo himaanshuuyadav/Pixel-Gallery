@@ -41,6 +41,7 @@ fun PreviewsSettingScreen(
     var showQualityDialog by remember { mutableStateOf(false) }
     var showCornerTypeDialog by remember { mutableStateOf(false) }
     var badgeTypeExpanded by remember { mutableStateOf(false) }
+    var autoPlayVideos by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     
     // Load preview settings
@@ -80,6 +81,14 @@ fun PreviewsSettingScreen(
         scope.launch {
             settingsDataStore.showCompletedDurationFlow.collect { show ->
                 showCompletedDuration = show
+            }
+        }
+    }
+    
+    LaunchedEffect(Unit) {
+        scope.launch {
+            settingsDataStore.autoPlayGridVideosFlow.collect { autoPlay ->
+                autoPlayVideos = autoPlay
             }
         }
     }
@@ -152,7 +161,7 @@ fun PreviewsSettingScreen(
         item {
             Surface(
                 onClick = { if (showBadge) badgeTypeExpanded = !badgeTypeExpanded },
-                shape = if (badgeTypeExpanded) RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 8.dp) else RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -238,10 +247,27 @@ fun PreviewsSettingScreen(
                                 settingsDataStore.saveBadgeType("Icon only")
                             }
                         },
-                        position = SettingPosition.BOTTOM
+                        position = SettingPosition.MIDDLE
                     )
                 }
             }
+        }
+        
+        // Auto play videos toggle
+        item {
+            GroupedSettingToggle(
+                title = "Auto play videos in grid",
+                subtitle = "Play short previews automatically",
+                iconUnicode = FontIcons.PlayArrow,
+                checked = autoPlayVideos,
+                onCheckedChange = { 
+                    autoPlayVideos = it
+                    scope.launch {
+                        settingsDataStore.saveAutoPlayGridVideos(it)
+                    }
+                },
+                position = SettingPosition.BOTTOM
+            )
         }
         
         item {

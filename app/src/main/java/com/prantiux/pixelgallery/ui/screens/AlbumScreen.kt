@@ -2,7 +2,7 @@
 
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -58,7 +58,7 @@ import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.dialogs.CopyToAlbumDialog
@@ -76,8 +76,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import com.prantiux.pixelgallery.ui.utils.dragToSelect
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -95,13 +94,41 @@ fun AlbumDetailScreen(
     val pagedAlbumMediaFlow = remember(albumId) { viewModel.pagedAlbumMediaFlow(context, albumId) }
     val pagedAlbumMedia = pagedAlbumMediaFlow.collectAsLazyPagingItems()
     
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
+    
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
     val fullySelectedDateGroups by viewModel.fullySelectedDateGroups.collectAsState()
     
-    val scrollbarVisible by viewModel.scrollbarVisible.collectAsState()
+    val scrollbarVisible = viewModel.scrollbarVisible.collectAsState().value
+    val scrollbarMonth = viewModel.scrollbarMonth.collectAsState().value
     val gridType by viewModel.gridType.collectAsState()
+    val gridState = rememberLazyGridState()
+    
+    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+        gridState = gridState,
+        isSelectionMode = isSelectionMode,
+        autoPlayEnabled = autoPlayGridVideos,
+        itemCount = pagedAlbumMedia.itemCount,
+        getItemIsVideo = { index ->
+            if (index in 0 until pagedAlbumMedia.itemCount) {
+                val gridItem = pagedAlbumMedia.peek(index)
+                gridItem is com.prantiux.pixelgallery.model.MediaGridItem.Media && gridItem.mediaItem.isVideo
+            } else false
+        },
+        getItemId = { index ->
+            if (index in 0 until pagedAlbumMedia.itemCount) {
+                (pagedAlbumMedia.peek(index) as? com.prantiux.pixelgallery.model.MediaGridItem.Media)?.mediaItem?.id
+            } else null
+        }
+    )
+    
+    val isScrollbarDragging by viewModel.isScrollbarDragging.collectAsState()
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val showCustomTrashDialog by viewModel.showCustomTrashDialog.collectAsState()
     val view = LocalView.current
     val coroutineScope = rememberCoroutineScope()
     val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
@@ -113,8 +140,17 @@ fun AlbumDetailScreen(
     // Track last selected item during drag-to-select
     var lastSelectedKey by remember { mutableStateOf<Any?>(null) }
     
-    // Remember grid state for scrollbar
-    val gridState = rememberLazyGridState()
+    // Grid state for scrollbar is now defined above for autoPlayState
+
+    if (showCustomTrashDialog) {
+        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
+            itemCount = selectedItems.size,
+            isPermanent = false,
+            onConfirm = { viewModel.confirmCustomTrash(context) },
+            onDismiss = { viewModel.cancelCustomTrash() },
+            view = view
+        )
+    }
 
     // Shared element scroll guard
     val isGridScrolling by remember { derivedStateOf { gridState.isScrollInProgress } }
@@ -167,7 +203,7 @@ fun AlbumDetailScreen(
     }
     val albumItemCount = album?.itemCount ?: 0
     
-    val navBarHeight = calculateFloatingNavBarHeight()
+    val navBarHeight = calculateNavBarPadding()
     
     Box(modifier = Modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -193,7 +229,7 @@ fun AlbumDetailScreen(
                             )
                     ) {
                         LazyVerticalGrid(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                             columns = GridCells.Fixed(columnCount),
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(
@@ -241,14 +277,12 @@ fun AlbumDetailScreen(
                         )
                 ) {
                 LazyVerticalGrid(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                     columns = GridCells.Fixed(columnCount),
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
                             .let {
-                                val currentIsSelectionMode by rememberUpdatedState(isSelectionMode)
-                                val currentSelectedItems by rememberUpdatedState(selectedItems)
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
                                 LaunchedEffect(Unit) {
                                     while (isActive) {
@@ -258,105 +292,36 @@ fun AlbumDetailScreen(
                                         delay(10)
                                     }
                                 }
-                                it.pointerInput(Unit) {
-                                    var initialDragIndex: Int? = null
-                                    var currentDragIndex: Int? = null
-                                    var dragSelectState = true
-                                    var initialSelectedIds = setOf<Long>()
-                                    
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { offset ->
-                                            val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { 
-                                                offset.y >= it.offset.y && offset.y <= it.offset.y + it.size.height &&
-                                                offset.x >= it.offset.x && offset.x <= it.offset.x + it.size.width
-                                            }
-                                            if (item != null) {
-                                                val key = item.key
-                                                if (key is Long) {
-                                                    initialSelectedIds = currentSelectedItems.toSet()
-                                                    if (!currentIsSelectionMode) {
-                                                        viewModel.enterSelectionMode(key)
-                                                        dragSelectState = true
-                                                        initialSelectedIds = setOf(key)
-                                                    } else {
-                                                        val isSelected = initialSelectedIds.contains(key)
-                                                        dragSelectState = !isSelected
-                                                        val newSelection = initialSelectedIds.toMutableSet()
-                                                        if (dragSelectState) newSelection.add(key) else newSelection.remove(key)
-                                                        viewModel.setSelectedItems(newSelection)
-                                                    }
-                                                    initialDragIndex = item.index
-                                                    currentDragIndex = item.index
-                                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                }
-                                            }
-                                        },
-                                        onDrag = { change, _ ->
-                                            val raw = change.position
-                                            if (initialDragIndex != null) {
-                                                val distB = gridState.layoutInfo.viewportSize.height - raw.y
-                                                val distT = raw.y
-                                                autoScrollSpeed.floatValue = when {
-                                                    distB < 150f -> 150f - distB
-                                                    distT < 150f -> -(150f - distT)
-                                                    else -> 0f
-                                                }
-
-                                                val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { 
-                                                    val insetX = it.size.width * 0.10f
-                                                    val insetY = it.size.height * 0.10f
-                                                    raw.y >= it.offset.y + insetY && raw.y <= it.offset.y + it.size.height - insetY &&
-                                                    raw.x >= it.offset.x + insetX && raw.x <= it.offset.x + it.size.width - insetX
-                                                }
-                                                if (item != null) {
-                                                    val newIdx = item.index
-                                                    if (newIdx != currentDragIndex) {
-                                                        val start = initialDragIndex!!
-                                                        val activeRange = if (newIdx >= start) start..newIdx else newIdx..start
-                                                        
-                                                        val activeIds = activeRange.mapNotNull { i -> 
-                                                            if (i >= 0 && i < pagedAlbumMedia.itemCount) {
-                                                                val itItem = pagedAlbumMedia.peek(i)
-                                                                if (itItem is com.prantiux.pixelgallery.model.MediaGridItem.Media) itItem.mediaItem.id else null
-                                                            } else null
-                                                        }.toSet()
-                                                        
-                                                        val newSelection = initialSelectedIds.toMutableSet()
-                                                        if (dragSelectState) {
-                                                            newSelection.addAll(activeIds)
-                                                        } else {
-                                                            newSelection.removeAll(activeIds)
-                                                        }
-                                                        
-                                                        viewModel.setSelectedItems(newSelection)
-                                                        currentDragIndex = newIdx
-                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            initialDragIndex = null
-                                            currentDragIndex = null
-                                            autoScrollSpeed.floatValue = 0f
-                                        },
-                                        onDragCancel = {
-                                            initialDragIndex = null
-                                            currentDragIndex = null
-                                            autoScrollSpeed.floatValue = 0f
-                                        }
-                                    )
-                                }
+                                it.dragToSelect(
+                                    gridState = gridState,
+                                    isSelectionMode = isSelectionMode,
+                                    selectedItems = selectedItems,
+                                    onEnterSelectionMode = { id -> viewModel.enterSelectionMode(id) },
+                                    onSelectionChange = { newSelection -> viewModel.setSelectedItems(newSelection) },
+                                    getItemIdAtLayoutIndex = { layoutIndex ->
+                                        val pagingIndex = layoutIndex - 1 // offset for top Spacer
+                                        if (pagingIndex >= 0 && pagingIndex < pagedAlbumMedia.itemCount) {
+                                            val item = pagedAlbumMedia.peek(pagingIndex)
+                                            if (item is com.prantiux.pixelgallery.model.MediaGridItem.Media) item.mediaItem.id else null
+                                        } else null
+                                    },
+                                    haptic = haptic,
+                                    autoScrollSpeed = autoScrollSpeed
+                                )
                             },
                     contentPadding = PaddingValues(
                         start = 2.dp,
                         end = 2.dp,
-                        top = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp,
+                        top = 0.dp, // Top padding handled by Spacer item for drag-to-select consistency
                         bottom = navBarHeight + 2.dp
                     ),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(columnCount) }) {
+                        Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                    }
+                    
                     items(
                         count = pagedAlbumMedia.itemCount,
                         key = pagedAlbumMedia.itemKey { 
@@ -383,6 +348,19 @@ fun AlbumDetailScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .then(
+                                                if (isSelectionMode) {
+                                                    Modifier.clickable(
+                                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                                        indication = null
+                                                    ) {
+                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                        viewModel.selectAllInDateGroup(item.dateGroupKey, isDay)
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .padding(start = 8.dp, top = if (index == 0) 0.dp else 32.dp, bottom = 8.dp, end = 8.dp)
                                             .then(
                                                 if (index == 0) {
@@ -412,12 +390,7 @@ fun AlbumDetailScreen(
                                             if (isSelectionMode) {
                                                 val isFullySelected = fullySelectedDateGroups.contains(item.dateGroupKey)
                                                 com.prantiux.pixelgallery.ui.components.SelectionCheckmark(
-                                                    isSelected = isFullySelected,
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                            viewModel.selectAllInDateGroup(item.dateGroupKey, isDay)
-                                                        }
+                                                    isSelected = isFullySelected
                                                 )
                                             }
                                         }
@@ -457,6 +430,10 @@ fun AlbumDetailScreen(
                                         isSelected = isSelected,
                                         isSelectionMode = isSelectionMode,
                                         shape = gridShape,
+                                        isPlaying = (autoPlayState.playingMediaId == mediaItem.id),
+                                        onVideoPlaybackComplete = {
+                                            autoPlayState.onPlaybackComplete(mediaItem.id)
+                                        },
                                         onClick = {
                                             if (isSelectionMode) {
                                                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -513,10 +490,12 @@ fun AlbumDetailScreen(
         val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
         val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
-        com.prantiux.pixelgallery.ui.components.SelectionTopBar(
+        com.prantiux.pixelgallery.ui.components.SelectionCountBar(
             isVisible = isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null,
             selectedCount = selectedItems.size,
+            navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
+            onSelectAll = { viewModel.selectAllAlbumMedia(albumId) },
             successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
             view = view,
             modifier = Modifier
@@ -524,203 +503,6 @@ fun AlbumDetailScreen(
                 .padding(bottom = navBarHeight) // No gap - connects directly to nav bar
         )
         
-        // Floating navbar for selection mode
-        if (isSelectionMode) {
-            val navBarInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
-                .asPaddingValues().calculateBottomPadding()
-            val bottomPadding = if (navBarInset > 0.dp) 8.dp else 24.dp
-            
-            com.prantiux.pixelgallery.navigation.PixelStyleFloatingNavBar(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(bottom = bottomPadding),
-                isSelectionMode = true,
-                items = listOf(
-                    com.prantiux.pixelgallery.navigation.NavItem("copy", "Copy to", FontIcons.Copy),
-                    com.prantiux.pixelgallery.navigation.NavItem("share", "Share", FontIcons.Share),
-                    com.prantiux.pixelgallery.navigation.NavItem("delete", "Delete", FontIcons.Delete),
-                    com.prantiux.pixelgallery.navigation.NavItem("more", "More", FontIcons.MoreVert)
-                ),
-                selectedRoute = "",
-                onItemSelected = { item ->
-                    when (item.route) {
-                        "copy" -> { 
-                            // Show copy to album dialog
-                            viewModel.showCopyToAlbumDialog(selectedItems.toList())
-                        }
-                        "share" -> { viewModel.shareSelectedItems(context) }
-                        "delete" -> {
-                            viewModel.deleteSelectedItems(context) { success ->
-                                if (success) viewModel.exitSelectionMode()
-                            }
-                        }
-                        "more" -> { showMoreMenu = true }
-                    }
-                }
-            )
-        }
-        
-        // More menu dropdown for selection mode
-        if (showMoreMenu && isSelectionMode) {
-            val navBarInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
-                .asPaddingValues().calculateBottomPadding()
-            
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(bottom = navBarInset + 80.dp, end = 16.dp)
-            ) {
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = { showMoreMenu = false },
-                    modifier = Modifier.widthIn(min = 220.dp),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 8.dp,
-                    shape = SmoothCornerShape(20.dp, 60)
-                ) {
-                    // Set as wallpaper
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Surface(
-                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        FontIcon(
-                                            unicode = FontIcons.Image,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            size = 20.sp
-                                        )
-                                    }
-                                }
-                                Text(
-                                    "Set as wallpaper",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            selectedItems.firstOrNull()?.let { itemId ->
-                                viewModel.setAsWallpaper(context, itemId)
-                            }
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                    
-                    // Move to album
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Surface(
-                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        FontIcon(
-                                            unicode = FontIcons.Move,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            size = 20.sp
-                                        )
-                                    }
-                                }
-                                Text(
-                                    "Move to album",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            viewModel.showMoveToAlbumDialog(selectedItems.toList())
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                    
-                    // Hide from this label (only for smart albums)
-                    if (isSmartAlbum) {
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    Surface(
-                                        shape = MaterialShapes.Cookie7Sided.toShape(),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.fillMaxSize()
-                                        ) {
-                                            FontIcon(
-                                                unicode = FontIcons.VisibilityOff,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                size = 20.sp
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        "Hide from this label",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                coroutineScope.launch {
-                                    viewModel.hideFromSmartAlbum(context, albumId, selectedItems.toList())
-                                    viewModel.exitSelectionMode()
-                                    // Reload smart album media
-                                    pagedAlbumMedia.refresh()
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "Hidden ${selectedItems.size} ${if (selectedItems.size == 1) "item" else "items"} from this label",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-        }
     } // close inner Box (all content including overlays)
     
     // ExpressiveSubHeader is a sibling of the inner Box inside the outer Box

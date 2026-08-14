@@ -39,21 +39,12 @@ fun LayoutSettingScreen(
     onBackClick: () -> Unit
 ) {
     val currentGridType by viewModel.gridType.collectAsState()
-    var gestureChangeEnabled by remember { mutableStateOf(false) }
     var stickyDateHeaders by remember { mutableStateOf(true) }
     var hideEmptyAlbums by remember { mutableStateOf(false) }
     var defaultTab by remember { mutableStateOf("Last used") }
     var showDefaultTabDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     
-    // Load gesture setting
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.pinchGestureEnabledFlow.collect { enabled ->
-                gestureChangeEnabled = enabled
-            }
-        }
-    }
     
     // Load behavior settings
     LaunchedEffect(Unit) {
@@ -291,26 +282,6 @@ fun LayoutSettingScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
         
-        // Gesture toggle - separated with all rounded corners
-        item {
-            GroupedSettingToggle(
-                title = "Gestures over grid",
-                subtitle = "Pinch to zoom and switch layout",
-                iconUnicode = FontIcons.ZoomIn,
-                checked = gestureChangeEnabled,
-                onCheckedChange = { 
-                    gestureChangeEnabled = it
-                    scope.launch {
-                        settingsDataStore.savePinchGestureEnabled(it)
-                    }
-                },
-                position = SettingPosition.SINGLE
-            )
-        }
-        
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
         
         // Behavior category header
         item {

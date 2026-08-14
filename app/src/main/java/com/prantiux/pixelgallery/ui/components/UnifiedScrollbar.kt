@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +34,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+
+/**
+ * Conditionally applies a pointerInput modifier.
+ */
+fun Modifier.conditionalPointerInput(
+    enabled: Boolean,
+    block: suspend PointerInputScope.() -> Unit
+): Modifier = if (enabled) this.then(Modifier.pointerInput(Unit, block)) else this
 
 /**
  * Scrollbar behavior mode
@@ -209,7 +218,7 @@ fun UnifiedScrollbar(
                     .offset(y = with(density) { displayOffset.toDp() })
                     .width(36.dp) // Large touch area
                     .height(60.dp) // Increased touch height
-                    .pointerInput(Unit) {
+                    .conditionalPointerInput(scrollbarVisible || isDraggingScrollbar) {
                         awaitEachGesture {
                             // Instant detection on touch down
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -463,7 +472,7 @@ fun ScrollbarOverlayText(
         Text(
             text = text,
             style = MaterialTheme.typography.displayMedium.copy(
-                fontFamily = com.prantiux.pixelgallery.ui.theme.zenithTimeFont
+                fontFamily = com.prantiux.pixelgallery.ui.theme.expressiveTimeFont
             ),
             fontWeight = FontWeight.Black,
             color = MaterialTheme.colorScheme.onBackground,

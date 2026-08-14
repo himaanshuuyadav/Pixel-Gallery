@@ -5,12 +5,20 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.prantiux.pixelgallery.viewmodel.GridType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+enum class NavBarStyle {
+    EXPRESSIVE_FLOATING,
+    PIXEL_FLOATING,
+    STANDARD_BOTTOM_BAR
+}
 
 // DataStore instance
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -21,6 +29,7 @@ class SettingsDataStore(private val context: Context) {
         private val SELECTED_ALBUMS_KEY = stringSetPreferencesKey("selected_albums")
         private val PINCH_GESTURE_ENABLED_KEY = booleanPreferencesKey("pinch_gesture_enabled")
         private val STICKY_DATE_HEADERS_KEY = booleanPreferencesKey("sticky_date_headers")
+        private val AUTO_PLAY_GRID_VIDEOS_KEY = booleanPreferencesKey("auto_play_grid_videos")
         private val HIDE_EMPTY_ALBUMS_KEY = booleanPreferencesKey("hide_empty_albums")
         private val DEFAULT_TAB_KEY = stringPreferencesKey("default_tab")
         private val LAST_USED_TAB_KEY = stringPreferencesKey("last_used_tab")
@@ -37,6 +46,17 @@ class SettingsDataStore(private val context: Context) {
         private val DOUBLE_TAP_TO_ZOOM_KEY = booleanPreferencesKey("double_tap_to_zoom")
         private val DOUBLE_TAP_ZOOM_LEVEL_KEY = stringPreferencesKey("double_tap_zoom_level")
         private val INITIAL_SYNC_COMPLETED_KEY = booleanPreferencesKey("initial_sync_completed")
+        // Security settings
+        private val APP_LOCK_ENABLED_KEY = booleanPreferencesKey("app_lock_enabled")
+        
+        // Secure Folder Settings
+        private val SECURE_FOLDER_SETUP_COMPLETED_KEY = booleanPreferencesKey("secure_folder_setup_completed")
+        private val SECURE_FOLDER_USE_CUSTOM_PIN_KEY = booleanPreferencesKey("secure_folder_use_custom_pin")
+        private val SECURE_FOLDER_PIN_HASH_KEY = stringPreferencesKey("secure_folder_pin_hash")
+        private val SECURE_FOLDER_WARNING_SEEN_KEY = booleanPreferencesKey("secure_folder_warning_seen")
+        private val SECURE_FOLDER_FAILED_ATTEMPTS = intPreferencesKey("secure_folder_failed_attempts")
+        private val SECURE_FOLDER_LOCKOUT_UNTIL = longPreferencesKey("secure_folder_lockout_until")
+
         // Playback settings
         private val AUTO_PLAY_VIDEOS_KEY = booleanPreferencesKey("auto_play_videos")
         private val RESUME_PLAYBACK_KEY = booleanPreferencesKey("resume_playback")
@@ -46,6 +66,7 @@ class SettingsDataStore(private val context: Context) {
         private val ALBUM_ORDER_MODE_KEY = stringPreferencesKey("album_order_mode")
         private val MAIN_ALBUM_ORDER_KEY = stringPreferencesKey("main_album_order")
         private val OTHER_ALBUM_ORDER_KEY = stringPreferencesKey("other_album_order")
+        private val NAV_BAR_STYLE_KEY = stringPreferencesKey("nav_bar_style")
     }
     
     /**
@@ -87,6 +108,64 @@ class SettingsDataStore(private val context: Context) {
         }
     }
     
+    // --- Secure Folder Settings ---
+    val secureFolderSetupCompletedFlow: Flow<Boolean> = context.settingsDataStore.data.map { it[SECURE_FOLDER_SETUP_COMPLETED_KEY] ?: false }
+    val secureFolderUseCustomPinFlow: Flow<Boolean> = context.settingsDataStore.data.map { it[SECURE_FOLDER_USE_CUSTOM_PIN_KEY] ?: false }
+    val secureFolderPinHashFlow: Flow<String?> = context.settingsDataStore.data.map { it[SECURE_FOLDER_PIN_HASH_KEY] }
+    val secureFolderWarningSeenFlow: Flow<Boolean> = context.settingsDataStore.data.map { it[SECURE_FOLDER_WARNING_SEEN_KEY] ?: false }
+    val secureFolderFailedAttemptsFlow: Flow<Int> = context.settingsDataStore.data.map { it[SECURE_FOLDER_FAILED_ATTEMPTS] ?: 0 }
+    val secureFolderLockoutUntilFlow: Flow<Long> = context.settingsDataStore.data.map { it[SECURE_FOLDER_LOCKOUT_UNTIL] ?: 0L }
+
+    suspend fun saveSecureFolderWarningSeen() {
+        context.settingsDataStore.edit { preferences ->
+            preferences[SECURE_FOLDER_WARNING_SEEN_KEY] = true
+        }
+    }
+
+    suspend fun recordFailedAttempt() {
+        context.settingsDataStore.edit { preferences ->
+            val attempts = (preferences[SECURE_FOLDER_FAILED_ATTEMPTS] ?: 0) + 1
+            preferences[SECURE_FOLDER_FAILED_ATTEMPTS] = attempts
+            
+            if (attempts >= 5) {
+                // Exponential backoff: 30s, 1m, 2m, 4m...
+                val multiplier = Math.pow(2.0, (attempts - 5).toDouble()).toLong()
+                val lockoutDuration = 30_000L * multiplier
+                preferences[SECURE_FOLDER_LOCKOUT_UNTIL] = System.currentTimeMillis() + lockoutDuration
+            }
+        }
+    }
+
+    suspend fun resetFailedAttempts() {
+        context.settingsDataStore.edit { preferences ->
+            preferences.remove(SECURE_FOLDER_FAILED_ATTEMPTS)
+            preferences.remove(SECURE_FOLDER_LOCKOUT_UNTIL)
+        }
+    }
+
+    suspend fun saveSecureFolderSetup(useCustomPin: Boolean, pinHash: String?) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[SECURE_FOLDER_SETUP_COMPLETED_KEY] = true
+            preferences[SECURE_FOLDER_USE_CUSTOM_PIN_KEY] = useCustomPin
+            if (pinHash != null) {
+                preferences[SECURE_FOLDER_PIN_HASH_KEY] = pinHash
+            } else {
+                preferences.remove(SECURE_FOLDER_PIN_HASH_KEY)
+            }
+        }
+    }
+    
+    suspend fun clearSecureFolderSetup() {
+        context.settingsDataStore.edit { preferences ->
+            preferences[SECURE_FOLDER_SETUP_COMPLETED_KEY] = false
+            preferences.remove(SECURE_FOLDER_USE_CUSTOM_PIN_KEY)
+            preferences.remove(SECURE_FOLDER_PIN_HASH_KEY)
+            preferences.remove(SECURE_FOLDER_WARNING_SEEN_KEY)
+            preferences.remove(SECURE_FOLDER_FAILED_ATTEMPTS)
+            preferences.remove(SECURE_FOLDER_LOCKOUT_UNTIL)
+        }
+    }
+
     /**
      * Get pinch gesture enabled state as Flow
      */
@@ -118,6 +197,23 @@ class SettingsDataStore(private val context: Context) {
     suspend fun saveStickyDateHeaders(enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[STICKY_DATE_HEADERS_KEY] = enabled
+        }
+    }
+    
+    /**
+     * Get auto play grid videos state as Flow
+     */
+    val autoPlayGridVideosFlow: Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences ->
+            preferences[AUTO_PLAY_GRID_VIDEOS_KEY] ?: true
+        }
+    
+    /**
+     * Save auto play grid videos preference
+     */
+    suspend fun saveAutoPlayGridVideos(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[AUTO_PLAY_GRID_VIDEOS_KEY] = enabled
         }
     }
     
@@ -169,6 +265,23 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setInitialSyncCompleted(value: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[INITIAL_SYNC_COMPLETED_KEY] = value
+        }
+    }
+    
+    /**
+     * Get app lock state as Flow
+     */
+    val appLockEnabledFlow: Flow<Boolean> = context.settingsDataStore.data
+        .map { preferences ->
+            preferences[APP_LOCK_ENABLED_KEY] ?: false
+        }
+    
+    /**
+     * Save app lock preference
+     */
+    suspend fun saveAppLockEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[APP_LOCK_ENABLED_KEY] = enabled
         }
     }
     
@@ -494,6 +607,28 @@ class SettingsDataStore(private val context: Context) {
     suspend fun saveAlbumOrderMode(mode: String) {
         context.settingsDataStore.edit { preferences ->
             preferences[ALBUM_ORDER_MODE_KEY] = mode
+        }
+    }
+
+    /**
+     * Get nav bar style as Flow
+     */
+    val navBarStyleFlow: Flow<NavBarStyle> = context.settingsDataStore.data
+        .map { preferences ->
+            val styleString = preferences[NAV_BAR_STYLE_KEY] ?: NavBarStyle.EXPRESSIVE_FLOATING.name
+            try {
+                NavBarStyle.valueOf(styleString)
+            } catch (e: Exception) {
+                NavBarStyle.EXPRESSIVE_FLOATING
+            }
+        }
+
+    /**
+     * Save nav bar style preference
+     */
+    suspend fun saveNavBarStyle(style: NavBarStyle) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[NAV_BAR_STYLE_KEY] = style.name
         }
     }
 

@@ -125,7 +125,7 @@ fun ExpandableTopAppBar(
                     Text(
                         text = title,
                         fontSize = currentTitleSize,
-                        fontFamily = if (scrollProgress < 0.5f) com.prantiux.pixelgallery.ui.theme.zenithTimeFont else com.prantiux.pixelgallery.ui.theme.zenithHeadingFont,
+                        fontFamily = if (scrollProgress < 0.5f) com.prantiux.pixelgallery.ui.theme.expressiveTimeFont else com.prantiux.pixelgallery.ui.theme.expressiveHeadingFont,
                         fontWeight = titleFontWeight,
                         color = MaterialTheme.colorScheme.onSurface,
                         lineHeight = currentTitleSize * 1.1f

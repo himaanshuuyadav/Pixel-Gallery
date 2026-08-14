@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.domain.model.editor
 
-import com.prantiux.pixelgallery.ui.screens.edit.refra.adjustments.varfilter.VariableFilterTypes
+import com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.varfilter.VariableFilterTypes
 import kotlinx.serialization.Serializable
 
 @Serializable

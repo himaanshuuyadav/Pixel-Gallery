@@ -2,7 +2,7 @@
 
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -65,12 +65,20 @@ import coil.compose.AsyncImage
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import com.prantiux.pixelgallery.search.SearchEngine
 import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
 import com.prantiux.pixelgallery.model.Album
-import com.prantiux.pixelgallery.ui.components.SelectionTopBar
+import com.prantiux.pixelgallery.ui.components.SelectionCountBar
+import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
+import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.scrollBy
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import com.prantiux.pixelgallery.ui.icons.FontIcon
@@ -112,11 +120,16 @@ fun SearchScreen(
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
     
     // SearchBar active state
-    // Multi-select state
-    var isMultiSelectMode by remember { mutableStateOf(false) }
-    var selectedItems by remember { mutableStateOf(emptySet<String>()) }
+    val isSelectionMode by viewModel.isSelectionMode.collectAsState()
+    val selectedItems by viewModel.selectedItems.collectAsState()
+    val view = LocalView.current
+    
+    BackHandler(enabled = isSelectionMode) {
+        viewModel.exitSelectionMode()
+    }
     
     // SearchBar active state
     val isSearchBarActive by viewModel.isSearchBarActive.collectAsState()
@@ -163,14 +176,28 @@ fun SearchScreen(
         viewModel.loadTopMlLabels()
     }
 
-    val navBarHeight = calculateFloatingNavBarHeight()
+    val navBarHeight = calculateNavBarPadding()
     val showSearchCards = isSearchBarActive && searchQuery.isBlank()
     val showFilterCard = searchQuery.isNotBlank()
     var isSmartAlbumsExpanded by remember { mutableStateOf(false) }
     
     val headerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
     
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
+    
     Box(modifier = Modifier.fillMaxSize()) {
+        val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(Unit) {
+            while (isActive) {
+                if (autoScrollSpeed.floatValue != 0f) {
+                    // Assuming gridState is in scope, wait it's not here, it's inside `else ->`!
+                    // To do dragToSelect, we need a gridState that exists up here.
+                }
+                delay(10)
+            }
+        }
         // Gradient background layer - covers search bar area
         Box(
             modifier = Modifier
@@ -279,7 +306,7 @@ fun SearchScreen(
                         tonalElevation = 3.dp
                     ) {
                         LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp),
@@ -357,7 +384,7 @@ fun SearchScreen(
                         tonalElevation = 3.dp
                     ) {
                         LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp),
@@ -501,7 +528,7 @@ fun SearchScreen(
                     val isLoadingSmartAlbums = isLoading
 
                     LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                         state = lazyListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 16.dp, bottom = navBarHeight + 16.dp)
@@ -718,6 +745,32 @@ unicode = FontIcons.KeyboardArrowDown,
                         else -> "Photos & Videos (${filteredMedia.size})"
                     }
                     
+                    val spacerCount = 1
+                    val headerCount = if (showAlbums && searchResults.matchedAlbums.isNotEmpty()) 3 else 0
+                    val mediaHeaderCount = if (filteredMedia.isNotEmpty()) 1 else 0
+                    val headerItemsCount = remember(showAlbums, searchResults.matchedAlbums, filteredMedia) {
+                        spacerCount + headerCount + mediaHeaderCount
+                    }
+                    
+                    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+                        gridState = gridState,
+                        isSelectionMode = false,
+                        autoPlayEnabled = autoPlayGridVideos,
+                        itemCount = headerItemsCount + filteredMedia.size,
+                        getItemIsVideo = { index ->
+                            val mediaIndex = index - headerItemsCount
+                            if (mediaIndex in filteredMedia.indices) {
+                                filteredMedia[mediaIndex].isVideo
+                            } else false
+                        },
+                        getItemId = { index ->
+                            val mediaIndex = index - headerItemsCount
+                            if (mediaIndex in filteredMedia.indices) {
+                                filteredMedia[mediaIndex].id
+                            } else null
+                        }
+                    )
+                    
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -727,15 +780,48 @@ unicode = FontIcons.KeyboardArrowDown,
                                 }
                             }
                     ) {
+                        LaunchedEffect(Unit) {
+                            while (isActive) {
+                                if (autoScrollSpeed.floatValue != 0f) {
+                                    gridState.scrollBy(autoScrollSpeed.floatValue)
+                                }
+                                delay(10)
+                            }
+                        }
                         LazyVerticalGrid(
-    flingBehavior = rememberZenithFlingBehavior(),
+                            flingBehavior = rememberExpressiveFlingBehavior(),
                             columns = GridCells.Fixed(3),
                             state = gridState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 16.dp, bottom = navBarHeight + 16.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .dragToSelect(
+                                    gridState = gridState,
+                                    isSelectionMode = isSelectionMode,
+                                    selectedItems = selectedItems,
+                                    onEnterSelectionMode = { id -> viewModel.enterSelectionMode(id) },
+                                    onSelectionChange = { newSelection -> viewModel.setSelectedItems(newSelection) },
+                                    getItemIdAtLayoutIndex = { layoutIndex ->
+                                        val spacerCount = 1
+                                        val headerCount = if (showAlbums && searchResults.matchedAlbums.isNotEmpty()) 3 else 0
+                                        val mediaHeaderCount = if (filteredMedia.isNotEmpty()) 1 else 0
+                                        val totalHeaders = spacerCount + headerCount + mediaHeaderCount
+                                        val pagingIndex = layoutIndex - totalHeaders
+                                        
+                                        if (pagingIndex >= 0 && pagingIndex < filteredMedia.size) {
+                                            filteredMedia[pagingIndex].id
+                                        } else null
+                                    },
+                                    haptic = LocalHapticFeedback.current,
+                                    autoScrollSpeed = autoScrollSpeed
+                                ),
+                            contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 0.dp, bottom = navBarHeight + 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                        
                         // Matched albums section
                         if (showAlbums && searchResults.matchedAlbums.isNotEmpty()) {
                             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
@@ -841,31 +927,21 @@ unicode = FontIcons.KeyboardArrowDown,
                             // Grid of media items
                             items(filteredMedia.size) { index ->
                                 val item = filteredMedia[index]
-                                MediaThumbnail(
+                                SelectableMediaItem(
                                     item = item,
-                                    isSelected = false,
-                                    isSelectionMode = false,
+                                    isSelectionMode = isSelectionMode,
+                                    selectedItems = selectedItems,
+                                    viewModel = viewModel,
+                                    view = view,
                                     shape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
                                         index = index,
                                         totalItems = filteredMedia.size,
                                         columns = 3,
                                         cornerType = cornerType
                                     ),
-                                    badgeType = badgeType,
-                                    badgeEnabled = badgeEnabled,
-                                    thumbnailQuality = thumbnailQuality,
-                                    onClick = {
-                                        // Save search to recent searches
-                                        viewModel.addRecentSearch(searchQuery)
-                                        
-                                        viewModel.showMediaOverlay(
-                                            mediaType = "search",
-                                            albumId = "search_results",
-                                            selectedIndex = index,
-                                            searchQuery = searchQuery
-                                        )
-                                    },
-                                    onLongClick = {},
+                                    mediaType = "search",
+                                    albumId = "search_results",
+                                    index = index,
                                     showFavorite = true
                                 )
                             }
@@ -900,10 +976,24 @@ unicode = FontIcons.KeyboardArrowDown,
                     album = album,
                     onDismiss = { albumActionsSheet = null }
                 )
-            }
-        }
-    }
-}
+        } // End of let
+    } // End of Column
+
+    SelectionCountBar(
+        isVisible = isSelectionMode,
+        selectedCount = selectedItems.size,
+        navBarStyle = navBarStyle,
+        onCancelSelection = { viewModel.exitSelectionMode() },
+        onSelectAll = { 
+            viewModel.setSelectedItems(searchResults.matchedMedia.map { it.id }.toSet()) 
+        },
+        view = view,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = navBarHeight) // Connects directly to nav bar
+    )
+} // End of Box
+} // End of SearchScreen
 
 @Composable
 private fun SectionLabel(text: String) {
@@ -958,7 +1048,7 @@ fun RecentSearchPill(text: String, onClick: () -> Unit, onDelete: () -> Unit) {
 }
 
 @Composable
-fun SearchSuggestionItem(text: String, iconUnicode: String, onClick: () -> Unit, onDelete: (() -> Unit)) {
+fun SearchSuggestionItem(text: String, iconUnicode: String, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
     Surface(
         onClick = onClick,
         color = Color.Transparent,
@@ -1282,6 +1372,14 @@ private fun SmartAlbumHeroCardWrapped(
     isSmallCard: Boolean = false
 ) {
     val dominantColor = MaterialTheme.colorScheme.primaryContainer
+    
+    // Ensure the cache is populated with the coverUri so SmartAlbumViewScreen can load it instantly
+    LaunchedEffect(album.coverUri) {
+        if (album.coverUri != null && thumbnailCache[album.id] == null) {
+            thumbnailCache[album.id] = album.coverUri
+        }
+    }
+    
     SmartAlbumHeroCard(
         album = album,
         dominantColor = dominantColor,

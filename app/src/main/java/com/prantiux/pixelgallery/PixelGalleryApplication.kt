@@ -18,6 +18,7 @@ class PixelGalleryApplication : Application(), ImageLoaderFactory {
             .components {
                 add(VideoFrameDecoder.Factory())
                 add(com.prantiux.pixelgallery.image.MediaStoreThumbnailFetcher.Factory(this@PixelGalleryApplication))
+                add(com.prantiux.pixelgallery.image.SecureMediaFetcher.Factory(this@PixelGalleryApplication))
             }
             .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
             .memoryCache {

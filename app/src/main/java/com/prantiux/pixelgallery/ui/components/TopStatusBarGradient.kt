@@ -20,12 +20,7 @@ import androidx.compose.ui.unit.dp
 fun TopStatusBarGradient(
     modifier: Modifier = Modifier
 ) {
-    val isDarkTheme = isSystemInDarkTheme()
-    val gradientColor = if (isDarkTheme) {
-        Color.Black
-    } else {
-        Color.White
-    }
+    val gradientColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
 
     val statusBarInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topExtendedHeight = statusBarInset + 40.dp
@@ -40,11 +35,12 @@ fun TopStatusBarGradient(
                 Brush.verticalGradient(
                     colors = listOf(
                         gradientColor,
-                        gradientColor,
-                        gradientColor.copy(alpha = 0.85f),
-                        gradientColor.copy(alpha = 0.6f),
-                        gradientColor.copy(alpha = 0.3f),
-                        Color.Transparent
+                        gradientColor.copy(alpha = 0.95f),
+                        gradientColor.copy(alpha = 0.75f),
+                        gradientColor.copy(alpha = 0.45f),
+                        gradientColor.copy(alpha = 0.2f),
+                        gradientColor.copy(alpha = 0.05f),
+                        gradientColor.copy(alpha = 0f)
                     ),
                     startY = 0f,
                     endY = topTotalHeightPx

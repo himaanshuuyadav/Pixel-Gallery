@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import android.Manifest
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -43,8 +43,13 @@ import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.PermissionRequestScreen
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.gestures.scrollBy
+import com.prantiux.pixelgallery.ui.utils.dragToSelect
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.navigation.NavItem
@@ -67,11 +72,27 @@ fun RecycleBinScreen(
     val trashedItems by viewModel.trashedItems.collectAsState()
     val isLoading by viewModel.isLoadingTrash.collectAsState()
     val isSelectionMode by viewModel.isTrashSelectionMode.collectAsState()
+    val showCustomDeleteDialog by viewModel.showCustomDeleteDialog.collectAsState()
+    val showCustomRestoreDialog by viewModel.showCustomRestoreDialog.collectAsState()
     val selectedItems by viewModel.selectedTrashItems.collectAsState()
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val gridType by settingsDataStore.gridTypeFlow.collectAsState(initial = com.prantiux.pixelgallery.viewmodel.GridType.DAY_4)
+
+    val effectiveGridType = remember(gridType) {
+        when (gridType) {
+            com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6,
+            com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> com.prantiux.pixelgallery.viewmodel.GridType.DAY_4
+            else -> gridType
+        }
+    }
+
+    val columnCount = when (effectiveGridType) {
+        com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> 3
+        else -> 4
+    }
 
     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         listOf(
@@ -88,6 +109,28 @@ fun RecycleBinScreen(
         if (permissionsState.allPermissionsGranted) {
             viewModel.loadTrashedItems(context)
         }
+    }
+
+    if (showCustomDeleteDialog) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
+            itemCount = viewModel.pendingItemsForCustomDelete.size,
+            isPermanent = true,
+            onConfirm = { viewModel.confirmCustomDelete(context) },
+            onDismiss = { viewModel.cancelCustomDelete() },
+            view = view
+        )
+    }
+    
+    if (showCustomRestoreDialog) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
+            itemCount = viewModel.pendingItemsForCustomRestore.size,
+            isRestore = true,
+            onConfirm = { viewModel.confirmCustomRestore(context) },
+            onDismiss = { viewModel.cancelCustomRestore() },
+            view = view
+        )
     }
     
     // Back handler for selection mode
@@ -107,6 +150,8 @@ fun RecycleBinScreen(
             badgeEnabled = badgeEnabled,
             thumbnailQuality = thumbnailQuality,
             cornerType = cornerType,
+            effectiveGridType = effectiveGridType,
+            columnCount = columnCount,
             settingsDataStore = settingsDataStore,
             videoPositionDataStore = videoPositionDataStore
         )
@@ -130,15 +175,20 @@ fun RecycleBinContent(
     badgeEnabled: Boolean,
     thumbnailQuality: String,
     cornerType: String,
+    effectiveGridType: com.prantiux.pixelgallery.viewmodel.GridType,
+    columnCount: Int,
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val navBarHeight = calculateFloatingNavBarHeight()
+    val navBarHeight = calculateNavBarPadding()
     val view = LocalView.current
     val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
     val density = LocalDensity.current
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
     var contentTopPx by remember { mutableStateOf<Float?>(null) }
     var firstHeaderTopPx by remember { mutableStateOf<Float?>(null) }
     
@@ -148,11 +198,56 @@ fun RecycleBinContent(
     
     // Remember grid state for scrollbar
     val gridState = rememberLazyGridState()
+    val haptic = LocalHapticFeedback.current
     
     // Group items by days left
     val groupedItems = remember(trashedItems) {
         groupByDaysLeft(trashedItems)
     }
+    
+    // Flat layout items for drag-to-select mapping and autoplay
+    val flatLayoutItems = remember(groupedItems) {
+        val list = mutableListOf<Long?>()
+        list.add(null) // Spacer at index 0
+        groupedItems.forEach { group ->
+            list.add(null) // Date Header
+            group.items.forEach { item ->
+                list.add(item.id)
+            }
+        }
+        list
+    }
+    
+    val flatLayoutItemsVideoMap = remember(groupedItems) {
+        val list = mutableListOf<Boolean>()
+        list.add(false) // Spacer at index 0
+        groupedItems.forEach { group ->
+            list.add(false) // Date Header
+            group.items.forEach { item ->
+                list.add(item.isVideo)
+            }
+        }
+        list
+    }
+    
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    
+    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+        gridState = gridState,
+        isSelectionMode = isSelectionMode,
+        autoPlayEnabled = autoPlayGridVideos,
+        itemCount = flatLayoutItems.size,
+        getItemIsVideo = { index ->
+            if (index in flatLayoutItemsVideoMap.indices) {
+                flatLayoutItemsVideoMap[index]
+            } else false
+        },
+        getItemId = { index ->
+            if (index in flatLayoutItems.indices) {
+                flatLayoutItems[index]
+            } else null
+        }
+    )
     
     // Prepare day-left group info for scrollbar
     val dayLeftGroupsForScrollbar = remember(groupedItems) {
@@ -203,16 +298,44 @@ fun RecycleBinContent(
                     )
                 } else {
                     LazyVerticalGrid(
-    flingBehavior = rememberZenithFlingBehavior(),
-                        columns = GridCells.Fixed(3),
+    flingBehavior = rememberExpressiveFlingBehavior(),
+                        columns = GridCells.Fixed(columnCount),
                         state = gridState,
                         modifier = Modifier
-                            .fillMaxSize(),
+                            .fillMaxSize()
+                            .let {
+                                val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
+                                LaunchedEffect(Unit) {
+                                    while (isActive) {
+                                        if (autoScrollSpeed.floatValue != 0f) {
+                                            gridState.scrollBy(autoScrollSpeed.floatValue)
+                                        }
+                                        delay(10)
+                                    }
+                                }
+                                it.dragToSelect(
+                                    gridState = gridState,
+                                    isSelectionMode = isSelectionMode,
+                                    selectedItems = selectedItems,
+                                    onEnterSelectionMode = { id -> 
+                                        val item = trashedItems.find { it.id == id }
+                                        if (item != null) viewModel.enterTrashSelectionMode(item) 
+                                    },
+                                    onSelectionChange = { newSelection -> 
+                                        viewModel.setSelectedTrashItems(newSelection)
+                                    },
+                                    getItemIdAtLayoutIndex = { layoutIndex ->
+                                        flatLayoutItems.getOrNull(layoutIndex)
+                                    },
+                                    haptic = haptic,
+                                    autoScrollSpeed = autoScrollSpeed
+                                )
+                            },
                         contentPadding = PaddingValues(
                             bottom = navBarHeight + 2.dp,
                             start = 2.dp,
                             end = 2.dp,
-                            top = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp
+                            top = 0.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -224,14 +347,38 @@ fun RecycleBinContent(
                         val capturedCornerType = cornerType
                         val capturedSelectedItems = selectedItems
                         val capturedIsSelectionMode = isSelectionMode
+                        val capturedEffectiveGridType = effectiveGridType
+                        val capturedColumnCount = columnCount
+                        
+                        item(span = { GridItemSpan(capturedColumnCount) }) {
+                            Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                        }
                         
                         groupedItems.forEachIndexed { index, group ->
                             // Section header with checkbox for selecting all in category
-                            item(span = { GridItemSpan(3) }) {
+                            item(span = { GridItemSpan(capturedColumnCount) }) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .animateItem()
                                         .padding(start = 8.dp, top = if (index == 0) 0.dp else 32.dp, bottom = 8.dp, end = 8.dp)
+                                        .then(
+                                            if (capturedIsSelectionMode) {
+                                                Modifier.clickable(
+                                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                                    indication = null
+                                                ) {
+                                                    val allSelected = group.items.all { capturedSelectedItems.contains(it.id) }
+                                                    if (allSelected) {
+                                                        viewModel.deselectTrashGroup(group.items)
+                                                    } else {
+                                                        viewModel.selectTrashGroup(group.items)
+                                                    }
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .then(
                                             if (index == 0) {
                                                 Modifier.onGloballyPositioned { coords ->
@@ -274,14 +421,7 @@ fun RecycleBinContent(
                                                     .background(
                                                         if (allSelected) MaterialTheme.colorScheme.primary.copy(alpha = 1.0f) else Color.Transparent,
                                                         CircleShape
-                                                    )
-                                                    .clickable {
-                                                        if (allSelected) {
-                                                            viewModel.deselectTrashGroup(group.items)
-                                                        } else {
-                                                            viewModel.selectTrashGroup(group.items)
-                                                        }
-                                                    },
+                                                    ),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 if (allSelected) {
@@ -302,10 +442,13 @@ fun RecycleBinContent(
                             items(group.items.size) { index ->
                                 val item = group.items[index]
                                 val isSelected = capturedSelectedItems.contains(item.id)
+                                val (accentR, defaultR) = com.prantiux.pixelgallery.ui.utils.cornerRadiiForGridType(capturedEffectiveGridType)
                                 val gridShape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
                                     index = index,
                                     totalItems = group.items.size,
-                                    columns = 3,
+                                    columns = capturedColumnCount,
+                                    accentRadius = accentR,
+                                    defaultRadius = defaultR,
                                     cornerType = capturedCornerType
                                 )
                                 
@@ -317,6 +460,10 @@ fun RecycleBinContent(
                                     badgeType = capturedBadgeType,
                                     badgeEnabled = capturedBadgeEnabled,
                                     thumbnailQuality = capturedThumbnailQuality,
+                                    isPlaying = (autoPlayState.playingMediaId == item.id),
+                                    onVideoPlaybackComplete = {
+                                        autoPlayState.onPlaybackComplete(item.id)
+                                    },
                                     onClick = {
                                         if (isSelectionMode) {
                                             viewModel.toggleTrashSelection(item)
@@ -326,12 +473,9 @@ fun RecycleBinContent(
                                             )
                                         }
                                     },
-                                    onLongClick = {
-                                        if (!isSelectionMode) {
-                                            viewModel.enterTrashSelectionMode(item)
-                                        }
-                                    },
-                                    showFavorite = true
+                                    onLongClick = null,
+                                    showFavorite = true,
+                                    modifier = Modifier.fillMaxSize().animateItem()
                                 )
                             }
                         }
@@ -362,56 +506,21 @@ fun RecycleBinContent(
         // Selection Top Bar - overlay above navigation bar
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         val restoreSuccessMessage by viewModel.restoreSuccessMessage.collectAsState()
-        com.prantiux.pixelgallery.ui.components.SelectionTopBar(
+        com.prantiux.pixelgallery.ui.components.SelectionCountBar(
             isVisible = isSelectionMode || deleteSuccessMessage != null || restoreSuccessMessage != null,
             selectedCount = selectedItems.size,
+            navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitTrashSelectionMode() },
+            onSelectAll = { viewModel.selectAllTrashMedia() },
             successMessage = deleteSuccessMessage ?: restoreSuccessMessage,
+            isRecycleBin = true,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = navBarHeight) // No gap - connects directly to nav bar
         )
         
-        // Floating navbar for selection mode
-        if (isSelectionMode) {
-            val navBarInset = androidx.compose.foundation.layout.WindowInsets.navigationBars
-                .asPaddingValues().calculateBottomPadding()
-            val bottomPadding = if (navBarInset > 0.dp) 8.dp else 24.dp
-            
-            com.prantiux.pixelgallery.navigation.PixelStyleFloatingNavBar(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(bottom = bottomPadding),
-                isSelectionMode = true,
-                items = listOf(
-                    NavItem("restore", "Restore", FontIcons.Refresh),
-                    NavItem("delete", "Delete", FontIcons.Delete)
-                ),
-                selectedRoute = "", // No selection highlighting in action mode
-                onItemSelected = { item ->
-                    when (item.route) {
-                        "restore" -> { viewModel.restoreSelectedTrashItems(context) }
-                        "delete" -> { viewModel.deleteSelectedTrashItems(context) }
-                    }
-                }
-            )
-        }
         
-        // Trash media overlay - use existing MediaOverlay with unified overlayState
-        val overlayState by viewModel.overlayState.collectAsState()
-        
-        if (overlayState.isVisible && overlayState.mediaType == "trash" && trashedItems.isNotEmpty()) {
-            com.prantiux.pixelgallery.ui.overlay.MediaOverlay(
-                viewModel = viewModel,
-                overlayState = overlayState,
-                mediaItems = trashedItems,
-                settingsDataStore = settingsDataStore,
-                videoPositionDataStore = videoPositionDataStore,
-                onDismiss = { viewModel.hideMediaOverlay() }
-            )
-        }
         com.prantiux.pixelgallery.ui.components.ExpressiveSubHeader(
             title = "Recycle Bin",
             subtitle = if (trashedItems.isNotEmpty()) "${trashedItems.size} ${if (trashedItems.size == 1) "item" else "items"}" else null,
@@ -463,7 +572,7 @@ private fun groupByDaysLeft(items: List<MediaItem>): List<TrashedGroup> {
             }
             TrashedGroup(
                 daysLeftRange = rangeText,
-                items = items.sortedByDescending { it.dateAdded }, // Most recently trashed first
+                items = items, // Preserve order from database (which is sorted by DATE_EXPIRES DESC)
                 maxDaysLeft = days
             )
         }

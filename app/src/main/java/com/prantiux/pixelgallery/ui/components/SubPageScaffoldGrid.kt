@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.components
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -14,7 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Reusable scaffold for sub-pages with GRID layout and an Expressive Zenith-Style Header.
+ * Reusable scaffold for sub-pages with GRID layout and an Expressive Expressive-Style Header.
  * 
  * Same as SubPageScaffold but uses LazyVerticalGrid instead of LazyColumn.
  * Perfect for image galleries, album views, and grid-based content.
@@ -42,9 +42,10 @@ fun SubPageScaffoldGrid(
     contentPadding: PaddingValues = PaddingValues(start = 2.dp, end = 2.dp, top = 16.dp),
     horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(2.dp),
     verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(2.dp),
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState = rememberLazyGridState(),
+    gridModifier: Modifier = Modifier,
     content: LazyGridScope.() -> Unit
 ) {
-    val gridState = rememberLazyGridState()
     
     Box(
         modifier = Modifier
@@ -52,19 +53,22 @@ fun SubPageScaffoldGrid(
             .background(MaterialTheme.colorScheme.surface)
     ) {
         LazyVerticalGrid(
-            flingBehavior = rememberZenithFlingBehavior(),
+            flingBehavior = rememberExpressiveFlingBehavior(),
             columns = GridCells.Fixed(columns),
             state = gridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(gridModifier),
             contentPadding = PaddingValues(
                 start = contentPadding.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
                 end = contentPadding.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
-                top = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + contentPadding.calculateTopPadding(),
+                top = 0.dp, // Moved to Spacer for dragToSelect consistency
                 bottom = contentPadding.calculateBottomPadding() + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             ),
             horizontalArrangement = horizontalArrangement,
             verticalArrangement = verticalArrangement
         ) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(columns) }) {
+                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + contentPadding.calculateTopPadding()))
+            }
             content()
         }
 

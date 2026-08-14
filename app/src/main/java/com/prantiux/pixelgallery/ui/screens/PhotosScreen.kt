@@ -1,10 +1,14 @@
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import android.Manifest
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -52,19 +56,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
 import com.prantiux.pixelgallery.viewmodel.SortMode
-import com.prantiux.pixelgallery.ui.components.SelectionTopBar
+import com.prantiux.pixelgallery.ui.components.SelectionCountBar
 import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.PermissionRequestScreen
 import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
-import com.prantiux.pixelgallery.ui.icons.FontIcon
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
+import com.prantiux.pixelgallery.ui.utils.dragToSelect
 
 @OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -77,6 +82,13 @@ fun PhotosScreen(
     val pagedMedia = viewModel.pagedMediaFlow.collectAsLazyPagingItems()
     val isLoading by viewModel.isLoading.collectAsState()
     val sortMode by viewModel.sortMode.collectAsState()
+    
+    val settingsDataStore = remember(context) { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
+    val stickyDateHeaders by settingsDataStore.stickyDateHeadersFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
 
     val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         listOf(
@@ -88,6 +100,8 @@ fun PhotosScreen(
     }
 
     val permissionsState = rememberMultiplePermissionsState(permissions)
+
+
 
     LaunchedEffect(permissionsState.allPermissionsGranted) {
         viewModel.setMediaPermissionsGranted(permissionsState.allPermissionsGranted)
@@ -106,11 +120,21 @@ fun PhotosScreen(
             sortMode = sortMode,
             onSortModeChanged = { viewModel.setSortMode(it) },
             viewModel = viewModel,
+            navBarStyle = navBarStyle,
             onNavigateToSettings = onNavigateToSettings
         )
     } else {
         PermissionRequestScreen(
-            onRequestPermission = { permissionsState.launchMultiplePermissionRequest() }
+            onRequestPermission = { 
+                permissionsState.launchMultiplePermissionRequest()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (!MediaStore.canManageMedia(context)) {
+                        val intent = Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA)
+                        intent.data = Uri.parse("package:${context.packageName}")
+                        context.startActivity(intent)
+                    }
+                }
+            }
         )
     }
 }
@@ -123,12 +147,14 @@ fun PhotosContent(
     sortMode: SortMode,
     onSortModeChanged: (SortMode) -> Unit,
     viewModel: MediaViewModel,
+    navBarStyle: com.prantiux.pixelgallery.data.NavBarStyle,
     onNavigateToSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
+    val showCustomTrashDialog by viewModel.showCustomTrashDialog.collectAsState()
     val scrollbarVisible by viewModel.scrollbarVisible.collectAsState()
     val scrollbarMonth by viewModel.scrollbarMonth.collectAsState()
     val gridType by viewModel.gridType.collectAsState()
@@ -137,9 +163,25 @@ fun PhotosContent(
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
+    val stickyDateHeaders by settingsDataStore.stickyDateHeadersFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
     val fullySelectedDateGroups by viewModel.fullySelectedDateGroups.collectAsState()
     val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
     val coroutineScope = rememberCoroutineScope()
+    val view = LocalView.current
+
+    if (showCustomTrashDialog) {
+        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
+            itemCount = selectedItems.size,
+            isPermanent = false,
+            onConfirm = { viewModel.confirmCustomTrash(context) },
+            onDismiss = { viewModel.cancelCustomTrash() },
+            view = view
+        )
+    }
+
+
+    val gridState = rememberLazyGridState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val density = LocalDensity.current
     var contentTopPx by remember { mutableStateOf<Float?>(null) }
@@ -256,7 +298,28 @@ fun PhotosContent(
     }
     
     // Remember scroll state to preserve position
-    val gridState = rememberLazyGridState()
+    // gridState is declared at the top of the composable
+
+    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+        gridState = gridState,
+        isSelectionMode = isSelectionMode,
+        autoPlayEnabled = autoPlayGridVideos,
+        itemCount = pagedMedia.itemCount,
+        getItemIsVideo = { index ->
+            val pagingIndex = index - 1
+            if (pagingIndex in 0 until pagedMedia.itemCount) {
+                val gridItem = pagedMedia.peek(pagingIndex)
+                gridItem is com.prantiux.pixelgallery.model.MediaGridItem.Media && gridItem.mediaItem.isVideo
+            } else false
+        },
+        getItemId = { index ->
+            val pagingIndex = index - 1
+            if (pagingIndex in 0 until pagedMedia.itemCount) {
+                (pagedMedia.peek(pagingIndex) as? com.prantiux.pixelgallery.model.MediaGridItem.Media)?.mediaItem?.id
+            } else null
+        }
+    )
+    val playingMediaId = autoPlayState.playingMediaId
     
     // Track last selected item during drag-to-select
     var lastSelectedKey by remember { mutableStateOf<Any?>(null) }
@@ -266,8 +329,10 @@ fun PhotosContent(
     // Make the header stick 32dp higher so it is closer to the status bar (matching top padding)
     val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
     
-    val stickyHeaderInfo by remember(gridState, pagedMedia.itemCount, topInsetPx, stickyThresholdPx, columnCount) {
+    val stickyHeaderInfo by remember(gridState, pagedMedia.itemCount, topInsetPx, stickyThresholdPx, columnCount, stickyDateHeaders) {
         derivedStateOf {
+            if (!stickyDateHeaders) return@derivedStateOf null
+            
             val visibleItems = gridState.layoutInfo.visibleItemsInfo
             if (visibleItems.isEmpty()) return@derivedStateOf null
             
@@ -341,17 +406,17 @@ fun PhotosContent(
         derivedStateOf { stickyHeaderInfo?.first?.dateGroupKey }
     }
     // Calculate navbar height for proper content padding
-    val navBarHeight = calculateFloatingNavBarHeight()
+    val navBarHeight = calculateNavBarPadding()
     
     // Get view for haptic feedback
-    val view = LocalView.current
-    
+    // (view is already declared at the top of the composable)    
     // Prepare date group info for scrollbar
     val dateGroupsForScrollbar by viewModel.photosDateGroups.collectAsState()
     
     // Don't auto-show scrollbar on scroll - only when dragging
     // Remove the auto-hide LaunchedEffect
-
+    val isScrollbarDragging by viewModel.isScrollbarDragging.collectAsState()
+    
     // Add BackHandler to exit selection mode on back press
     BackHandler(enabled = isSelectionMode) {
         viewModel.exitSelectionMode()
@@ -387,7 +452,7 @@ fun PhotosContent(
                 )
             } else {
                 LazyVerticalGrid(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                         columns = GridCells.Fixed(columnCount),
                         state = gridState,
                         modifier = Modifier
@@ -397,8 +462,6 @@ fun PhotosContent(
                                 enabled = pinchGestureEnabled && !isSelectionMode
                             )
                             .let {
-                                val currentIsSelectionMode by rememberUpdatedState(isSelectionMode)
-                                val currentSelectedItems by rememberUpdatedState(selectedItems)
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
                                 LaunchedEffect(Unit) {
                                     while (isActive) {
@@ -408,97 +471,24 @@ fun PhotosContent(
                                         delay(10)
                                     }
                                 }
-                                it.pointerInput(Unit) {
-                                    var initialDragIndex: Int? = null
-                                    var currentDragIndex: Int? = null
-                                    var dragSelectState = true
-                                    var initialSelectedIds = setOf<Long>()
-                                    
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { offset ->
-                                            val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { 
-                                                offset.y >= it.offset.y && offset.y <= it.offset.y + it.size.height &&
-                                                offset.x >= it.offset.x && offset.x <= it.offset.x + it.size.width
-                                            }
-                                            if (item != null) {
-                                                val key = item.key
-                                                if (key is Long) {
-                                                    initialSelectedIds = currentSelectedItems.toSet()
-                                                    if (!currentIsSelectionMode) {
-                                                        viewModel.enterSelectionMode(key)
-                                                        dragSelectState = true
-                                                        initialSelectedIds = setOf(key)
-                                                    } else {
-                                                        val isSelected = initialSelectedIds.contains(key)
-                                                        dragSelectState = !isSelected
-                                                        val newSelection = initialSelectedIds.toMutableSet()
-                                                        if (dragSelectState) newSelection.add(key) else newSelection.remove(key)
-                                                        viewModel.setSelectedItems(newSelection)
-                                                    }
-                                                    initialDragIndex = item.index
-                                                    currentDragIndex = item.index
-                                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                }
-                                            }
-                                        },
-                                        onDrag = { change, _ ->
-                                            val raw = change.position
-                                            if (initialDragIndex != null) {
-                                                val distB = gridState.layoutInfo.viewportSize.height - raw.y
-                                                val distT = raw.y
-                                                autoScrollSpeed.floatValue = when {
-                                                    distB < 150f -> 150f - distB
-                                                    distT < 150f -> -(150f - distT)
-                                                    else -> 0f
-                                                }
-
-                                                val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { 
-                                                    // 10% inset dead-zone: finger must be clearly inside the item
-                                                    // to prevent boundary-grazing from selecting adjacent items
-                                                    val insetX = it.size.width * 0.10f
-                                                    val insetY = it.size.height * 0.10f
-                                                    raw.y >= it.offset.y + insetY && raw.y <= it.offset.y + it.size.height - insetY &&
-                                                    raw.x >= it.offset.x + insetX && raw.x <= it.offset.x + it.size.width - insetX
-                                                }
-                                                if (item != null) {
-                                                    val newIdx = item.index
-                                                    if (newIdx != currentDragIndex) {
-                                                        val start = initialDragIndex!!
-                                                        val activeRange = if (newIdx >= start) start..newIdx else newIdx..start
-                                                        
-                                                        val activeIds = activeRange.mapNotNull { i -> 
-                                                            if (i >= 0 && i < pagedMedia.itemCount) {
-                                                                val itItem = pagedMedia.peek(i)
-                                                                if (itItem is com.prantiux.pixelgallery.model.MediaGridItem.Media) itItem.mediaItem.id else null
-                                                            } else null
-                                                        }.toSet()
-                                                        
-                                                        val newSelection = initialSelectedIds.toMutableSet()
-                                                        if (dragSelectState) {
-                                                            newSelection.addAll(activeIds)
-                                                        } else {
-                                                            newSelection.removeAll(activeIds)
-                                                        }
-                                                        
-                                                        viewModel.setSelectedItems(newSelection)
-                                                        currentDragIndex = newIdx
-                                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            initialDragIndex = null
-                                            currentDragIndex = null
-                                            autoScrollSpeed.floatValue = 0f
-                                        },
-                                        onDragCancel = {
-                                            initialDragIndex = null
-                                            currentDragIndex = null
-                                            autoScrollSpeed.floatValue = 0f
-                                        }
-                                    )
-                                }
+                                it.dragToSelect(
+                                    gridState = gridState,
+                                    isSelectionMode = isSelectionMode,
+                                    selectedItems = selectedItems,
+                                    onEnterSelectionMode = { id -> viewModel.enterSelectionMode(id) },
+                                    onSelectionChange = { newSelection -> viewModel.setSelectedItems(newSelection) },
+                                    getItemIdAtLayoutIndex = { layoutIndex ->
+                                        val pagingIndex = layoutIndex - 1 // offset for PhotosTabHeader
+                                        if (pagingIndex >= 0 && pagingIndex < pagedMedia.itemCount) {
+                                            val item = pagedMedia.peek(pagingIndex)
+                                            val id = if (item is com.prantiux.pixelgallery.model.MediaGridItem.Media) item.mediaItem.id else null
+                                            android.util.Log.e("DragToSelect", "PhotosScreen getItem: layoutIndex=$layoutIndex, pagingIndex=$pagingIndex, item=$item, id=$id")
+                                            id
+                                        } else null
+                                    },
+                                    haptic = haptic,
+                                    autoScrollSpeed = autoScrollSpeed
+                                )
                             },
                         contentPadding = PaddingValues(
                             bottom = navBarHeight + 2.dp,
@@ -545,6 +535,20 @@ fun PhotosContent(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .animateItem()
+                                                .then(
+                                                    if (isSelectionMode) {
+                                                        Modifier.clickable(
+                                                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                                            indication = null
+                                                        ) {
+                                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                            viewModel.selectAllInDateGroup(item.dateGroupKey, isDay)
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                                 .padding(start = 8.dp, top = 32.dp, bottom = 8.dp, end = 8.dp)
                                                 .alpha(if (isCurrentlySticky) 0f else 1f)
                                                 .then(
@@ -577,12 +581,7 @@ fun PhotosContent(
                                                 if (isSelectionMode) {
                                                     val isFullySelected = fullySelectedDateGroups.contains(item.dateGroupKey)
                                                     com.prantiux.pixelgallery.ui.components.SelectionCheckmark(
-                                                        isSelected = isFullySelected,
-                                                        modifier = Modifier
-                                                            .clickable {
-                                                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                                viewModel.selectAllInDateGroup(item.dateGroupKey, isDay)
-                                                            }
+                                                        isSelected = isFullySelected
                                                     )
                                                 }
                                             }
@@ -624,6 +623,10 @@ fun PhotosContent(
                                             badgeType = badgeType,
                                             badgeEnabled = badgeEnabled,
                                             thumbnailQuality = thumbnailQuality,
+                                            isPlaying = (playingMediaId == mediaItem.id),
+                                            onVideoPlaybackComplete = {
+                                                autoPlayState.onPlaybackComplete(mediaItem.id)
+                                            },
                                             onClick = {
                                                 if (isSelectionMode) {
                                                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -637,7 +640,7 @@ fun PhotosContent(
                                                 }
                                             },
                                             onLongClick = null,
-                                            modifier = Modifier.fillMaxSize()
+                                            modifier = Modifier.fillMaxSize().animateItem()
                                         )
                                     }
                                 }
@@ -724,10 +727,12 @@ fun PhotosContent(
             val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
             val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
             val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
-            com.prantiux.pixelgallery.ui.components.SelectionTopBar(
+            com.prantiux.pixelgallery.ui.components.SelectionCountBar(
                 isVisible = isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null,
                 selectedCount = selectedItems.size,
+                navBarStyle = navBarStyle,
                 onCancelSelection = { viewModel.exitSelectionMode() },
+                onSelectAll = { viewModel.selectAllMedia() },
                 successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
                 view = view,
                 modifier = Modifier

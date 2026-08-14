@@ -206,6 +206,30 @@ object SmartAlbumGenerator {
         generatedAlbums.sortedByDescending { it.itemCount }
     }
     
+    suspend fun getCoverUriForSmartAlbum(context: Context, category: SmartAlbumCategory): android.net.Uri? = withContext(Dispatchers.IO) {
+        val database = AppDatabase.getDatabase(context)
+        val labelDao = database.mediaLabelDao()
+        
+        val matchingLabels = try {
+            category.positiveLabels.flatMap { label ->
+                labelDao.searchByLabel(label.lowercase())
+            }.distinctBy { it.mediaId }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        
+        if (matchingLabels.isEmpty()) return@withContext null
+        
+        val topItem = matchingLabels.maxByOrNull { labelEntity ->
+            val parsedLabels = SearchResultFilter.parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
+            parsedLabels.filter { it.label in category.positiveLabels }
+                .maxOfOrNull { it.confidence } ?: 0f
+        }
+        
+        val coverUriString = topItem?.mediaId?.let { database.mediaDao().getMediaByIdOnce(it)?.uri }
+        coverUriString?.let { android.net.Uri.parse(it) }
+    }
+
     /**
      * Get media items for a specific smart album
      * Uses existing SearchResultFilter logic for confidence filtering

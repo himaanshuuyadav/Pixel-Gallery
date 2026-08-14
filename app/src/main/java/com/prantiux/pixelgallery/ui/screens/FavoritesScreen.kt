@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -21,7 +21,16 @@ import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
-
+import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
+import com.prantiux.pixelgallery.ui.components.SelectionCountBar
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
+import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import androidx.compose.foundation.gestures.scrollBy
 @Composable
 fun FavoritesScreen(
     viewModel: MediaViewModel,
@@ -43,26 +52,87 @@ fun FavoritesScreen(
         if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SCREEN_TAB", "  Items: ${favoriteItems.take(3).map { "${it.id}: ${it.displayName}" }.joinToString(", ")}${if (favoriteItems.size > 3) ", ..." else ""}")
     }
     
+    val isSelectionMode by viewModel.isSelectionMode.collectAsState()
+    val selectedItems by viewModel.selectedItems.collectAsState()
+    val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
+        initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
+    )
+    val view = LocalView.current
+    val navBarHeight = calculateNavBarPadding()
+
+    BackHandler(enabled = isSelectionMode) {
+        viewModel.exitSelectionMode()
+    }
+    
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
     
-    SubPageScaffoldGrid(
-        title = "Favourites",
-        subtitle = if (favoriteItems.isEmpty()) null else "${favoriteItems.size} ${if (favoriteItems.size == 1) "item" else "items"}",
-        onNavigateBack = onNavigateBack,
-        columns = 3,
-        contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 16.dp, bottom = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    
+    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+        gridState = gridState,
+        isSelectionMode = false,
+        autoPlayEnabled = autoPlayGridVideos,
+        itemCount = favoriteItems.size + 1, // +1 for SubPageScaffoldGrid spacer
+        getItemIsVideo = { index ->
+            val itemIndex = index - 1
+            if (itemIndex in favoriteItems.indices) {
+                favoriteItems[itemIndex].isVideo
+            } else false
+        },
+        getItemId = { index ->
+            val itemIndex = index - 1
+            if (itemIndex in favoriteItems.indices) {
+                favoriteItems[itemIndex].id
+            } else null
+        }
+    )
+    
+    val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            if (autoScrollSpeed.floatValue != 0f) {
+                gridState.scrollBy(autoScrollSpeed.floatValue)
+            }
+            delay(10)
+        }
+    }
+    
+    Box(modifier = Modifier.fillMaxSize()) {
+        SubPageScaffoldGrid(
+            title = "Favourites",
+            subtitle = if (favoriteItems.isEmpty()) null else "${favoriteItems.size} ${if (favoriteItems.size == 1) "item" else "items"}",
+            onNavigateBack = onNavigateBack,
+            columns = 3,
+            gridState = gridState,
+            gridModifier = Modifier.dragToSelect(
+                gridState = gridState,
+                isSelectionMode = isSelectionMode,
+                selectedItems = selectedItems,
+                onEnterSelectionMode = { id -> viewModel.enterSelectionMode(id) },
+                onSelectionChange = { newSelection -> viewModel.setSelectedItems(newSelection) },
+                getItemIdAtLayoutIndex = { layoutIndex ->
+                    val itemIndex = layoutIndex - 1 // offset for SubPageScaffoldGrid's top spacer
+                    if (itemIndex >= 0 && itemIndex < favoriteItems.size) {
+                        favoriteItems[itemIndex].id
+                    } else null
+                },
+                haptic = LocalHapticFeedback.current,
+                autoScrollSpeed = autoScrollSpeed
+            ),
+            contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 16.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
         if (favoriteItems.isEmpty()) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 PremiumEmptyState(
-                    icon = FontIcons.Star,
+                    icon = FontIcons.Favorite,
                     title = "No favourites yet",
-                    subtitle = "Tap the star icon on any photo or video to add it here",
+                    subtitle = "Tap the heart icon on any photo or video to add it here",
                     modifier = Modifier.padding(vertical = 64.dp)
                 )
             }
@@ -74,25 +144,35 @@ fun FavoritesScreen(
                     columns = 3,
                     cornerType = cornerType
                 )
-                MediaThumbnail(
+                SelectableMediaItem(
                     item = item,
-                    isSelected = false,
-                    isSelectionMode = false,
+                    isSelectionMode = isSelectionMode,
+                    selectedItems = selectedItems,
+                    viewModel = viewModel,
+                    view = view,
                     shape = gridShape,
-                    badgeType = badgeType,
-                    badgeEnabled = badgeEnabled,
-                    thumbnailQuality = thumbnailQuality,
-                    onClick = {
-                        val index = favoriteItems.indexOf(item)
-                        viewModel.showMediaOverlay(
-                            mediaType = "favorites",
-                            albumId = "",
-                            selectedIndex = index
-                        )
-                    },
-                    onLongClick = {}
+                    mediaType = "favorites",
+                    albumId = "",
+                    index = index,
+                    showFavorite = false // Don't show favorite icon inside Favorites screen
                 )
             }
+            }
         }
+        
+        // Selection Count Bar - overlay above navigation bar
+        SelectionCountBar(
+            isVisible = isSelectionMode,
+            selectedCount = selectedItems.size,
+            navBarStyle = navBarStyle,
+            onCancelSelection = { viewModel.exitSelectionMode() },
+            onSelectAll = { 
+                viewModel.setSelectedItems(favoriteItems.map { it.id }.toSet()) 
+            },
+            view = view,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navBarHeight) // Connects directly to nav bar
+        )
     }
 }

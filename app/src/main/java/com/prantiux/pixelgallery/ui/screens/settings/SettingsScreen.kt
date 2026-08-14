@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.screens.settings
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,25 +21,35 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.SubPageScaffold
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import coil.imageLoader
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, coil.annotation.ExperimentalCoilApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: com.prantiux.pixelgallery.viewmodel.MediaViewModel,
+    settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     onNavigateToGridType: () -> Unit = {},
     onNavigateToGalleryView: () -> Unit = {},
     onNavigateToTheme: () -> Unit = {},
     onNavigateToPreviews: () -> Unit = {},
-    onNavigateToGestures: () -> Unit = {},
-    onNavigateToPlayback: () -> Unit = {},
+    onNavigateToViewing: () -> Unit = {},
+    onNavigateToStorage: () -> Unit = {},
+    onNavigateToHidden: () -> Unit = {},
+    onNavigateToNavigation: () -> Unit = {},
     onNavigateToDebug: () -> Unit = {},
+    onNavigateToSecureFolderSettings: () -> Unit = {},
     onBackClick: () -> Unit = {}
 ) {
-    // Subtitles are now descriptive lists like Zenith
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val appLockEnabled by settingsDataStore.appLockEnabledFlow.collectAsState(initial = false)
+
+    // Subtitles are now descriptive lists like Expressive
     
     SubPageScaffold(
         title = "Settings",
@@ -81,58 +91,61 @@ fun SettingsScreen(
                     onClick = onNavigateToPreviews
                 )
                 GroupedSettingItem(
-                    title = "Gestures",
-                    subtitle = "Swipe to dismiss, double tap to zoom",
-                    iconUnicode = FontIcons.SwipeDown,
-                    position = SettingPosition.MIDDLE,
-                    onClick = onNavigateToGestures
-                )
-                GroupedSettingItem(
-                    title = "Playback",
-                    subtitle = "Loop video, auto-mute, playback controls",
-                    iconUnicode = FontIcons.PlayArrow,
-                    position = SettingPosition.MIDDLE,
-                    onClick = onNavigateToPlayback
-                )
-                GroupedSettingItem(
                     title = "Viewing",
-                    subtitle = "Max brightness, immersive mode, rotation",
+                    subtitle = "Gestures, playback, brightness, rotation",
                     iconUnicode = FontIcons.ZoomIn,
+                    position = SettingPosition.MIDDLE,
+                    onClick = onNavigateToViewing
+                )
+                GroupedSettingItem(
+                    title = "Navigation & Launch",
+                    subtitle = "App navigation style, default launch screen",
+                    iconUnicode = FontIcons.Tab,
                     position = SettingPosition.BOTTOM,
-                    onClick = { /* TODO */ }
+                    onClick = onNavigateToNavigation
                 )
             }
         }
         
-        // Data & Privacy Section
+        // Privacy & Security Section
         item {
             Spacer(modifier = Modifier.height(8.dp))
         }
         item {
-            CategoryHeader("Data & Privacy")
+            CategoryHeader("Privacy & Security")
         }
         item {
             SettingsGroup {
-                GroupedSettingItem(
-                    title = "Storage",
-                    subtitle = "Clear cache, trash bin, recycle period",
-                    iconUnicode = FontIcons.Storage,
-                    position = SettingPosition.TOP,
-                    onClick = { /* TODO */ }
+                GroupedSettingToggle(
+                    title = "App lock",
+                    subtitle = "Require authentication to open gallery",
+                    iconUnicode = FontIcons.Lock,
+                    checked = appLockEnabled,
+                    onCheckedChange = { 
+                        coroutineScope.launch { settingsDataStore.saveAppLockEnabled(it) } 
+                    },
+                    position = SettingPosition.TOP
                 )
+
                 GroupedSettingItem(
-                    title = "Hidden",
-                    subtitle = "Hidden albums, pin protection, biometrics",
-                    iconUnicode = FontIcons.VisibilityOff,
+                    title = "Clear cache",
+                    subtitle = "Free up space by deleting image thumbnails",
+                    iconUnicode = FontIcons.CleaningServices,
                     position = SettingPosition.MIDDLE,
-                    onClick = { /* TODO */ }
+                    onClick = {
+                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            context.imageLoader.diskCache?.clear()
+                            context.imageLoader.memoryCache?.clear()
+                        }
+                    }
                 )
+
                 GroupedSettingItem(
-                    title = "Performance",
-                    subtitle = "Animation speed, hardware acceleration",
-                    iconUnicode = FontIcons.Settings,
+                    title = "Secure Folder",
+                    subtitle = "Change PIN or reset secure data",
+                    iconUnicode = FontIcons.Lock,
                     position = SettingPosition.BOTTOM,
-                    onClick = { /* TODO */ }
+                    onClick = onNavigateToSecureFolderSettings
                 )
             }
         }
@@ -144,6 +157,7 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+
 }
 
 enum class SettingPosition {
@@ -322,8 +336,159 @@ internal fun GroupedSettingToggle(
             Switch(
                 checked = checked,
                 onCheckedChange = { handleCheckedChange(it) },
-                enabled = enabled
+                enabled = enabled,
+                thumbContent = if (checked) {
+                    {
+                        FontIcon(
+                            unicode = FontIcons.Check,
+                            contentDescription = null,
+                            size = 16.sp
+                        )
+                    }
+                } else {
+                    {
+                        FontIcon(
+                            unicode = FontIcons.Close,
+                            contentDescription = null,
+                            size = 16.sp
+                        )
+                    }
+                }
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SelectionBottomSheet(
+    title: String,
+    iconUnicode: String,
+    options: List<String>,
+    currentSelection: String,
+    onOptionSelected: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .width(32.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                FontIcon(
+                    unicode = iconUnicode,
+                    contentDescription = null,
+                    size = 40.sp,
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                
+                Spacer(modifier = Modifier.height(16.dp))
+                
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest
+                ) {
+                    Column {
+                        options.forEachIndexed { index, option ->
+                            val position = when (index) {
+                                0 -> if (options.size == 1) SettingPosition.SINGLE else SettingPosition.TOP
+                                options.size - 1 -> SettingPosition.BOTTOM
+                                else -> SettingPosition.MIDDLE
+                            }
+                            
+                            val isSelected = currentSelection == option
+                            val haptic = LocalHapticFeedback.current
+                            val shape = when (position) {
+                                SettingPosition.TOP -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                                SettingPosition.BOTTOM -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+                                SettingPosition.SINGLE -> RoundedCornerShape(16.dp)
+                                else -> RoundedCornerShape(0.dp)
+                            }
+                            
+                            Surface(
+                                onClick = {
+                                    if (!isSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onOptionSelected(option)
+                                },
+                                shape = shape,
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = {
+                                            if (!isSelected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            onOptionSelected(option)
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            
+                            if (index < options.size - 1) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 56.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                            }
+                        }
+                    }
+                }
+                
+                Spacer(modifier = Modifier.height(32.dp))
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.screens
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFrameMicros
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.asPaddingValues
@@ -72,7 +73,7 @@ import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
 import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.ExpressiveLoadingIndicator
 import com.prantiux.pixelgallery.ui.utils.bounceClick
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import kotlinx.coroutines.launch
@@ -96,6 +97,8 @@ fun AlbumsScreen(
     onNavigateToAllAlbums: () -> Unit,
     onNavigateToRecycleBin: () -> Unit = {},
     onNavigateToFavorites: () -> Unit = {},
+    onNavigateToSecureFolder: () -> Unit = {},
+    onNavigateToSecureFolderSetup: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     viewModel: MediaViewModel,
     modifier: Modifier = Modifier
@@ -137,7 +140,7 @@ fun AlbumsScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        val navBarHeight = calculateFloatingNavBarHeight()
+        val navBarHeight = calculateNavBarPadding()
         
         if (!isLoading && allAlbums.isEmpty()) {
             PremiumEmptyState(
@@ -178,7 +181,7 @@ fun AlbumsScreen(
             )
             
             LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                 modifier = Modifier
                     .fillMaxSize(),
                 contentPadding = PaddingValues(top = 0.dp, bottom = navBarHeight)
@@ -265,12 +268,20 @@ fun AlbumsScreen(
 
                 // Special Action Buttons
                 item {
+                    val isSecureSetup by settingsDataStore.secureFolderSetupCompletedFlow.collectAsState(initial = false)
+                    
                     SpecialActionButtons(
                         onStarredClick = onNavigateToFavorites,
-                        onSecureClick = { /* TODO */ },
+                        onSecureClick = { 
+                            if (isSecureSetup) {
+                                onNavigateToSecureFolder()
+                            } else {
+                                onNavigateToSecureFolderSetup()
+                            }
+                        },
                         onRecycleBinClick = onNavigateToRecycleBin,
                         favoritesCount = favorites.size,
-                        secureCount = 0,
+                        secureCount = 0, // TODO: Get secure count from repository if needed
                         recycleBinCount = trashedItems.size
                     )
                 }
@@ -348,7 +359,7 @@ fun AlbumsHeaderWithTabs(
             Text(
                 text = "Albums",
                 fontSize = 26.sp,
-                fontFamily = com.prantiux.pixelgallery.ui.theme.zenithHeadingFont,
+                fontFamily = com.prantiux.pixelgallery.ui.theme.expressiveHeadingFont,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = 26.sp * 1.1f
@@ -413,7 +424,7 @@ fun AlbumsHeader() {
             Text(
                 text = "Albums",
                 fontSize = 26.sp,
-                fontFamily = com.prantiux.pixelgallery.ui.theme.zenithHeadingFont,
+                fontFamily = com.prantiux.pixelgallery.ui.theme.expressiveHeadingFont,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = 26.sp * 1.1f,
@@ -1052,8 +1063,8 @@ fun OtherAlbumsSection(
     albums: List<Album>,
     onViewAllClick: () -> Unit,
     onAlbumClick: (String) -> Unit,
-    onAlbumLongPress: ((Album) -> Unit),
-    onAlbumMenuClick: ((Album) -> Unit)) {
+    onAlbumLongPress: ((Album) -> Unit)? = null,
+    onAlbumMenuClick: ((Album) -> Unit)? = null) {
     val carouselState = rememberCarouselState { albums.size }
 
     Column(
@@ -1143,11 +1154,26 @@ fun OtherAlbumPillButton(
     ) {
         // Square album cover image
         if (album.coverUri != null) {
+            val isVideo = album.topMediaItems.firstOrNull()?.isVideo == true
+            
+            val coverData = remember(album.coverUri, isVideo) {
+                if (isVideo && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    com.prantiux.pixelgallery.image.MediaThumbnailRequest(album.coverUri, isVideo)
+                } else {
+                    album.coverUri
+                }
+            }
+
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(album.coverUri)
+                    .data(coverData)
                     .size(360, 510)
                     .crossfade(false)
+                    .apply {
+                        if (isVideo && coverData !is com.prantiux.pixelgallery.image.MediaThumbnailRequest) {
+                            videoFrameMicros(0L)
+                        }
+                    }
                     .build(),
                 contentDescription = "${album.name} cover",
                 modifier = Modifier.fillMaxSize(),
@@ -1231,7 +1257,7 @@ fun SpecialActionButtons(
 
         // Favourites - Top card
         SpecialActionCard(
-            iconUnicode = FontIcons.Star,
+            iconUnicode = FontIcons.Favorite,
             label = "Favourites",
             description = "Your favourite photos and albums",
             onClick = onStarredClick,
@@ -1529,7 +1555,7 @@ fun ReorderBottomSheet(
                 
                 CompositionLocalProvider(LocalOverscrollFactory provides null) {
                 LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
                     state = listState,
                     userScrollEnabled = !(reorderHandleInUse || reorderableState.isAnyItemDragging || isLoadingNewOrder),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
@@ -1995,7 +2021,7 @@ private fun buildDisplayAlbums(
 @Composable
 private fun AlbumsSkeletalLoader(navBarHeight: androidx.compose.ui.unit.Dp) {
     LazyColumn(
-    flingBehavior = rememberZenithFlingBehavior(),
+    flingBehavior = rememberExpressiveFlingBehavior(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 0.dp, bottom = navBarHeight)
     ) {

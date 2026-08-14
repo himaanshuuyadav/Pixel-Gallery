@@ -1,6 +1,6 @@
 package com.prantiux.pixelgallery.ui.components
 
-import com.prantiux.pixelgallery.ui.utils.rememberZenithFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Reusable scaffold for sub-pages with an Expressive Zenith-Style Header.
+ * Reusable scaffold for sub-pages with an Expressive Expressive-Style Header.
  * 
  * Features:
  * - Fixed sticky ExpressiveSubHeader with gradient glass background.
@@ -72,7 +72,7 @@ fun SubPageScaffold(
             .background(MaterialTheme.colorScheme.surface)
     ) {
         LazyColumn(
-            flingBehavior = rememberZenithFlingBehavior(),
+            flingBehavior = rememberExpressiveFlingBehavior(),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp, 

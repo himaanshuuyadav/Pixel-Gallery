@@ -181,6 +181,19 @@ class MediaViewModel : ViewModel() {
     private val _selectedTrashItems = MutableStateFlow<Set<Long>>(emptySet())
     val selectedTrashItems: StateFlow<Set<Long>> = _selectedTrashItems.asStateFlow()
     
+    // Custom Popups (MANAGE_MEDIA)
+    private val _showCustomTrashDialog = MutableStateFlow(false)
+    val showCustomTrashDialog: StateFlow<Boolean> = _showCustomTrashDialog.asStateFlow()
+    
+    private val _showCustomDeleteDialog = MutableStateFlow(false)
+    val showCustomDeleteDialog: StateFlow<Boolean> = _showCustomDeleteDialog.asStateFlow()
+    
+    private val _showCustomRestoreDialog = MutableStateFlow(false)
+    val showCustomRestoreDialog: StateFlow<Boolean> = _showCustomRestoreDialog.asStateFlow()
+    
+    var pendingItemsForCustomDelete = emptyList<MediaItem>()
+    var pendingItemsForCustomRestore = emptyList<MediaItem>()
+    
     // Trash request launcher for Android 11+
     private var trashRequestLauncher: ((android.app.PendingIntent) -> Unit)? = null
     private var restoreRequestLauncher: ((android.app.PendingIntent) -> Unit)? = null
@@ -235,6 +248,17 @@ class MediaViewModel : ViewModel() {
     private var pendingRestoreUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteIds: List<Long> = emptyList()
+    
+    // Secure media list
+    private val _secureMediaFlow = MutableStateFlow<List<MediaItem>>(emptyList())
+    val secureMediaFlow: StateFlow<List<MediaItem>> = _secureMediaFlow.asStateFlow()
+    
+    fun loadSecureMedia(context: android.content.Context) {
+        viewModelScope.launch {
+            val secureRepository = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            _secureMediaFlow.value = secureRepository.getSecureMedia()
+        }
+    }
     private var suppressObserverUntilMs: Long = 0L
     
     fun setTrashRequestLauncher(launcher: (android.app.PendingIntent) -> Unit) {
@@ -491,7 +515,7 @@ class MediaViewModel : ViewModel() {
                         config = PagingConfig(
                             pageSize = 100, 
                             initialLoadSize = 100,
-                            enablePlaceholders = true, 
+                            enablePlaceholders = false, 
                             prefetchDistance = 200
                         ),
                         pagingSourceFactory = {
@@ -1087,7 +1111,7 @@ class MediaViewModel : ViewModel() {
                 flowOf(PagingData.empty())
             } else {
                 Pager(
-                    config = PagingConfig(pageSize = 100, enablePlaceholders = true, prefetchDistance = 200),
+                    config = PagingConfig(pageSize = 100, enablePlaceholders = false, prefetchDistance = 200),
                     pagingSourceFactory = { database.mediaDao().getPagedMediaByBucketIdsDateDesc(listOf(bucketId)) }
                 ).flow
                 .map { pagingData ->
@@ -1584,6 +1608,7 @@ class MediaViewModel : ViewModel() {
                 0
             }
             "favorites" -> favoritesFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
+            "secure" -> _secureMediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
             else -> mediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
         }
         showMediaOverlay(mediaType, albumId, index, searchQuery, item.id)
@@ -1657,6 +1682,56 @@ class MediaViewModel : ViewModel() {
         _selectedItems.value = itemIds.toSet()
     }
     
+    fun selectAllMedia() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allIds = database.mediaDao().getAllMediaIds()
+            if (allIds.size == _selectedItems.value.size) {
+                _selectedItems.value = emptySet()
+                _isSelectionMode.value = false
+            } else {
+                _selectedItems.value = allIds.toSet()
+            }
+        }
+    }
+    
+    fun selectAllAlbumMedia(albumId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allIds = database.mediaDao().getMediaIdsByAlbumId(albumId)
+            if (allIds.size == _selectedItems.value.size) {
+                _selectedItems.value = emptySet()
+                _isSelectionMode.value = false
+            } else {
+                _selectedItems.value = allIds.toSet()
+            }
+        }
+    }
+    
+    fun selectAllSmartAlbumMedia(albumId: String, context: android.content.Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val type = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.fromId(albumId)
+            if (type != null) {
+                val media = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.getMediaForSmartAlbum(context, albumId)
+                val allIds = media.map { it.id }
+                if (allIds.size == _selectedItems.value.size) {
+                    _selectedItems.value = emptySet()
+                    _isSelectionMode.value = false
+                } else {
+                    _selectedItems.value = allIds.toSet()
+                }
+            }
+        }
+    }
+    
+    fun selectAllTrashMedia() {
+        val allIds = _trashedItems.value.map { it.id }
+        if (allIds.size == _selectedItems.value.size) {
+            _selectedItems.value = emptySet()
+            _isSelectionMode.value = false
+        } else {
+            _selectedItems.value = allIds.toSet()
+        }
+    }
+    
     fun selectAllInGroup(itemIds: List<Long>) {
         val currentSelection = _selectedItems.value.toMutableSet()
         currentSelection.addAll(itemIds)
@@ -1690,7 +1765,7 @@ class MediaViewModel : ViewModel() {
                         _isSelectionMode.value = false
                     }
                 } else {
-                    // Select
+        // Select
                     _selectedItems.value = currentSelection + ids
                     _isSelectionMode.value = true
                 }
@@ -1698,10 +1773,19 @@ class MediaViewModel : ViewModel() {
         }
     }
     
+    // Callback for delete operations from overlay
+    private var pendingDeleteCallback: ((Boolean) -> Unit)? = null
+    private var pendingPermanentDeleteCallback: ((Boolean) -> Unit)? = null
+    private var pendingRestoreCallback: ((Boolean) -> Unit)? = null
+
     fun deleteSelectedItems(context: Context, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
+                    // Trigger custom dialog for trashing if we have MANAGE_MEDIA
+                    pendingDeleteCallback = onComplete
+                    _showCustomTrashDialog.value = true
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     // For Android 11+, launch the trash request
                     val pendingIntent = getTrashRequest()
                     if (pendingIntent != null && trashRequestLauncher != null) {
@@ -1729,23 +1813,179 @@ class MediaViewModel : ViewModel() {
             }
         }
     }
+    var isDeletingForSecureMove = false
+
+    fun moveSelectedToSecureFolder(context: Context, secureRepository: com.prantiux.pixelgallery.data.SecureMediaRepository, pin: String?, onComplete: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val selectedIds = _selectedItems.value.toList()
+                if (selectedIds.isEmpty()) {
+                    onComplete(false)
+                    return@launch
+                }
+                
+                val mediaEntities = database.mediaDao().getMediaByIds(selectedIds)
+                var successCount = 0
+                val urisToDelete = mutableListOf<android.net.Uri>()
+                val idsToDelete = mutableListOf<Long>()
+                
+                for (entity in mediaEntities) {
+                    val success = secureRepository.moveToSecureFolder(entity.toMediaItem(), pin)
+                    if (success) {
+                        successCount++
+                        urisToDelete.add(android.net.Uri.parse(entity.uri))
+                        idsToDelete.add(entity.id)
+                    }
+                }
+                
+                if (successCount > 0) {
+                    _moveSuccessMessage.value = "$successCount items moved to Secure Folder"
+                    launch {
+                        kotlinx.coroutines.delay(2000)
+                        _moveSuccessMessage.value = null
+                    }
+                    
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && urisToDelete.isNotEmpty()) {
+                        isDeletingForSecureMove = true
+                        pendingDeleteUris = urisToDelete
+                        pendingDeleteIds = idsToDelete
+                        val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, urisToDelete)
+                        if (permanentDeleteRequestLauncher != null) {
+                            permanentDeleteRequestLauncher?.invoke(pendingIntent)
+                            // Don't exit selection mode yet, wait for user confirmation
+                            return@launch
+                        } else {
+                            android.util.Log.e("MediaViewModel", "permanentDeleteRequestLauncher is null")
+                            // Fallback if launcher is missing - cannot delete on Android 11+
+                        }
+                    } else if (urisToDelete.isNotEmpty()) {
+                        // Pre-Android 11, try direct delete
+                        val success = repository.performPermanentDelete(context, urisToDelete)
+                        if (success) {
+                            removeMediaFromRoom(idsToDelete)
+                            markLocalMutation()
+                        }
+                    }
+                }
+                exitSelectionMode()
+                onComplete(successCount > 0)
+            } catch (e: Exception) {
+                android.util.Log.e("MediaViewModel", "Error moving to secure folder", e)
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteSelectedSecureItems(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val selectedIds = _selectedItems.value.toList()
+            if (selectedIds.isEmpty()) return@launch
+            
+            val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            val items = _secureMediaFlow.value.filter { it.id in selectedIds }
+            
+            var successCount = 0
+            for (item in items) {
+                if (secureRepo.deleteSecureMedia(item)) {
+                    successCount++
+                }
+            }
+            
+            withContext(Dispatchers.Main) {
+                if (successCount > 0) {
+                    _deleteSuccessMessage.value = "$successCount items deleted permanently"
+                    loadSecureMedia(context)
+                    launch {
+                        kotlinx.coroutines.delay(2000)
+                        _deleteSuccessMessage.value = null
+                    }
+                }
+                exitSelectionMode()
+            }
+        }
+    }
+
+    fun removeSelectedFromSecureFolder(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val selectedIds = _selectedItems.value.toList()
+            if (selectedIds.isEmpty()) return@launch
+            
+            val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            val items = _secureMediaFlow.value.filter { it.id in selectedIds }
+            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.currentSessionPin
+            
+            var successCount = 0
+            for (item in items) {
+                if (secureRepo.restoreFromSecureFolder(item, pin)) {
+                    successCount++
+                }
+            }
+            
+            withContext(Dispatchers.Main) {
+                if (successCount > 0) {
+                    _moveSuccessMessage.value = "$successCount items removed from Secure Folder"
+                    loadSecureMedia(context)
+                    refresh(context, showLoader = false)
+                    launch {
+                        kotlinx.coroutines.delay(2000)
+                        _moveSuccessMessage.value = null
+                    }
+                } else {
+                    android.widget.Toast.makeText(context, "Failed to move out", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                exitSelectionMode()
+            }
+        }
+    }
     
-    // Called when user confirms the trash request
+    // Called to confirm custom trash (MANAGE_MEDIA)
+    fun confirmCustomTrash(context: Context) {
+        viewModelScope.launch {
+            _showCustomTrashDialog.value = false
+            
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = getTrashRequest()
+                if (pendingIntent != null && trashRequestLauncher != null) {
+                    // Launch the system trash request. With MANAGE_MEDIA, this will NOT show a system UI dialog,
+                    // it will just instantly succeed and trigger onDeleteConfirmed!
+                    trashRequestLauncher?.invoke(pendingIntent)
+                } else {
+                    pendingDeleteCallback?.invoke(false)
+                    pendingDeleteCallback = null
+                    exitSelectionMode()
+                }
+            } else {
+                pendingDeleteCallback?.invoke(false)
+                pendingDeleteCallback = null
+                exitSelectionMode()
+            }
+        }
+    }
+    
+    fun cancelCustomTrash() {
+        _showCustomTrashDialog.value = false
+        pendingDeleteCallback?.invoke(false)
+        pendingDeleteCallback = null
+        exitSelectionMode()
+    }
+    
+    // Called when user confirms the trash request (System dialog, or silent MANAGE_MEDIA completion)
     fun onDeleteConfirmed(context: Context) {
         viewModelScope.launch {
             val deletedIds = _selectedItems.value.toList()
             val itemCount = deletedIds.size
             
-            // Fast check for item type if needed, but for delete message just use item count
             val itemType = if (itemCount == 1) "item" else "items"
-            
             _deleteSuccessMessage.value = "$itemCount $itemType moved to trash"
             
             removeMediaFromRoom(deletedIds)
             markLocalMutation()
+            
+            pendingDeleteCallback?.invoke(true)
+            pendingDeleteCallback = null
+            
             exitSelectionMode()
             
-            // Auto-dismiss after 2 seconds
             kotlinx.coroutines.delay(2000)
             _deleteSuccessMessage.value = null
         }
@@ -1753,6 +1993,8 @@ class MediaViewModel : ViewModel() {
     
     // Called when user cancels the trash request
     fun onDeleteCancelled() {
+        pendingDeleteCallback?.invoke(false)
+        pendingDeleteCallback = null
         exitSelectionMode()
     }
     
@@ -1763,12 +2005,22 @@ class MediaViewModel : ViewModel() {
         return repository.createTrashRequest(uris)
     }
     
-    fun shareSelectedItems(context: Context) {
+    fun shareSelectedItems(context: Context, isSecure: Boolean = false, pin: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val selectedIds = _selectedItems.value.toList()
-            val uris = database.mediaDao().getMediaByIds(selectedIds).map { android.net.Uri.parse(it.uri) }
+            val items = database.mediaDao().getMediaByIds(selectedIds)
+            
+            val uris = if (isSecure) {
+                val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                items.mapNotNull { secureRepo.decryptToCacheForSharing(it.toMediaItem(), pin) }
+            } else {
+                items.map { android.net.Uri.parse(it.uri) }
+            }
+            
             withContext(Dispatchers.Main) {
-                repository.shareMediaItems(context, uris)
+                if (uris.isNotEmpty()) {
+                    repository.shareMediaItems(context, uris)
+                }
             }
         }
     }
@@ -1930,26 +2182,67 @@ class MediaViewModel : ViewModel() {
     }
     
     // Restore single item from trash (from MediaOverlay)
-    fun restoreFromTrash(context: Context, item: MediaItem) {
-        restoreTrashedItems(context, listOf(item))
+    fun restoreFromTrash(context: Context, item: MediaItem, onComplete: ((Boolean) -> Unit)? = null) {
+        restoreTrashedItems(context, listOf(item), onComplete)
     }
     
     // Permanently delete single item from trash (from MediaOverlay)
-    fun permanentlyDelete(context: Context, item: MediaItem) {
-        permanentlyDeleteTrashedItems(context, listOf(item))
+    fun permanentlyDelete(context: Context, item: MediaItem, onComplete: ((Boolean) -> Unit)? = null) {
+        permanentlyDeleteTrashedItems(context, listOf(item), onComplete)
     }
     
     // Restore multiple items from trash
-    private fun restoreTrashedItems(context: Context, items: List<MediaItem>) {
+    private fun restoreTrashedItems(context: Context, items: List<MediaItem>, onComplete: ((Boolean) -> Unit)? = null) {
+        pendingRestoreCallback = onComplete
         val uris = items.map { it.uri }
         pendingRestoreUris = uris
         
-        val pendingIntent = repository.createRestoreRequest(uris)
-        if (pendingIntent != null) {
-            restoreRequestLauncher?.invoke(pendingIntent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
+            pendingItemsForCustomRestore = items
+            _showCustomRestoreDialog.value = true
         } else {
-            android.util.Log.e("MediaViewModel", "Failed to create restore request")
+            val pendingIntent = repository.createRestoreRequest(uris)
+            if (pendingIntent != null) {
+                restoreRequestLauncher?.invoke(pendingIntent)
+            } else {
+                android.util.Log.e("MediaViewModel", "Failed to create restore request")
+                pendingRestoreCallback?.invoke(false)
+                pendingRestoreCallback = null
+            }
         }
+    }
+    
+    // Custom Restore Confirmation (MANAGE_MEDIA)
+    fun confirmCustomRestore(context: Context) {
+        viewModelScope.launch {
+            _showCustomRestoreDialog.value = false
+            val uris = pendingItemsForCustomRestore.map { it.uri }
+            
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = repository.createRestoreRequest(uris)
+                if (pendingIntent != null && restoreRequestLauncher != null) {
+                    restoreRequestLauncher?.invoke(pendingIntent)
+                } else {
+                    pendingItemsForCustomRestore = emptyList()
+                    pendingRestoreUris = emptyList()
+                    pendingRestoreCallback?.invoke(false)
+                    pendingRestoreCallback = null
+                }
+            } else {
+                pendingItemsForCustomRestore = emptyList()
+                pendingRestoreUris = emptyList()
+                pendingRestoreCallback?.invoke(false)
+                pendingRestoreCallback = null
+            }
+        }
+    }
+    
+    fun cancelCustomRestore() {
+        _showCustomRestoreDialog.value = false
+        pendingItemsForCustomRestore = emptyList()
+        pendingRestoreUris = emptyList()
+        pendingRestoreCallback?.invoke(false)
+        pendingRestoreCallback = null
     }
     
 
@@ -2065,17 +2358,63 @@ class MediaViewModel : ViewModel() {
     }
     
     // Permanently delete multiple items from trash
-    private fun permanentlyDeleteTrashedItems(context: Context, items: List<MediaItem>) {
+    // private fun permanentlyDeleteTrashedItems(context: Context, items: List<MediaItem>) {
+    private fun permanentlyDeleteTrashedItems(context: Context, items: List<MediaItem>, onComplete: ((Boolean) -> Unit)? = null) {
+        pendingPermanentDeleteCallback = onComplete
         val uris = items.map { it.uri }
         pendingDeleteUris = uris
         pendingDeleteIds = items.map { it.id }
         
-        val pendingIntent = repository.createPermanentDeleteRequest(uris)
-        if (pendingIntent != null) {
-            permanentDeleteRequestLauncher?.invoke(pendingIntent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
+            this.pendingItemsForCustomDelete = items
+            _showCustomDeleteDialog.value = true
         } else {
-            android.util.Log.e("MediaViewModel", "Failed to create delete request")
+            val pendingIntent = repository.createPermanentDeleteRequest(uris)
+            if (pendingIntent != null) {
+                permanentDeleteRequestLauncher?.invoke(pendingIntent)
+            } else {
+                android.util.Log.e("MediaViewModel", "Failed to create delete request")
+                pendingPermanentDeleteCallback?.invoke(false)
+                pendingPermanentDeleteCallback = null
+            }
         }
+    }
+    
+    // Custom Permanent Delete Confirmation (MANAGE_MEDIA)
+    fun confirmCustomDelete(context: Context) {
+        viewModelScope.launch {
+            _showCustomDeleteDialog.value = false
+            val uris = pendingItemsForCustomDelete.map { it.uri }
+            
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = repository.createPermanentDeleteRequest(uris)
+                if (pendingIntent != null && permanentDeleteRequestLauncher != null) {
+                    // With MANAGE_MEDIA, this will silently complete without a system dialog
+                    permanentDeleteRequestLauncher?.invoke(pendingIntent)
+                } else {
+                    pendingItemsForCustomDelete = emptyList()
+                    pendingDeleteUris = emptyList()
+                    pendingDeleteIds = emptyList()
+                    pendingPermanentDeleteCallback?.invoke(false)
+                    pendingPermanentDeleteCallback = null
+                }
+            } else {
+                pendingItemsForCustomDelete = emptyList()
+                pendingDeleteUris = emptyList()
+                pendingDeleteIds = emptyList()
+                pendingPermanentDeleteCallback?.invoke(false)
+                pendingPermanentDeleteCallback = null
+            }
+        }
+    }
+    
+    fun cancelCustomDelete() {
+        _showCustomDeleteDialog.value = false
+        pendingItemsForCustomDelete = emptyList()
+        pendingDeleteUris = emptyList()
+        pendingDeleteIds = emptyList()
+        pendingPermanentDeleteCallback?.invoke(false)
+        pendingPermanentDeleteCallback = null
     }
     
     // Called when user confirms restore in system dialog
@@ -2097,6 +2436,8 @@ class MediaViewModel : ViewModel() {
             }
             pendingRestoreUris = emptyList()
             exitTrashSelectionMode()
+            pendingRestoreCallback?.invoke(true)
+            pendingRestoreCallback = null
             loadTrashedItems(context)
             refresh(context, showLoader = false)
         }
@@ -2105,6 +2446,8 @@ class MediaViewModel : ViewModel() {
     // Called when user cancels restore
     fun onRestoreCancelled() {
         pendingRestoreUris = emptyList()
+        pendingRestoreCallback?.invoke(false)
+        pendingRestoreCallback = null
     }
     
     // Called when user confirms permanent delete in system dialog
@@ -2112,7 +2455,7 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch {
             val itemCount = pendingDeleteUris.size
             val success = repository.performPermanentDelete(context, pendingDeleteUris)
-            if (success) {
+            if (success && !isDeletingForSecureMove) {
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Successfully deleted $itemCount items")
                 
                 val itemType = if (itemCount == 1) "item" else "items"
@@ -2130,7 +2473,14 @@ class MediaViewModel : ViewModel() {
             }
             pendingDeleteUris = emptyList()
             pendingDeleteIds = emptyList()
-            exitTrashSelectionMode()
+            
+            if (!isDeletingForSecureMove) {
+                exitTrashSelectionMode()
+            }
+            isDeletingForSecureMove = false
+            
+            pendingPermanentDeleteCallback?.invoke(true)
+            pendingPermanentDeleteCallback = null
             loadTrashedItems(context)
         }
     }
@@ -2138,6 +2488,8 @@ class MediaViewModel : ViewModel() {
     // Called when user cancels permanent delete
     fun onPermanentDeleteCancelled() {
         pendingDeleteUris = emptyList()
+        pendingPermanentDeleteCallback?.invoke(false)
+        pendingPermanentDeleteCallback = null
     }
     
     // Trash selection mode

@@ -10,7 +10,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.*
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.withFrameNanos
@@ -35,7 +39,7 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "MainActivity"
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val viewModel: MediaViewModel by viewModels()
     private var uiReady by mutableStateOf(false)
     private var deferredStartupScheduled = false
@@ -153,15 +157,52 @@ class MainActivity : ComponentActivity() {
                 scheduleDeferredStartupWork()
             }
 
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                // Wait one more frame so AppNavigation content is committed before splash exit.
-                withFrameNanos { }
-                uiReady = true
-                showAppContent = true
-            }
+            val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(this@MainActivity) }
+            val appLockEnabledState = settingsDataStore.appLockEnabledFlow.collectAsState(initial = null)
+            val appLockEnabled = appLockEnabledState.value
+            
+            var authSuccessful by remember { mutableStateOf(false) }
+            var authAttempted by remember { mutableStateOf(false) }
 
-            val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(this) }
+            LaunchedEffect(startupReady, appLockEnabled) {
+                if (!startupReady || appLockEnabled == null) return@LaunchedEffect
+                
+                if (appLockEnabled == true && !authSuccessful && !authAttempted) {
+                    authAttempted = true
+                    val executor = ContextCompat.getMainExecutor(this@MainActivity)
+                    val biometricPrompt = BiometricPrompt(this@MainActivity, executor,
+                        object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                super.onAuthenticationError(errorCode, errString)
+                                finish()
+                            }
+
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                super.onAuthenticationSucceeded(result)
+                                authSuccessful = true
+                                uiReady = true
+                                showAppContent = true
+                            }
+
+                            override fun onAuthenticationFailed() {
+                                super.onAuthenticationFailed()
+                            }
+                        })
+
+                    val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("App Lock")
+                        .setSubtitle("Authenticate to access Pixel Gallery")
+                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                        .build()
+
+                    biometricPrompt.authenticate(promptInfo)
+                } else if (appLockEnabled == false || authSuccessful) {
+                    // Wait one more frame so AppNavigation content is committed before splash exit.
+                    withFrameNanos { }
+                    uiReady = true
+                    showAppContent = true
+                }
+            }
             var appTheme by remember { mutableStateOf("System Default") }
             var dynamicColor by remember { mutableStateOf(true) }
             var amoledMode by remember { mutableStateOf(false) }

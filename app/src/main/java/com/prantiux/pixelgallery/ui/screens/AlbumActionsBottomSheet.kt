@@ -127,7 +127,7 @@ fun AlbumActionsBottomSheet(
             ) {
                 AlbumQuickActionCard(
                     title = "Add to Favourite",
-                    iconUnicode = FontIcons.Star,
+                    iconUnicode = FontIcons.Favorite,
                     modifier = Modifier.weight(1f),
                     onClick = { onAddToFavourite(); onDismiss() }
                 )

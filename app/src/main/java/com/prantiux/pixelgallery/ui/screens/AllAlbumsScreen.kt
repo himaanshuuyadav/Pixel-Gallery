@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prantiux.pixelgallery.ui.components.SubPageScaffoldGrid
-import com.prantiux.pixelgallery.ui.utils.calculateFloatingNavBarHeight
+import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -52,7 +52,7 @@ fun AllAlbumsScreen(
     
     var albumActionsSheet by remember { mutableStateOf<com.prantiux.pixelgallery.model.Album?>(null) }
     
-    val navBarHeight = calculateFloatingNavBarHeight()
+    val navBarHeight = calculateNavBarPadding()
 
     Box(modifier = modifier.fillMaxSize()) {
         SubPageScaffoldGrid(

@@ -41,9 +41,11 @@ fun ExpressiveSubHeader(
                 Brush.verticalGradient(
                     colors = listOf(
                         MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.surface,
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                        Color.Transparent
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0f)
                     )
                 )
             )
