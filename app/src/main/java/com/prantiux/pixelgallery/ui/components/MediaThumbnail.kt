@@ -60,6 +60,15 @@ import androidx.media3.exoplayer.ExoPlayer
  * ✅ ALWAYS use this component for any media grid
  */
 @OptIn(ExperimentalFoundationApi::class)
+private var cachedDeviceMemoryClassMb: Int = -1
+
+private fun getCachedMemoryClassMb(context: android.content.Context): Int {
+    val cached = cachedDeviceMemoryClassMb
+    if (cached > 0) return cached
+    val am = context.applicationContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+    return am.memoryClass.also { cachedDeviceMemoryClassMb = it }
+}
+
 @Composable
 fun MediaThumbnail(
     item: MediaItem,
@@ -72,7 +81,7 @@ fun MediaThumbnail(
     showFavorite: Boolean = true,
     badgeType: String = "Duration with icon",
     badgeEnabled: Boolean = true,
-    thumbnailQuality: String = "Standard",
+    thumbnailQuality: String = "Automatic",
     isPlaying: Boolean = false,
     onVideoPlaybackComplete: (() -> Unit)? = null
 ) {
@@ -185,8 +194,7 @@ fun MediaThumbnail(
                 "Standard" -> coil.size.Size(512, 512)  // 512x512 balanced quality
                 "Automatic" -> {
                     // Auto mode: choose based on device capabilities
-                    val activityManager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-                    val memoryClass = activityManager.memoryClass
+                    val memoryClass = getCachedMemoryClassMb(context)
                     
                     // High-end: 512MB+ RAM and high density (xxhdpi+)
                     // Mid-range: Use standard 512x512
@@ -217,53 +225,48 @@ fun MediaThumbnail(
             }
             .combinedClickable(
                 onClick = {
-                    if (System.currentTimeMillis() - downTime < viewConfiguration.longPressTimeoutMillis + 100L) {
+                    if (downTime == 0L || System.currentTimeMillis() - downTime < viewConfiguration.longPressTimeoutMillis + 100L) {
+                        downTime = 0L
                         onClick()
+                    } else {
+                        downTime = 0L
                     }
                 },
-                onLongClick = onLongClick
+                onLongClick = {
+                    downTime = 0L
+                    onLongClick?.invoke()
+                }
             )
 
-        val isHeavyCodec = remember(item.mimeType, item.displayName) {
-            val name = item.displayName.lowercase()
-            name.endsWith(".heic") || name.endsWith(".heif") || name.endsWith(".avif") || name.endsWith(".jxl")
-        }
+        val isAndroidQOrAbove = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+        val isSecure = item.uri.scheme == "secure"
 
-        val useDualLoad = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
-
-        val fastThumbnailData = remember(item.uri, item.isVideo, useDualLoad) {
-            if (useDualLoad) {
+        val thumbnailModel = remember(item.uri, item.isVideo, isAndroidQOrAbove, isSecure) {
+            if (isAndroidQOrAbove && !isSecure && item.isVideo) {
                 com.prantiux.pixelgallery.image.MediaThumbnailRequest(item.uri, item.isVideo)
             } else {
                 item.uri
             }
         }
 
-        // Fast request: instantly fetches native OS thumbnail (tiny size)
-        val fastImageRequest = remember(fastThumbnailData, context, item.size, useDualLoad) {
-            if (!useDualLoad) null else {
-                coil.request.ImageRequest.Builder(context)
-                    .data(fastThumbnailData)
-                    .size(256) // small bounding box for native thumbnail
-                    .memoryCacheKey("fast_${item.uri}_${item.size}")
-                    .diskCacheKey("fast_${item.uri}_${item.size}")
-                    .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
-                    .crossfade(false) // fast thumbnail should snap in!
-                    .build()
-            }
-        }
-
-        val mainData = if ((item.isVideo || isHeavyCodec) && useDualLoad) fastThumbnailData else item.uri
-
-        // Main request: full-sized crisp grid thumbnail
-        val imageRequest = remember(mainData, targetSize, context, item.size) {
+        // Video thumbnails use OS MediaStore loadThumbnail; image thumbnails decode via Coil's EXIF-aware URI pipeline
+        // so EXIF orientation/flip flags (e.g. front-camera FLIP_HORIZONTAL) are always respected.
+        val imageRequest = remember(thumbnailModel, targetSize, context, item.size, isSecure) {
             coil.request.ImageRequest.Builder(context)
-                .data(mainData)
+                .data(thumbnailModel)
                 .size(targetSize)
-                .memoryCacheKey("${item.uri}_${item.size}")
-                .diskCacheKey("${item.uri}_${item.size}")
-                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565) // Cut RAM usage in half
-                .crossfade(true) // crossfade in over the fast thumbnail
+                .apply {
+                    if (isSecure) {
+                        memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                        diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                        networkCachePolicy(coil.request.CachePolicy.DISABLED)
+                    } else {
+                        memoryCacheKey("${item.uri}_${item.size}_thumb_v2")
+                        diskCacheKey("${item.uri}_${item.size}_thumb_v2")
+                    }
+                }
+                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565) // 16-bit RGB cuts memory by 50%
+                .crossfade(150)
                 .build()
         }
 
@@ -281,64 +284,81 @@ fun MediaThumbnail(
         Box(modifier = imageModifier) {
             // Only draw thumbnail if it hasn't fully faded out
             if (thumbnailAlpha > 0f) {
-                if (fastImageRequest != null) {
-                    AsyncImage(
-                        model = fastImageRequest,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
-                        contentScale = ContentScale.Crop,
-                        placeholder = placeholderPainter,
-                        error = placeholderPainter,
-                        fallback = placeholderPainter
-                    )
-                    AsyncImage(
-                        model = imageRequest,
-                        contentDescription = item.displayName,
-                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    AsyncImage(
-                        model = imageRequest,
-                        contentDescription = item.displayName,
-                        modifier = Modifier.fillMaxSize().alpha(thumbnailAlpha),
-                        contentScale = ContentScale.Crop,
-                        placeholder = placeholderPainter,
-                        error = placeholderPainter,
-                        fallback = placeholderPainter
-                    )
-                }
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = item.displayName,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbnailAlpha },
+                    contentScale = ContentScale.Crop,
+                    placeholder = placeholderPainter,
+                    error = placeholderPainter,
+                    fallback = placeholderPainter
+                )
             }
 
             // Auto-playing video layer
             if (isPlaying && item.isVideo) {
-                val exoPlayer = remember {
-                    ExoPlayer.Builder(context).build().apply {
-                        volume = 0f
-                        repeatMode = Player.REPEAT_MODE_OFF
-                        setMediaItem(ExoMediaItem.fromUri(item.uri))
-                        prepare()
-                        playWhenReady = true
+                val exoPlayer = remember(item.uri) {
+                    val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
+                        parameters = buildUponParameters()
+                            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
+                            .setMaxVideoSize(720, 720)
+                            .build()
                     }
+                    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(1000, 2500, 400, 800)
+                        .setTargetBufferBytes(2 * 1024 * 1024)
+                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .build()
+                    ExoPlayer.Builder(context)
+                        .setTrackSelector(trackSelector)
+                        .setLoadControl(loadControl)
+                        .build()
+                        .apply {
+                            volume = 0f
+                            repeatMode = Player.REPEAT_MODE_OFF
+                            setMediaItem(ExoMediaItem.fromUri(item.uri))
+                            prepare()
+                            playWhenReady = true
+                        }
                 }
 
                 var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
-                
+
                 val updateMatrix = {
                     val tv = textureViewRef
+                    val videoSize = exoPlayer.videoSize
                     val format = exoPlayer.videoFormat
-                    if (tv != null && format != null && format.width > 0 && format.height > 0) {
-                        val viewWidth = tv.width
-                        val viewHeight = tv.height
-                        if (viewWidth > 0 && viewHeight > 0) {
+                    val dispW: Float
+                    val dispH: Float
+                    when {
+                        videoSize.width > 0 && videoSize.height > 0 -> {
+                            dispW = videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio
+                            dispH = videoSize.height.toFloat()
+                        }
+                        format != null && format.width > 0 && format.height > 0 -> {
+                            val swap = (format.rotationDegrees % 180) != 0
+                            dispW = (if (swap) format.height else format.width).toFloat()
+                            dispH = (if (swap) format.width else format.height).toFloat()
+                        }
+                        else -> {
+                            dispW = 0f
+                            dispH = 0f
+                        }
+                    }
+                    if (tv != null && dispW > 0f && dispH > 0f) {
+                        val viewWidth = tv.width.toFloat()
+                        val viewHeight = tv.height.toFloat()
+                        if (viewWidth > 0f && viewHeight > 0f) {
                             val matrix = android.graphics.Matrix()
-                            val viewRatio = viewWidth.toFloat() / viewHeight
-                            val videoRatio = format.width.toFloat() / format.height
-                            var scaleX = 1f
-                            var scaleY = 1f
+                            val viewRatio = viewWidth / viewHeight
+                            val videoRatio = dispW / dispH
+                            val scaleX: Float
+                            val scaleY: Float
                             if (videoRatio > viewRatio) {
                                 scaleX = videoRatio / viewRatio
+                                scaleY = 1f
                             } else {
+                                scaleX = 1f
                                 scaleY = viewRatio / videoRatio
                             }
                             matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
@@ -351,6 +371,7 @@ fun MediaThumbnail(
                     val listener = object : Player.Listener {
                         override fun onRenderedFirstFrame() {
                             isVideoRendered = true
+                            updateMatrix()
                         }
                         override fun onPlaybackStateChanged(playbackState: Int) {
                             if (playbackState == Player.STATE_ENDED) {
@@ -364,7 +385,10 @@ fun MediaThumbnail(
                     exoPlayer.addListener(listener)
                     onDispose {
                         exoPlayer.removeListener(listener)
+                        exoPlayer.stop()
+                        exoPlayer.clearVideoTextureView(textureViewRef)
                         exoPlayer.release()
+                        textureViewRef = null
                     }
                 }
 
@@ -377,6 +401,12 @@ fun MediaThumbnail(
                             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                                 updateMatrix()
                             }
+                        }
+                    },
+                    onRelease = { tv ->
+                        exoPlayer.clearVideoTextureView(tv)
+                        if (textureViewRef === tv) {
+                            textureViewRef = null
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -401,6 +431,41 @@ fun MediaThumbnail(
                     .align(Alignment.BottomEnd)
                     .padding(if (isSelected) borderWidth + overlayPadding else overlayPadding)
             )
+        }
+
+        // Format / Pixel capability badge (RAW, BURST, 4K) — exclude Motion pill from thumbnails
+        val quickBadges = remember(item.id, item.displayName, item.mimeType, item.width, item.height, item.isVideo) {
+            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.detectQuickBadges(item)
+        }
+        val compactBadgeLabel = when {
+            quickBadges.isRaw -> "RAW"
+            quickBadges.isBurst -> "BURST"
+            quickBadges.is4k -> "4K"
+            else -> null
+        }
+        if (compactBadgeLabel != null && badgeEnabled && !isSelectionMode && thumbnailWidth >= 68.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (isSelected) borderWidth + overlayPadding else overlayPadding)
+                    .background(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = compactBadgeLabel,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (thumbnailWidth >= 100.dp) 9.sp else 8.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
         
         // Favorite star badge (canonical implementation)
@@ -625,13 +690,13 @@ fun SelectionCheckmark(
         modifier = modifier
             .size(size)
             .background(
-                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 1.0f) 
-                else Color.Transparent,
+                if (isSelected) MaterialTheme.colorScheme.primary
+                else Color.Black.copy(alpha = 0.28f),
                 CircleShape
             )
             .border(
-                width = if (isSelected) 0.dp else (size.value * 0.085f).dp,
-                color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.onSurfaceVariant,
+                width = (size.value * 0.085f).dp,
+                color = if (isSelected) MaterialTheme.colorScheme.surface.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.9f),
                 shape = CircleShape
             ),
         contentAlignment = Alignment.Center

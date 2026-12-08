@@ -3,6 +3,7 @@ package com.prantiux.pixelgallery.viewmodel
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import java.io.File
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -54,6 +55,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.SharingStarted
@@ -165,9 +168,6 @@ class MediaViewModel : ViewModel() {
     private val _scrollbarMonth = MutableStateFlow("")
     val scrollbarMonth: StateFlow<String> = _scrollbarMonth.asStateFlow()
     
-    private val _isScrollbarDragging = MutableStateFlow(false)
-    val isScrollbarDragging: StateFlow<Boolean> = _isScrollbarDragging.asStateFlow()
-    
     private val _trashedItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val trashedItems: StateFlow<List<MediaItem>> = _trashedItems.asStateFlow()
     
@@ -188,6 +188,26 @@ class MediaViewModel : ViewModel() {
     private val _showCustomDeleteDialog = MutableStateFlow(false)
     val showCustomDeleteDialog: StateFlow<Boolean> = _showCustomDeleteDialog.asStateFlow()
     
+    private val _isDeleteConfirmationActive = MutableStateFlow(false)
+    val isDeleteConfirmationActive: StateFlow<Boolean> = _isDeleteConfirmationActive.asStateFlow()
+    
+    fun setDeleteConfirmationActive(active: Boolean) {
+        _isDeleteConfirmationActive.value = active
+        if (active) {
+            _isRestoreConfirmationActive.value = false
+        }
+    }
+
+    private val _isRestoreConfirmationActive = MutableStateFlow(false)
+    val isRestoreConfirmationActive: StateFlow<Boolean> = _isRestoreConfirmationActive.asStateFlow()
+
+    fun setRestoreConfirmationActive(active: Boolean) {
+        _isRestoreConfirmationActive.value = active
+        if (active) {
+            _isDeleteConfirmationActive.value = false
+        }
+    }
+    
     private val _showCustomRestoreDialog = MutableStateFlow(false)
     val showCustomRestoreDialog: StateFlow<Boolean> = _showCustomRestoreDialog.asStateFlow()
     
@@ -207,15 +227,32 @@ class MediaViewModel : ViewModel() {
     val isLabelingInProgress: StateFlow<Boolean> = _isLabelingInProgress.asStateFlow()
     
     // Grid type state
-    private val _gridType = MutableStateFlow(GridType.DAY_3)
+    private val _gridType = MutableStateFlow(GridType.DAY_4)
     val gridType: StateFlow<GridType> = _gridType.asStateFlow()
     
     // Selected albums for gallery view
     private val _selectedAlbums = MutableStateFlow<Set<String>?>(null)
     val selectedAlbums: StateFlow<Set<String>?> = _selectedAlbums.asStateFlow()
+
+    // Hidden albums excluded from search and album views
+    private val _hiddenAlbums = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenAlbumsFlow: StateFlow<Set<String>> = _hiddenAlbums.asStateFlow()
+
+    private val _pendingVisibilityExitIds = MutableStateFlow<Set<String>>(emptySet())
+    val pendingVisibilityExitIds: StateFlow<Set<String>> = _pendingVisibilityExitIds.asStateFlow()
+
+    data class AlbumVisibilityFeedback(
+        val albumId: String,
+        val albumName: String,
+        val isHidden: Boolean,
+        val eventId: Long = System.nanoTime()
+    )
+
+    private val _albumVisibilityFeedback = MutableStateFlow<AlbumVisibilityFeedback?>(null)
+    val albumVisibilityFeedback: StateFlow<AlbumVisibilityFeedback?> = _albumVisibilityFeedback.asStateFlow()
     
     // Pinch gesture enabled state
-    private val _pinchGestureEnabled = MutableStateFlow(false)
+    private val _pinchGestureEnabled = MutableStateFlow(true)
     val pinchGestureEnabled: StateFlow<Boolean> = _pinchGestureEnabled.asStateFlow()
     
     // Copy to album dialog state
@@ -248,15 +285,70 @@ class MediaViewModel : ViewModel() {
     private var pendingRestoreUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteIds: List<Long> = emptyList()
+    private var pendingSecureFilesToRollback: List<File> = emptyList()
     
-    // Secure media list
+    // Secure media list & count
     private val _secureMediaFlow = MutableStateFlow<List<MediaItem>>(emptyList())
     val secureMediaFlow: StateFlow<List<MediaItem>> = _secureMediaFlow.asStateFlow()
+
+    private val _secureMediaCount = MutableStateFlow(0)
+    val secureMediaCount: StateFlow<Int> = _secureMediaCount.asStateFlow()
     
+    fun updateSecureMediaCount(context: android.content.Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val secureRepository = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            _secureMediaCount.value = secureRepository.getSecureMediaCount()
+        }
+    }
+
     fun loadSecureMedia(context: android.content.Context) {
         viewModelScope.launch {
             val secureRepository = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
-            _secureMediaFlow.value = secureRepository.getSecureMedia()
+            val items = secureRepository.getSecureMedia()
+            _secureMediaFlow.value = items
+            _secureMediaCount.value = items.size
+        }
+    }
+
+    // Smart Search ML Indexing Status (indexedCount to totalImages)
+    private val _indexingStatus = MutableStateFlow<Pair<Int, Int>>(Pair(0, 0))
+    val indexingStatus: StateFlow<Pair<Int, Int>> = _indexingStatus.asStateFlow()
+
+    fun refreshIndexingStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val totalImages = database.mediaDao().getImageCount()
+                val processedCount = database.mediaLabelDao().getProcessedCount()
+                _indexingStatus.value = Pair(processedCount, totalImages)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun triggerManualIndexing(context: android.content.Context) {
+        viewModelScope.launch {
+            val oneTimeWork = androidx.work.OneTimeWorkRequestBuilder<com.prantiux.pixelgallery.ml.ImageLabelWorker>()
+                .addTag("image_labeling")
+                .build()
+            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+                "image_labeling",
+                androidx.work.ExistingWorkPolicy.REPLACE,
+                oneTimeWork
+            )
+            refreshIndexingStatus()
+        }
+    }
+
+    fun rebuildSearchIndex(context: android.content.Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (::database.isInitialized) {
+                database.mediaLabelDao().clearAllLabels()
+                val totalImages = database.mediaDao().getImageCount()
+                _indexingStatus.value = Pair(0, totalImages)
+                _labelingProgress.value = Pair(0, totalImages)
+            }
+            triggerManualIndexing(context.applicationContext)
         }
     }
     private var suppressObserverUntilMs: Long = 0L
@@ -280,10 +372,6 @@ class MediaViewModel : ViewModel() {
     fun setScrollbarMonth(month: String) {
         _scrollbarMonth.value = month
     }
-    
-    fun setScrollbarDragging(dragging: Boolean) {
-        _isScrollbarDragging.value = dragging
-    }
 
     // Search state
     private val _searchQuery = MutableStateFlow("")
@@ -298,12 +386,17 @@ class MediaViewModel : ViewModel() {
     fun loadTopMlLabels() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val allLabels = database.mediaLabelDao().getAllLabels()
+                val hidden = _hiddenAlbums.value.toList()
+                val allLabels = if (hidden.isEmpty()) {
+                    database.mediaLabelDao().getAllLabels()
+                } else {
+                    database.mediaLabelDao().getAllLabelsExcludingBuckets(hidden)
+                }
                 val labelCounts = mutableMapOf<String, Int>()
                 allLabels.forEach { entity ->
                     entity.labels.split(",").forEach { label ->
                         val cleanLabel = label.trim().lowercase()
-                        if (cleanLabel.isNotEmpty()) {
+                        if (cleanLabel.length >= 3 && cleanLabel.any { it.isLetter() }) {
                             labelCounts[cleanLabel] = (labelCounts[cleanLabel] ?: 0) + 1
                         }
                     }
@@ -372,23 +465,34 @@ class MediaViewModel : ViewModel() {
         val selectedIndex: Int = 0,
         val searchQuery: String? = null,
         val selectedItemId: Long? = null,
-        val isEditing: Boolean = false
+        val isEditing: Boolean = false,
+        val searchFilter: String? = null
     )
 
     private val _overlayState = MutableStateFlow(MediaOverlayState())
     val overlayState: StateFlow<MediaOverlayState> = _overlayState.asStateFlow()
+
+    private val _externalMediaItem = MutableStateFlow<MediaItem?>(null)
+    val externalMediaItem: StateFlow<MediaItem?> = _externalMediaItem.asStateFlow()
 
     // ═════════════════════════════════════════════════════════════════════════════════
     // ROOM AS SINGLE SOURCE OF TRUTH (Phase 3 - ROOM FIRST CLEAN CUT)
     // All media data flows from Room; MediaStore is for syncing only
     // ═════════════════════════════════════════════════════════════════════════════════
     
+    private val initLock = Any()
+
     // Database ready state - triggers reactive reconnection of flows
     private val _databaseReady = MutableStateFlow(false)
+    private val _albumsRefreshTrigger = MutableStateFlow(0L)
+    private val _albumsLoaded = MutableStateFlow(false)
+    val albumsLoaded: StateFlow<Boolean> = _albumsLoaded.asStateFlow()
     
     // ─────────────────────────────────────────────────────────────────────────────────
     // PRIMARY FLOW: Media from Room (sorted by user preference)
     // ─────────────────────────────────────────────────────────────────────────────────
+    private var lastSyncCompletedMs = 0L
+
     private val mediaEntitiesFlow: StateFlow<List<MediaEntity>> = _databaseReady
         .flatMapLatest { ready ->
             if (!ready) {
@@ -408,7 +512,61 @@ class MediaViewModel : ViewModel() {
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    /**
+     * Reactive set of favorited media IDs observed separately from Pager construction so heart toggles
+     * never tear down or reset Paging 3 scroll position.
+     */
+    val favoriteIdsSetFlow: StateFlow<Set<Long>> = _databaseReady
+        .flatMapLatest { ready ->
+            if (!ready) flowOf(emptySet())
+            else database.favoriteDao().getAllFavoriteIdsFlow().map { it.toSet() }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptySet()
+        )
+
+    /**
+     * Lightweight integer count of favorited items for the Albums tab pill without loading MediaItems.
+     */
+    val favoritesCountFlow: StateFlow<Int> = combine(_databaseReady, _hiddenAlbums) { ready, hidden ->
+        ready to hidden
+    }.flatMapLatest { (ready, hidden) ->
+        if (!ready) {
+            flowOf(0)
+        } else if (hidden.isEmpty()) {
+            database.favoriteDao().getFavoriteCountFlow()
+        } else {
+            database.mediaDao().getFavoriteCountExcludingBuckets(hidden.toList())
+        }
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0
+        )
+
+    val pickerBucketsFlow: StateFlow<List<com.prantiux.pixelgallery.data.BucketInfo>> = _databaseReady
+        .flatMapLatest { ready ->
+            if (!ready) flowOf(emptyList())
+            else kotlinx.coroutines.flow.combine(
+                database.mediaDao().getAllBucketsFlow(),
+                _hiddenAlbums
+            ) { buckets, hidden ->
+                if (hidden.isEmpty()) buckets else buckets.filter { it.bucketId !in hidden }
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
     
@@ -449,6 +607,9 @@ class MediaViewModel : ViewModel() {
                     }
                 }
                 .combine(_selectedAlbums) { mediaItems, selectedAlbums ->
+                    mediaItems to selectedAlbums
+                }
+                .combine(_hiddenAlbums) { (mediaItems, selectedAlbums), hiddenAlbums ->
                         withContext(Dispatchers.Default) {
                             if (BuildConfig.DEBUG) {
                                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count before filter: ${mediaItems.size}")
@@ -457,15 +618,11 @@ class MediaViewModel : ViewModel() {
 
                             logPerfIfLarge("mediaFlow.albumFilter", mediaItems.size)
 
-                            val filtered = if (selectedAlbums == null) {
-                                mediaItems
-                            } else if (selectedAlbums.isEmpty()) {
-                                if (BuildConfig.DEBUG) {
-                                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: No albums selected → returning empty list")
-                                }
-                                emptyList()
+                            val visibleSelected = if (selectedAlbums == null) null else selectedAlbums - hiddenAlbums
+                            val filtered = if (visibleSelected == null) {
+                                if (hiddenAlbums.isEmpty()) mediaItems else mediaItems.filter { it.bucketId !in hiddenAlbums }
                             } else {
-                                mediaItems.filter { it.bucketId in selectedAlbums }
+                                mediaItems.filter { it.bucketId in visibleSelected }
                             }
 
                             if (BuildConfig.DEBUG) {
@@ -482,9 +639,46 @@ class MediaViewModel : ViewModel() {
         .conflate()
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
+
+    /**
+     * Unfiltered device media flow for external system picker (ACTION_GET_CONTENT / ACTION_PICK).
+     */
+    fun pagedPickerMediaFlow(
+        bucketId: String?,
+        mediaMode: Int,
+        exactMimes: List<String>
+    ): kotlinx.coroutines.flow.Flow<PagingData<MediaItem>> {
+        val normalizedMimes = exactMimes.map { it.lowercase() }.ifEmpty { listOf("") }
+        val hasExactMimes = if (exactMimes.isEmpty()) 0 else 1
+        return kotlinx.coroutines.flow.combine(_databaseReady, _hiddenAlbums) { ready, hidden ->
+            ready to hidden
+        }.flatMapLatest { (ready, hidden) ->
+            if (!ready) {
+                flowOf(PagingData.empty())
+            } else {
+                val safeHidden = hidden.toList().ifEmpty { listOf("__none__") }
+                val hasHidden = if (hidden.isEmpty()) 0 else 1
+                Pager(
+                    config = PagingConfig(pageSize = 100, initialLoadSize = 100, enablePlaceholders = false, prefetchDistance = 150),
+                    pagingSourceFactory = {
+                        database.mediaDao().getPagedPickerMedia(
+                            bucketId = bucketId,
+                            hasHiddenBuckets = hasHidden,
+                            hiddenIds = safeHidden,
+                            mediaMode = mediaMode,
+                            hasExactMimes = hasExactMimes,
+                            exactMimes = normalizedMimes
+                        )
+                    }
+                ).flow.map { pagingData ->
+                    pagingData.map { entity -> entity.toMediaItem(isFavorite = false) }
+                }
+            }
+        }
+    }
 
     /**
      * PAGED MEDIA FLOW: Primary UI Flow for Paging 3 (Infinite Scroll)
@@ -492,9 +686,9 @@ class MediaViewModel : ViewModel() {
     private data class PagedMediaState(
         val ready: Boolean,
         val selected: Set<String>?,
+        val hidden: Set<String>,
         val sortMode: SortMode,
-        val gridType: GridType,
-        val favSet: Set<Long>
+        val gridType: GridType
     )
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -505,57 +699,81 @@ class MediaViewModel : ViewModel() {
             } else {
                 kotlinx.coroutines.flow.combine(
                     _selectedAlbums,
+                    _hiddenAlbums,
                     _sortMode,
-                    _gridType,
-                    database.favoriteDao().getAllFavoriteIdsFlow()
-                ) { selected, sortMode, gridType, favIds ->
-                    PagedMediaState(true, selected, sortMode, gridType, favIds.toSet())
+                    _gridType
+                ) { selected, hidden, sortMode, gridType ->
+                    PagedMediaState(true, selected, hidden, sortMode, gridType)
                 }.flatMapLatest { state ->
-                    Pager(
-                        config = PagingConfig(
-                            pageSize = 100, 
-                            initialLoadSize = 100,
-                            enablePlaceholders = false, 
-                            prefetchDistance = 200
-                        ),
-                        pagingSourceFactory = {
-                            if (state.selected == null || state.selected.isEmpty()) {
-                                when (state.sortMode) {
-                                    SortMode.DATE_DESC -> database.mediaDao().getPagedMediaByDateDesc()
-                                    SortMode.DATE_ASC -> database.mediaDao().getPagedMediaByDateAsc()
-                                    SortMode.NAME_ASC -> database.mediaDao().getPagedMediaByNameAsc()
-                                    SortMode.NAME_DESC -> database.mediaDao().getPagedMediaByNameDesc()
-                                    SortMode.SIZE_DESC -> database.mediaDao().getPagedMediaBySizeDesc()
-                                    SortMode.SIZE_ASC -> database.mediaDao().getPagedMediaBySizeAsc()
-                                }
-                            } else {
-                                val selectedList = state.selected.toList()
-                                when (state.sortMode) {
-                                    SortMode.DATE_DESC -> database.mediaDao().getPagedMediaByBucketIdsDateDesc(selectedList)
-                                    SortMode.DATE_ASC -> database.mediaDao().getPagedMediaByBucketIdsDateAsc(selectedList)
-                                    SortMode.NAME_ASC -> database.mediaDao().getPagedMediaByBucketIdsNameAsc(selectedList)
-                                    SortMode.NAME_DESC -> database.mediaDao().getPagedMediaByBucketIdsNameDesc(selectedList)
-                                    SortMode.SIZE_DESC -> database.mediaDao().getPagedMediaByBucketIdsSizeDesc(selectedList)
-                                    SortMode.SIZE_ASC -> database.mediaDao().getPagedMediaByBucketIdsSizeAsc(selectedList)
+                    val effectiveSelected = if (state.selected == null) null else state.selected - state.hidden
+                    if (effectiveSelected != null && effectiveSelected.isEmpty()) {
+                        flowOf(PagingData.empty())
+                    } else {
+                        Pager(
+                            config = PagingConfig(
+                                pageSize = 100, 
+                                initialLoadSize = 100,
+                                enablePlaceholders = false, 
+                                prefetchDistance = 200
+                            ),
+                            pagingSourceFactory = {
+                                if (effectiveSelected == null) {
+                                    if (state.hidden.isEmpty()) {
+                                        when (state.sortMode) {
+                                            SortMode.DATE_DESC -> database.mediaDao().getPagedMediaByDateDesc()
+                                            SortMode.DATE_ASC -> database.mediaDao().getPagedMediaByDateAsc()
+                                            SortMode.NAME_ASC -> database.mediaDao().getPagedMediaByNameAsc()
+                                            SortMode.NAME_DESC -> database.mediaDao().getPagedMediaByNameDesc()
+                                            SortMode.SIZE_DESC -> database.mediaDao().getPagedMediaBySizeDesc()
+                                            SortMode.SIZE_ASC -> database.mediaDao().getPagedMediaBySizeAsc()
+                                        }
+                                    } else {
+                                        val hiddenList = state.hidden.toList()
+                                        when (state.sortMode) {
+                                            SortMode.DATE_DESC -> database.mediaDao().getPagedMediaExcludingBucketsDateDesc(hiddenList)
+                                            SortMode.DATE_ASC -> database.mediaDao().getPagedMediaExcludingBucketsDateAsc(hiddenList)
+                                            SortMode.NAME_ASC -> database.mediaDao().getPagedMediaExcludingBucketsNameAsc(hiddenList)
+                                            SortMode.NAME_DESC -> database.mediaDao().getPagedMediaExcludingBucketsNameDesc(hiddenList)
+                                            SortMode.SIZE_DESC -> database.mediaDao().getPagedMediaExcludingBucketsSizeDesc(hiddenList)
+                                            SortMode.SIZE_ASC -> database.mediaDao().getPagedMediaExcludingBucketsSizeAsc(hiddenList)
+                                        }
+                                    }
+                                } else {
+                                    val selectedList = effectiveSelected.toList()
+                                    when (state.sortMode) {
+                                        SortMode.DATE_DESC -> database.mediaDao().getPagedMediaByBucketIdsDateDesc(selectedList)
+                                        SortMode.DATE_ASC -> database.mediaDao().getPagedMediaByBucketIdsDateAsc(selectedList)
+                                        SortMode.NAME_ASC -> database.mediaDao().getPagedMediaByBucketIdsNameAsc(selectedList)
+                                        SortMode.NAME_DESC -> database.mediaDao().getPagedMediaByBucketIdsNameDesc(selectedList)
+                                        SortMode.SIZE_DESC -> database.mediaDao().getPagedMediaByBucketIdsSizeDesc(selectedList)
+                                        SortMode.SIZE_ASC -> database.mediaDao().getPagedMediaByBucketIdsSizeAsc(selectedList)
+                                    }
                                 }
                             }
-                        }
-                    ).flow
-                    .map { pagingData ->
-                        pagingData.map { entity ->
-                            MediaGridItem.Media(entity.toMediaItem(isFavorite = entity.id in state.favSet))
-                        }
-                        .insertSeparators { before: MediaGridItem.Media?, after: MediaGridItem.Media? ->
-                            if (after == null) return@insertSeparators null
-                            
-                            val beforeGroup = before?.let { if (state.gridType.isDay) it.mediaItem.dateGroupDay else it.mediaItem.dateGroupMonth }
-                            val afterGroup = if (state.gridType.isDay) after.mediaItem.dateGroupDay else after.mediaItem.dateGroupMonth
-                            
-                            if (beforeGroup != afterGroup) {
-                                val displayDate = formatDisplayDate(after.mediaItem.dateAdded * 1000L, state.gridType.isDay)
-                                MediaGridItem.Header(displayDate = displayDate, dateGroupKey = afterGroup)
+                        ).flow
+                        .map { pagingData ->
+                            val showDateHeaders = state.sortMode == SortMode.DATE_DESC || state.sortMode == SortMode.DATE_ASC
+                            val mapped: androidx.paging.PagingData<MediaGridItem> = pagingData.map { entity ->
+                                MediaGridItem.Media(entity.toMediaItem(isFavorite = false))
+                            }
+                            if (!showDateHeaders) {
+                                mapped
                             } else {
-                                null
+                                mapped.insertSeparators { before: MediaGridItem?, after: MediaGridItem? ->
+                                    if (after == null) return@insertSeparators null
+                                    val afterMedia = after as? MediaGridItem.Media ?: return@insertSeparators null
+                                    val beforeMedia = before as? MediaGridItem.Media
+
+                                    val beforeGroup = beforeMedia?.let { if (state.gridType.isDay) it.mediaItem.dateGroupDay else it.mediaItem.dateGroupMonth }
+                                    val afterGroup = if (state.gridType.isDay) afterMedia.mediaItem.dateGroupDay else afterMedia.mediaItem.dateGroupMonth
+
+                                    if (beforeGroup != afterGroup) {
+                                        val displayDate = formatDisplayDate(afterMedia.mediaItem.dateAdded * 1000L, state.gridType.isDay)
+                                        MediaGridItem.Header(displayDate = displayDate, dateGroupKey = afterGroup)
+                                    } else {
+                                        null
+                                    }
+                                }
                             }
                         }
                     }
@@ -570,7 +788,7 @@ class MediaViewModel : ViewModel() {
      * Used by Settings screen to display full album list with checkboxes.
      * Does NOT apply _selectedAlbums filter.
      */
-    val allAlbumsFlow: StateFlow<List<Album>> = _databaseReady
+    val allAlbumsFlow: StateFlow<List<Album>> = combine(_databaseReady, _albumsRefreshTrigger) { ready, _ -> ready }
         .flatMapLatest { ready ->
             if (!ready) {
                 flowOf(emptyList())
@@ -579,8 +797,14 @@ class MediaViewModel : ViewModel() {
                     .mapLatest { buckets ->
                         withContext(Dispatchers.IO) {
                             traceGalleryPerf("allAlbumsFlow.fromRoom") {
-                                buckets.mapNotNull { bucket ->
-                                    val topMedia = database.mediaDao().getTopMediaForBucket(bucket.bucketId, 6)
+                                val mediaDao = database.mediaDao()
+                                val latestCoverByBucket = mediaDao.getLatestCoverPerBucket().associateBy { it.bucketId }
+                                buckets.mapIndexedNotNull { index, bucket ->
+                                    val topMedia = if (index < 4) {
+                                        mediaDao.getTopMediaForBucket(bucket.bucketId, 6)
+                                    } else {
+                                        listOfNotNull(latestCoverByBucket[bucket.bucketId])
+                                    }
                                     if (topMedia.isNotEmpty()) {
                                         Album(
                                             id = bucket.bucketId,
@@ -592,6 +816,16 @@ class MediaViewModel : ViewModel() {
                                             topMediaItems = topMedia.map { it.toMediaItem() }
                                         )
                                     } else null
+                                }.also { mapped ->
+                                    if (mapped.isNotEmpty() || (!isSyncing && !_isLoading.value)) {
+                                        _albumsLoaded.value = true
+                                    }
+                                    if (BuildConfig.DEBUG) {
+                                        android.util.Log.d(
+                                            "ALBUMS_FLOW",
+                                            "Emitted ${mapped.size} album(s) from ${buckets.size} buckets (isSyncing=$isSyncing)"
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -603,21 +837,14 @@ class MediaViewModel : ViewModel() {
         .conflate()
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
     
     /**
-     * ALBUMS FLOW: Album list from Room (Room-first)
-     * 
-     * Groups media by bucketId directly from Room.
-     * UI should observe this instead of categorizedAlbums.
-     */
-    /**
      * ALBUMS FLOW: Filtered album list
      * 
      * Derives from allAlbumsFlow and filters by selectedAlbums.
-     * This avoids heavy redundant .groupBy() operations caused by the incremental mediaFlow.
      */
     val albumsFlow: StateFlow<List<Album>> = allAlbumsFlow
         .combine(_selectedAlbums) { albums, selected ->
@@ -633,7 +860,7 @@ class MediaViewModel : ViewModel() {
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
     
@@ -690,56 +917,32 @@ class MediaViewModel : ViewModel() {
         if (query.isBlank()) {
             return kotlinx.coroutines.flow.flowOf(emptyList())
         }
-        
+
         val normalizedQuery = query.lowercase(java.util.Locale.getDefault()).trim()
-        
-        // DETECT FILTERS using SearchEngine's logic
+
+        // DETECT FILTERS with word-boundary matching
         val dateFilter = detectSearchDateFilter(normalizedQuery)
         val typeFilter = detectSearchMediaTypeFilter(normalizedQuery)
         val sizeFilter = detectSearchSizeFilter(normalizedQuery)
         val cleanQuery = removeKeywords(normalizedQuery)
-        
-        // SELECT APPROPRIATE DAO QUERY based on detected filters
-        val daoQuery: kotlinx.coroutines.flow.Flow<List<MediaEntity>> = when {
-            // SCREENSHOT (special case)
-            normalizedQuery.contains("screenshot") || normalizedQuery.contains("screenshots") -> {
-                if (cleanQuery.isBlank()) {
-                    database.mediaDao().searchScreenshotsOnly()
-                } else {
-                    database.mediaDao().searchByScreenshots(cleanQuery)
-                }
-            }
-            
-            // CAMERA (special case)
-            normalizedQuery.contains("camera") || normalizedQuery.contains("dcim") -> {
-                if (cleanQuery.isBlank()) {
-                    database.mediaDao().searchByCameraOnly()
-                } else {
-                    database.mediaDao().searchByCamera(cleanQuery)
-                }
-            }
-            
-            // GIF (special case)
-            normalizedQuery.contains("gif") || normalizedQuery.contains("animation") || normalizedQuery.contains("animated") -> {
-                if (cleanQuery.isBlank()) {
-                    database.mediaDao().searchByGifOnly()
-                } else {
-                    database.mediaDao().searchByGif(cleanQuery)
-                }
-            }
-            
-            // ML LABEL SEARCH (if query looks like a label-only search)
-            cleanQuery.isNotEmpty() && typeFilter == null && dateFilter == null && sizeFilter == null -> {
-                database.mediaDao().searchByLabel(cleanQuery)
-            }
-            
-            // ALL THREE FILTERS (Type + Size + Date)
+
+        val isScreenshotQuery = Regex("\\b(screenshots?|ss|screen\\s*captures?)\\b").containsMatchIn(normalizedQuery)
+        val isCameraQuery = Regex("\\b(camera|dcim|shots?)\\b").containsMatchIn(normalizedQuery)
+        val isGifQuery = Regex("\\b(gifs?|animations?|animated)\\b").containsMatchIn(normalizedQuery)
+        val isFavoriteQuery = Regex("\\bfav(ou)?rites?\\b").containsMatchIn(normalizedQuery)
+        val isSelfieQuery = Regex("\\bselfies?\\b").containsMatchIn(normalizedQuery)
+
+        // SELECT BASE STRUCTURAL QUERY (pass empty text filter so ML labels + text can both match on top)
+        val structuralFlow: kotlinx.coroutines.flow.Flow<List<MediaEntity>> = when {
+            isScreenshotQuery -> database.mediaDao().searchScreenshotsOnly()
+            isCameraQuery -> database.mediaDao().searchByCameraOnly()
+            isGifQuery -> database.mediaDao().searchByGifOnly()
             typeFilter != null && sizeFilter != null && dateFilter != null -> {
-                val (isVideo, typeName) = parseMediaTypeFilter(typeFilter)
-                val (minSize, maxSize, sizeName) = parseSizeFilter(sizeFilter)
-                val (startMs, endMs, dateName) = parseDateFilter(dateFilter)
+                val (isVideo, _) = parseMediaTypeFilter(typeFilter)
+                val (minSize, maxSize, _) = parseSizeFilter(sizeFilter)
+                val (startMs, endMs, _) = parseDateFilter(dateFilter)
                 database.mediaDao().searchByTypeAndSizeAndDate(
-                    query = cleanQuery,
+                    query = "",
                     isVideo = isVideo,
                     minSize = minSize,
                     maxSize = maxSize,
@@ -747,162 +950,210 @@ class MediaViewModel : ViewModel() {
                     endMs = endMs
                 )
             }
-            
-            // TYPE + DATE
-            typeFilter != null && dateFilter != null && sizeFilter == null -> {
-                val (isVideo, typeName) = parseMediaTypeFilter(typeFilter)
-                val (startMs, endMs, dateName) = parseDateFilter(dateFilter)
+            typeFilter != null && dateFilter != null -> {
+                val (isVideo, _) = parseMediaTypeFilter(typeFilter)
+                val (startMs, endMs, _) = parseDateFilter(dateFilter)
                 database.mediaDao().searchByTypeAndDate(
-                    query = cleanQuery,
+                    query = "",
                     isVideo = isVideo,
                     startMs = startMs,
                     endMs = endMs
                 )
             }
-            
-            // TYPE + SIZE
-            typeFilter != null && sizeFilter != null && dateFilter == null -> {
-                val (isVideo, typeName) = parseMediaTypeFilter(typeFilter)
-                val (minSize, maxSize, sizeName) = parseSizeFilter(sizeFilter)
+            typeFilter != null && sizeFilter != null -> {
+                val (isVideo, _) = parseMediaTypeFilter(typeFilter)
+                val (minSize, maxSize, _) = parseSizeFilter(sizeFilter)
                 database.mediaDao().searchByTypeAndSize(
-                    query = cleanQuery,
+                    query = "",
                     isVideo = isVideo,
                     minSize = minSize,
                     maxSize = maxSize
                 )
             }
-            
-            // SIZE + DATE
-            sizeFilter != null && dateFilter != null && typeFilter == null -> {
-                val (minSize, maxSize, sizeName) = parseSizeFilter(sizeFilter)
-                val (startMs, endMs, dateName) = parseDateFilter(dateFilter)
+            sizeFilter != null && dateFilter != null -> {
+                val (minSize, maxSize, _) = parseSizeFilter(sizeFilter)
+                val (startMs, endMs, _) = parseDateFilter(dateFilter)
                 database.mediaDao().searchBySizeAndDate(
-                    query = cleanQuery,
+                    query = "",
                     minSize = minSize,
                     maxSize = maxSize,
                     startMs = startMs,
                     endMs = endMs
                 )
             }
-            
-            // ONLY TYPE
-            typeFilter != null && dateFilter == null && sizeFilter == null -> {
-                val (isVideo, typeName) = parseMediaTypeFilter(typeFilter)
-                database.mediaDao().searchByMediaType(query = cleanQuery, isVideo = isVideo)
+            typeFilter != null -> {
+                val (isVideo, _) = parseMediaTypeFilter(typeFilter)
+                database.mediaDao().searchByMediaType(query = "", isVideo = isVideo)
             }
-            
-            // ONLY SIZE
-            sizeFilter != null && typeFilter == null && dateFilter == null -> {
-                val (minSize, maxSize, sizeName) = parseSizeFilter(sizeFilter)
-                database.mediaDao().searchBySize(query = cleanQuery, minSize = minSize, maxSize = maxSize)
+            sizeFilter != null -> {
+                val (minSize, maxSize, _) = parseSizeFilter(sizeFilter)
+                database.mediaDao().searchBySize(query = "", minSize = minSize, maxSize = maxSize)
             }
-            
-            // ONLY DATE
-            dateFilter != null && typeFilter == null && sizeFilter == null -> {
-                val (startMs, endMs, dateName) = parseDateFilter(dateFilter)
-                database.mediaDao().searchByDateRange(query = cleanQuery, startMs = startMs, endMs = endMs)
+            dateFilter != null -> {
+                val (startMs, endMs, _) = parseDateFilter(dateFilter)
+                database.mediaDao().searchByDateRange(query = "", startMs = startMs, endMs = endMs)
             }
-            
-            // DEFAULT: Just name search
-            else -> {
-                database.mediaDao().searchMedia(cleanQuery)
-            }
+            else -> database.mediaDao().getMediaByDateDesc()
         }
-        
-        // COMBINE with favorite IDs and map to MediaItems
+
         return kotlinx.coroutines.flow.combine(
-            daoQuery,
-            database.favoriteDao().getAllFavoriteIdsFlow()
-        ) { entities, favIds ->
-            val mapped = withContext(Dispatchers.Default) {
+            structuralFlow,
+            database.mediaLabelDao().observeAllLabels(),
+            database.favoriteDao().getAllFavoriteIdsFlow(),
+            _hiddenAlbums
+        ) { entities, allLabels, favIds, hiddenAlbums ->
+            withContext(Dispatchers.Default) {
                 logPerfIfLarge("searchMediaFlow.toMediaItems", entities.size)
-                entities.toMediaItems(favIds.toSet())
+                var visibleEntities = if (hiddenAlbums.isEmpty()) {
+                    entities
+                } else {
+                    entities.filter { it.bucketId == null || it.bucketId !in hiddenAlbums }
+                }
+                // Apply secondary date/size/type constraints when structural branch short-circuited on screenshot/camera/gif
+                if (isScreenshotQuery || isCameraQuery || isGifQuery) {
+                    if (dateFilter != null) {
+                        val (startSec, endSec, _) = parseDateFilter(dateFilter)
+                        visibleEntities = visibleEntities.filter { it.dateAdded in startSec..endSec }
+                    }
+                    if (sizeFilter != null) {
+                        val (minSize, maxSize, _) = parseSizeFilter(sizeFilter)
+                        visibleEntities = visibleEntities.filter { it.size in minSize..maxSize }
+                    }
+                    if (typeFilter == SearchEngine.MediaTypeFilter.Videos) {
+                        visibleEntities = visibleEntities.filter { it.isVideo }
+                    } else if (typeFilter == SearchEngine.MediaTypeFilter.Photos) {
+                        visibleEntities = visibleEntities.filter { !it.isVideo }
+                    }
+                }
+                val baseItems = visibleEntities.toMediaItems(favIds.toSet())
+                val favFiltered = if (isFavoriteQuery) baseItems.filter { it.isFavorite } else baseItems
+                val candidateItems = if (isSelfieQuery) {
+                    val selfieIds = allLabels.mapNotNull { labelEntity ->
+                        val parsed = SearchResultFilter.parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
+                        val hasFaceSignal = parsed.any {
+                            it.label.lowercase() in setOf("face", "portrait", "person", "smile") && it.confidence >= 0.72f
+                        }
+                        if (hasFaceSignal) labelEntity.mediaId else null
+                    }.toSet()
+                    val allowVideos = typeFilter == SearchEngine.MediaTypeFilter.Videos
+                    favFiltered.filter { item ->
+                        (allowVideos || !item.isVideo) && (
+                            item.id in selfieIds ||
+                                item.displayName.contains("selfie", ignoreCase = true) ||
+                                item.bucketName.contains("selfie", ignoreCase = true) ||
+                                item.bucketName.contains("front", ignoreCase = true)
+                            )
+                    }
+                } else {
+                    favFiltered
+                }
+                if (cleanQuery.isBlank()) {
+                    candidateItems
+                } else {
+                    val mlMatches = SearchResultFilter.filterAndRankMedia(
+                        query = cleanQuery,
+                        matchedLabels = allLabels,
+                        mediaItems = candidateItems,
+                        hardFilter = true
+                    )
+                    val textMatches = candidateItems.filter {
+                        it.displayName.contains(cleanQuery, ignoreCase = true) ||
+                            it.bucketName.contains(cleanQuery, ignoreCase = true)
+                    }
+                    (mlMatches + textMatches).distinctBy { it.id }
+                }
             }
-            
-            mapped
         }
     }
-    
+
     // ─────────────────────────────────────────────────────────────────────
     // HELPER FUNCTIONS FOR SEARCH FILTER DETECTION & PARSING
     // ─────────────────────────────────────────────────────────────────────
-    
+
     private fun detectSearchDateFilter(query: String): SearchEngine.DateFilter? {
         return when {
-            query.contains("today") -> SearchEngine.DateFilter.Today
-            query.contains("yesterday") -> SearchEngine.DateFilter.Yesterday
-            query.contains("this week") -> SearchEngine.DateFilter.ThisWeek
-            query.contains("last week") -> SearchEngine.DateFilter.LastWeek
-            query.contains("this month") -> SearchEngine.DateFilter.ThisMonth
-            query.contains("last month") -> SearchEngine.DateFilter.LastMonth
-            query.matches(Regex(".*\\b(202[0-9]|201[0-9])\\b.*")) -> {
-                val year = Regex("\\b(202[0-9]|201[0-9])\\b").find(query)?.value?.toInt()
+            Regex("\\btoday\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Today
+            Regex("\\byesterday\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Yesterday
+            Regex("\\bthis week\\b").containsMatchIn(query) -> SearchEngine.DateFilter.ThisWeek
+            Regex("\\blast week\\b").containsMatchIn(query) -> SearchEngine.DateFilter.LastWeek
+            Regex("\\bthis month\\b").containsMatchIn(query) -> SearchEngine.DateFilter.ThisMonth
+            Regex("\\blast month\\b").containsMatchIn(query) -> SearchEngine.DateFilter.LastMonth
+            Regex("\\b(202[0-9]|201[0-9])\\b").containsMatchIn(query) -> {
+                val year = Regex("\\b(202[0-9]|201[0-9])\\b").find(query)?.value?.toIntOrNull()
                 if (year != null) SearchEngine.DateFilter.Year(year) else null
             }
-            query.contains("january") || query.contains("jan") -> SearchEngine.DateFilter.Month(java.util.Calendar.JANUARY)
-            query.contains("february") || query.contains("feb") -> SearchEngine.DateFilter.Month(java.util.Calendar.FEBRUARY)
-            query.contains("march") || query.contains("mar") -> SearchEngine.DateFilter.Month(java.util.Calendar.MARCH)
-            query.contains("april") || query.contains("apr") -> SearchEngine.DateFilter.Month(java.util.Calendar.APRIL)
-            query.contains("may") -> SearchEngine.DateFilter.Month(java.util.Calendar.MAY)
-            query.contains("june") || query.contains("jun") -> SearchEngine.DateFilter.Month(java.util.Calendar.JUNE)
-            query.contains("july") || query.contains("jul") -> SearchEngine.DateFilter.Month(java.util.Calendar.JULY)
-            query.contains("august") || query.contains("aug") -> SearchEngine.DateFilter.Month(java.util.Calendar.AUGUST)
-            query.contains("september") || query.contains("sep") -> SearchEngine.DateFilter.Month(java.util.Calendar.SEPTEMBER)
-            query.contains("october") || query.contains("oct") -> SearchEngine.DateFilter.Month(java.util.Calendar.OCTOBER)
-            query.contains("november") || query.contains("nov") -> SearchEngine.DateFilter.Month(java.util.Calendar.NOVEMBER)
-            query.contains("december") || query.contains("dec") -> SearchEngine.DateFilter.Month(java.util.Calendar.DECEMBER)
+            Regex("\\b(january|jan)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JANUARY)
+            Regex("\\b(february|feb)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.FEBRUARY)
+            Regex("\\b(march|mar)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.MARCH)
+            Regex("\\b(april|apr)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.APRIL)
+            Regex("\\bmay\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.MAY)
+            Regex("\\b(june|jun)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JUNE)
+            Regex("\\b(july|jul)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JULY)
+            Regex("\\b(august|aug)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.AUGUST)
+            Regex("\\b(september|sep)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.SEPTEMBER)
+            Regex("\\b(october|oct)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.OCTOBER)
+            Regex("\\b(november|nov)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.NOVEMBER)
+            Regex("\\b(december|dec)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.DECEMBER)
             else -> null
         }
     }
-    
+
     private fun detectSearchMediaTypeFilter(query: String): SearchEngine.MediaTypeFilter? {
         return when {
-            query.contains("video") || query.contains("mp4") || query.contains("movie") || query.contains("recording") -> SearchEngine.MediaTypeFilter.Videos
-            query.contains("photo") || query.contains("image") || query.contains("picture") || query.contains("pic") -> SearchEngine.MediaTypeFilter.Photos
-            query.contains("gif") || query.contains("animation") || query.contains("animated") -> SearchEngine.MediaTypeFilter.Gifs
-            query.contains("screenshot") || query.contains("ss") || query.contains("capture") -> SearchEngine.MediaTypeFilter.Screenshots
-            query.contains("camera") || query.contains("dcim") || query.contains("shot") -> SearchEngine.MediaTypeFilter.Camera
+            Regex("\\b(videos?|mp4|movies?|recordings?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Videos
+            Regex("\\b(photos?|images?|pictures?|pics?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Photos
+            Regex("\\b(gifs?|animations?|animated)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Gifs
+            Regex("\\b(screenshots?|screen captures?|capture|ss)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Screenshots
+            Regex("\\b(camera|dcim|shots?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Camera
             else -> null
         }
     }
-    
+
     private fun detectSearchSizeFilter(query: String): SearchEngine.SizeFilter? {
         return when {
-            query.contains("small") -> SearchEngine.SizeFilter.Small
-            query.contains("medium") -> SearchEngine.SizeFilter.Medium
-            query.contains("large") -> SearchEngine.SizeFilter.Large
+            Regex("\\bsmall\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Small
+            Regex("\\bmedium\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Medium
+            Regex("\\blarge\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Large
             else -> null
         }
     }
-    
+
     private fun removeKeywords(query: String): String {
         var cleaned = query
-        
+
         val dateKeywords = listOf(
             "today", "yesterday", "this week", "last week", "this month", "last month",
             "january", "february", "march", "april", "may", "june",
             "july", "august", "september", "october", "november", "december",
             "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
         )
-        dateKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
+        dateKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
         cleaned = cleaned.replace(Regex("\\b(202[0-9]|201[0-9])\\b"), "")
-        
+
         val typeKeywords = listOf(
             "photos", "photo", "images", "image", "pictures", "picture", "pics", "pic",
             "videos", "video", "movies", "movie", "recordings", "recording", "mp4",
             "animations", "animation", "animated", "gifs", "gif",
             "screenshots", "screenshot", "screen capture", "ss",
-            "camera", "dcim", "shots", "shot", "captured"
+            "camera", "dcim", "shots", "shot", "captured",
+            "favourites", "favourite", "favorites", "favorite",
+            "selfies", "selfie"
         ).sortedByDescending { it.length }
-        typeKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
-        val sizeKeywords = listOf("small", "medium", "large").sortedByDescending { it.length }
-        sizeKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
+        typeKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
+        val sizeKeywords = listOf("small", "medium", "large")
+        sizeKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
         val commonWords = listOf("from", "in", "on", "the", "a", "an", "file", "files")
         commonWords.forEach { cleaned = cleaned.replace(Regex("\\b$it\\b"), "") }
-        
+
         return cleaned.trim().replace(Regex("\\s+"), " ")
     }
     
@@ -913,6 +1164,8 @@ class MediaViewModel : ViewModel() {
             SearchEngine.MediaTypeFilter.Gifs -> Pair(false, "GIFs")
             SearchEngine.MediaTypeFilter.Screenshots -> Pair(false, "Screenshots")
             SearchEngine.MediaTypeFilter.Camera -> Pair(false, "Camera Roll")
+            SearchEngine.MediaTypeFilter.Favourites -> Pair(false, "Favourites")
+            SearchEngine.MediaTypeFilter.Selfies -> Pair(false, "Selfies")
         }
     }
     
@@ -1031,12 +1284,16 @@ class MediaViewModel : ViewModel() {
                     set(java.util.Calendar.HOUR_OF_DAY, 0)
                     set(java.util.Calendar.MINUTE, 0)
                     set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                    if (timeInMillis > now) {
+                        add(java.util.Calendar.YEAR, -1)
+                    }
                 }
                 val startMs = cal.timeInMillis
+                val monthName = java.text.SimpleDateFormat("MMMM", java.util.Locale.getDefault()).format(cal.time)
                 cal.add(java.util.Calendar.MONTH, 1)
                 cal.add(java.util.Calendar.MILLISECOND, -1)
                 val endMs = cal.timeInMillis
-                val monthName = java.text.SimpleDateFormat("MMMM", java.util.Locale.getDefault()).format(cal.time)
                 Triple(toSeconds(startMs), toSeconds(endMs), monthName)
             }
         }
@@ -1056,18 +1313,23 @@ class MediaViewModel : ViewModel() {
             return mediaFlow
         }
         
-        return kotlinx.coroutines.flow.combine(
-            database.mediaDao().getMediaByBucket(bucketId),
-            database.favoriteDao().getAllFavoriteIdsFlow()
-        ) { entities, favIds ->
-            withContext(Dispatchers.Default) {
-                logPerfIfLarge("albumMediaFlow.toMediaItems", entities.size)
-                entities
-                    .toMediaItems(favIds.toSet())
-                    .sortedByDescending { it.dateAdded }
-                    .toList()
+        return _databaseReady
+            .filter { it }
+            .take(1)
+            .flatMapLatest {
+                kotlinx.coroutines.flow.combine(
+                    database.mediaDao().getMediaByBucket(bucketId),
+                    database.favoriteDao().getAllFavoriteIdsFlow()
+                ) { entities, favIds ->
+                    withContext(Dispatchers.Default) {
+                        logPerfIfLarge("albumMediaFlow.toMediaItems", entities.size)
+                        entities
+                            .toMediaItems(favIds.toSet())
+                            .sortedByDescending { it.dateAdded }
+                            .toList()
+                    }
+                }
             }
-        }
             .flowOn(Dispatchers.Default)
             .conflate()
     }
@@ -1082,31 +1344,35 @@ class MediaViewModel : ViewModel() {
         }
         
         if (SmartAlbumGenerator.isSmartAlbum(bucketId)) {
-            return _gridType.flatMapLatest { type ->
-                flow {
-                    val smartMedia = withContext(Dispatchers.IO) {
-                        try {
-                            SmartAlbumGenerator.getMediaForSmartAlbum(context, bucketId)
-                                .sortedByDescending { it.dateAdded }
-                        } catch (e: Exception) {
-                            emptyList()
+            return kotlinx.coroutines.flow.combine(
+                _gridType,
+                database.mediaLabelDao().observeAllLabels(),
+                database.favoriteDao().getAllFavoriteIdsFlow(),
+                _hiddenAlbums
+            ) { _, _, _, hiddenAlbums -> hiddenAlbums }
+                .flatMapLatest { hiddenAlbums ->
+                    flow {
+                        val smartMedia = withContext(Dispatchers.IO) {
+                            try {
+                                SmartAlbumGenerator.getMediaForSmartAlbum(context, bucketId, hiddenAlbums)
+                                    .sortedByDescending { it.dateAdded }
+                            } catch (e: Exception) {
+                                emptyList()
+                            }
                         }
+
+                        val gridItems = smartMedia.map { MediaGridItem.Media(it) }
+                        emit(PagingData.from(gridItems))
                     }
-                    
-                    val gridItems = smartMedia.map { MediaGridItem.Media(it) }
-                    
-                    emit(PagingData.from(gridItems))
                 }
-            }
         }
         
         return kotlinx.coroutines.flow.combine(
             _databaseReady,
-            _gridType,
-            database.favoriteDao().getAllFavoriteIdsFlow()
-        ) { ready, type, favIds ->
-            Triple(ready, type, favIds.toSet())
-        }.flatMapLatest { (ready, type, favSet) ->
+            _gridType
+        ) { ready, type ->
+            Pair(ready, type)
+        }.flatMapLatest { (ready, type) ->
             if (!ready) {
                 flowOf(PagingData.empty())
             } else {
@@ -1116,7 +1382,7 @@ class MediaViewModel : ViewModel() {
                 ).flow
                 .map { pagingData ->
                     pagingData.map { entity ->
-                        MediaGridItem.Media(entity.toMediaItem(isFavorite = entity.id in favSet))
+                        MediaGridItem.Media(entity.toMediaItem(isFavorite = false))
                     }
                     .insertSeparators { before: MediaGridItem.Media?, after: MediaGridItem.Media? ->
                         if (after == null) return@insertSeparators null
@@ -1137,38 +1403,33 @@ class MediaViewModel : ViewModel() {
     }
     
     /**
-     * FAVORITES FLOW: Favorite media from Room (Room-first)
-     * 
-     * Waits for database readiness, then filters all media by favorite IDs.
-     * Avoids problematic INNER JOIN - uses simple List filtering instead.
-     * Updates automatically when favorites change (fully reactive).
+     * FAVORITES FLOW: Favorite media from Room via SQL INNER JOIN.
      */
-    val favoritesFlow: StateFlow<List<MediaItem>> = _databaseReady
-        .flatMapLatest { ready ->
-            if (!ready) {
-                flowOf(emptyList())
+    val favoritesFlow: StateFlow<List<MediaItem>> = combine(_databaseReady, _hiddenAlbums) { ready, hidden ->
+        ready to hidden
+    }.flatMapLatest { (ready, hidden) ->
+        if (!ready) {
+            flowOf(emptyList())
+        } else {
+            val mediaFlow = if (hidden.isEmpty()) {
+                database.mediaDao().getFavoriteMedia()
             } else {
-                database.mediaDao().getAllMedia()
-                    .combine(database.favoriteDao().getAllFavoriteIdsFlow()) { allMedia, favIds ->
-                        // FILTER + MAP on background thread for large lists
-                        val mapped = withContext(Dispatchers.Default) {
-                            logPerfIfLarge("favoritesFlow.filterMap", allMedia.size)
-                            val favIdSet = favIds.toSet()
-                            val filtered = allMedia.filter { it.id in favIdSet }
-
-                            // MAP: MediaEntity → MediaItem (set isFavorite=true for all filtered items)
-                            filtered.toMediaItems(favIdSet).toList()
-                        }
-                        
-                        mapped
-                    }
+                database.mediaDao().getFavoriteMediaExcludingBuckets(hidden.toList())
+            }
+            mediaFlow.mapLatest { entities ->
+                withContext(Dispatchers.Default) {
+                    logPerfIfLarge("favoritesFlow.map", entities.size)
+                    val favIdSet = entities.mapTo(HashSet(entities.size)) { it.id }
+                    entities.toMediaItems(favIdSet)
+                }
             }
         }
+    }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.Lazily,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
 
@@ -1221,33 +1482,50 @@ class MediaViewModel : ViewModel() {
         emit(fullList)
     }
 
-    fun initialize(context: Context) {
-        if (::database.isInitialized) return
-        
-        repository = MediaRepository(context)
-        albumRepository = AlbumRepository(context)
-        recentSearchesDataStore = RecentSearchesDataStore(context)
-        settingsDataStore = SettingsDataStore(context)
-        database = AppDatabase.getDatabase(context)
-        
-        // Trigger reactive reconnection of flows
-        _databaseReady.value = true
-        
-        // FAVORITES INITIALIZATION: Reactive Flow collection
-        // Continuously observes getAllFavoriteIdsFlow()
-        viewModelScope.launch {
+    private suspend fun ensureDefaultSelectedAlbums() {
+        if (!::database.isInitialized || !::settingsDataStore.isInitialized) return
+        if (settingsDataStore.selectedAlbumsInitializedFlow.first()) return
+        if (!_selectedAlbums.value.isNullOrEmpty()) return
+        withContext(Dispatchers.IO) {
             try {
-                database.favoriteDao().getAllFavoriteIdsFlow().collect { ids ->
-                    // Reactive collection - no logging needed for normal operation
+                val distinctBucketIds = database.mediaDao()
+                    .getAllBuckets()
+                    .map { it.bucketId }
+                    .toSet()
+
+                if (distinctBucketIds.isNotEmpty()) {
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.d("PHOTOS_FILTER", "Applying default selection: ${distinctBucketIds.size} albums")
+                    }
+                    settingsDataStore.saveSelectedAlbums(distinctBucketIds)
+                    _selectedAlbums.value = distinctBucketIds
+                } else if (BuildConfig.DEBUG) {
+                    android.util.Log.d("PHOTOS_FILTER", "No albums found in Room database")
                 }
             } catch (e: Exception) {
-                Log.e("FAVORITES", "Failed to observe favorite IDs", e)
+                Log.e("PHOTOS_FILTER", "Error applying default album selection", e)
             }
         }
-        
+    }
+
+    fun initialize(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(initLock) {
+            if (::database.isInitialized) return
+
+            repository = MediaRepository(appContext)
+            albumRepository = AlbumRepository(appContext)
+            recentSearchesDataStore = RecentSearchesDataStore(appContext)
+            settingsDataStore = SettingsDataStore(appContext)
+            database = AppDatabase.getDatabase(appContext)
+        }
+
+        // Trigger reactive reconnection of flows
+        _databaseReady.value = true
+
         // Observe WorkManager for ML labeling progress
-        observeLabelingProgress(context)
-        
+        observeLabelingProgress(appContext)
+
         // Update fully selected date groups whenever selection changes
         viewModelScope.launch {
             _selectedItems.collect { selectedIds ->
@@ -1255,31 +1533,43 @@ class MediaViewModel : ViewModel() {
                     _fullySelectedDateGroups.value = emptySet()
                     return@collect
                 }
-                
-                launch(Dispatchers.IO) {
-                    val entities = database.mediaDao().getMediaByIds(selectedIds.toList())
+
+                withContext(Dispatchers.IO) {
+                    val entities = database.mediaDao().getMediaByIdsChunked(selectedIds.toList())
                     val dayGroups = entities.groupBy { it.dateGroupDay }
                     val monthGroups = entities.groupBy { it.dateGroupMonth }
-                    
+
                     val fullySelected = mutableSetOf<String>()
-                    
+
+                    val selectedAlbumsFilter = _selectedAlbums.value
+                    val hidden = _hiddenAlbums.value
+                    val selectedBucketSet = entities.mapNotNull { it.bucketId }.toSet()
+
                     for ((dayKey, items) in dayGroups) {
                         if (dayKey.isEmpty()) continue
-                        val totalInDb = database.mediaDao().getMediaByDateGroupDay(dayKey).size
-                        if (items.size == totalInDb) fullySelected.add(dayKey)
+                        val visibleInDay = database.mediaDao().getMediaByDateGroupDay(dayKey).count { row ->
+                            val isHidden = row.bucketId != null && row.bucketId in hidden
+                            val isSelectedAlbum = selectedAlbumsFilter == null || row.bucketId in selectedAlbumsFilter
+                            !isHidden && (isSelectedAlbum || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet))
+                        }
+                        if (visibleInDay > 0 && items.size >= visibleInDay) fullySelected.add(dayKey)
                     }
-                    
+
                     for ((monthKey, items) in monthGroups) {
                         if (monthKey.isEmpty()) continue
-                        val totalInDb = database.mediaDao().getMediaByDateGroupMonth(monthKey).size
-                        if (items.size == totalInDb) fullySelected.add(monthKey)
+                        val visibleInMonth = database.mediaDao().getMediaByDateGroupMonth(monthKey).count { row ->
+                            val isHidden = row.bucketId != null && row.bucketId in hidden
+                            val isSelectedAlbum = selectedAlbumsFilter == null || row.bucketId in selectedAlbumsFilter
+                            !isHidden && (isSelectedAlbum || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet))
+                        }
+                        if (visibleInMonth > 0 && items.size >= visibleInMonth) fullySelected.add(monthKey)
                     }
-                    
+
                     _fullySelectedDateGroups.value = fullySelected
                 }
             }
         }
-        
+
         // Load recent searches from DataStore (collect in viewModelScope - will cancel when VM is cleared)
         viewModelScope.launch {
             try {
@@ -1290,7 +1580,7 @@ class MediaViewModel : ViewModel() {
                 // Ignore cancellation exceptions
             }
         }
-        
+
         // Load grid type from DataStore
         viewModelScope.launch {
             try {
@@ -1301,47 +1591,26 @@ class MediaViewModel : ViewModel() {
                 // Ignore cancellation exceptions
             }
         }
-        
+
         // Load selected albums from DataStore with first-run default selection
         viewModelScope.launch {
             try {
-                settingsDataStore.selectedAlbumsFlow.collect { albums ->
-                    if (albums.isEmpty()) {
-                        // First run: No albums in DataStore
-                        // Detect all distinct bucketIds from Room and set as defaults
-                        if (BuildConfig.DEBUG) {
-                            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "First run detected: No albums in DataStore")
-                        }
-                        
-                        withContext(Dispatchers.IO) {
-                            try {
-                                val mediaEntities = database.mediaDao().getAllMedia().first()
-                                val distinctBucketIds = mediaEntities
-                                    .mapNotNull { it.bucketId }
-                                    .distinct()
-                                    .toSet()
-                                
-                                if (distinctBucketIds.isNotEmpty()) {
-                                    if (BuildConfig.DEBUG) {
-                                        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "Applying default selection: ${distinctBucketIds.size} albums")
-                                    }
-                                    // Save to DataStore
-                                    settingsDataStore.saveSelectedAlbums(distinctBucketIds)
-                                    // Update ViewModel state
-                                    _selectedAlbums.value = distinctBucketIds
-                                } else {
-                                    if (BuildConfig.DEBUG) {
-                                        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "No albums found in Room database")
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                Log.e("PHOTOS_FILTER", "Error applying default album selection", e)
+                combine(
+                    settingsDataStore.selectedAlbumsFlow,
+                    settingsDataStore.selectedAlbumsInitializedFlow
+                ) { albums, initialized ->
+                    albums to initialized
+                }.collect { (albums, initialized) ->
+                    if (!initialized && albums.isEmpty()) {
+                        if (com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(appContext)) {
+                            if (BuildConfig.DEBUG) {
+                                android.util.Log.d("PHOTOS_FILTER", "First run detected: No albums in DataStore")
                             }
+                            ensureDefaultSelectedAlbums()
                         }
                     } else {
-                        // Not first run: User has previously selected albums
                         if (BuildConfig.DEBUG) {
-                            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "Selected albums changed: ${albums.size} album(s)")
+                            android.util.Log.d("PHOTOS_FILTER", "Selected albums changed: ${albums.size} album(s) (initialized=$initialized)")
                         }
                         _selectedAlbums.value = albums
                     }
@@ -1350,7 +1619,18 @@ class MediaViewModel : ViewModel() {
                 // Ignore cancellation exceptions
             }
         }
-        
+
+        // Load hidden albums from DataStore
+        viewModelScope.launch {
+            try {
+                settingsDataStore.hiddenAlbumsFlow.collect { hidden ->
+                    _hiddenAlbums.value = hidden
+                }
+            } catch (e: Exception) {
+                // Ignore cancellation exceptions
+            }
+        }
+
         // Load pinch gesture setting from DataStore
         viewModelScope.launch {
             try {
@@ -1361,22 +1641,27 @@ class MediaViewModel : ViewModel() {
                 // Ignore cancellation exceptions
             }
         }
-        
-        // Start observing MediaStore for automatic refresh on media changes
-        startObserving(context)
 
-        // Background sync on startup (no loader, keep UI responsive)
-        // Delayed to prevent fighting with the initial UI rendering for CPU/IO
-        viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(2000)
-            refresh(context, showLoader = false)
+        // Start observing MediaStore only once media permissions are granted
+        if (com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(appContext)) {
+            startObserving(appContext)
         }
     }
 
-    fun setMediaPermissionsGranted(granted: Boolean) {
-        if (_mediaPermissionsGranted.value != granted) {
+    fun setMediaPermissionsGranted(granted: Boolean, context: Context? = null) {
+        val wasGranted = _mediaPermissionsGranted.value
+        if (wasGranted != granted) {
             _mediaPermissionsGranted.value = granted
             if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("INIT_SETUP", "Media permissions granted = $granted")
+            if (granted && !wasGranted && context != null) {
+                val appContext = context.applicationContext
+                if (!::repository.isInitialized) {
+                    initialize(appContext)
+                } else {
+                    startObserving(appContext)
+                }
+                refresh(appContext, showLoader = true)
+            }
         }
     }
 
@@ -1384,156 +1669,145 @@ class MediaViewModel : ViewModel() {
         return mediaFlow.value.isEmpty()
     }
 
-    fun refresh(context: Context, showLoader: Boolean = false) {
+    fun refresh(context: Context, showLoader: Boolean = false, force: Boolean = false) {
+        if (!com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(context)) {
+            _isLoading.value = false
+            return
+        }
         if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "refresh() START: Checking repository initialization")
-        if (!::repository.isInitialized) {
+        if (!::database.isInitialized) {
             initialize(context)
         }
-        
+
         viewModelScope.launch(Dispatchers.IO) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (!showLoader && !force && (nowMs - lastSyncCompletedMs) in 0L..4000L) {
+                return@launch
+            }
+
             // Defensive guard: Prevent overlapping loads
             synchronized(refreshStateLock) {
                 if (isSyncing) {
                     pendingRefresh = true
-                    if (BuildConfig.DEBUG) {
-                        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "Sync skipped (already syncing)")
-                    }
+                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "Sync skipped (already syncing)")
                     return@launch
                 }
                 isSyncing = true
             }
 
-            if (BuildConfig.DEBUG) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(
-                    "SYNC_ENGINE",
-                    "[REFRESH-START] permissionsGranted=${_mediaPermissionsGranted.value}"
-                )
-            }
-            var roomWriteCompleted = false
             val streamedIds = LinkedHashSet<Long>()
             var streamedItemCount = 0
             if (showLoader) {
                 _isLoading.value = true
             }
-            
+
             val loadStart = SystemClock.elapsedRealtime()
-            if (BuildConfig.DEBUG) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "MediaStore sync START")
-            }
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "refresh(): Starting MediaStore → Room sync")
-            
+            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "refresh(): Starting delta MediaStore → Room sync")
+
             try {
-                // ═════════════════════════════════════════════════════════════
-                // FAST PATH + ROOM-FIRST ARCHITECTURE
-                // ═════════════════════════════════════════════════════════════
-                
-                // Trigger fast path first for immediate UI rendering
-                val fastBatch = repository.fetchInitialFastBatch(250)
-                _fastMediaFlow.value = fastBatch
-                
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
-                    android.util.Log.d("SYNC_ENGINE", "Fast path batch fetched: ${fastBatch.size} items")
+                val existingSignatures = database.mediaDao()
+                    .getAllSyncSignatures()
+                    .associateBy { it.id }
+
+                // Fast path ONLY for cold start when Room cache is still empty
+                if (existingSignatures.isEmpty()) {
+                    _fastMediaFlow.value = repository.fetchInitialFastBatch(250)
                 }
-                
+
                 val zoneId = java.time.ZoneId.systemDefault()
                 val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
                 val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
-                
-                // STEP 1: Stream MediaStore rows and insert in chunks inside a single transaction
-                // This prevents multiple Flow invalidations while keeping memory usage flat
-                database.withTransaction {
-                    repository.streamAllMediaBatches().collect { mediaBatch ->
-                        streamedItemCount += mediaBatch.size
-                        
-                        val mediaEntities = mediaBatch.map { item ->
+
+                val changedOrNewEntities = ArrayList<MediaEntity>()
+
+                repository.streamAllMediaBatches().collect { mediaBatch ->
+                    streamedItemCount += mediaBatch.size
+                    for (item in mediaBatch) {
+                        streamedIds.add(item.id)
+                        val existing = existingSignatures[item.id]
+                        val changed = existing == null ||
+                            existing.dateAdded != item.dateAdded ||
+                            existing.size != item.size ||
+                            existing.bucketId != item.bucketId ||
+                            existing.displayName != item.displayName ||
+                            existing.dateGroupDay.isEmpty()
+
+                        if (changed) {
                             val instant = java.time.Instant.ofEpochSecond(item.dateAdded)
                             val zonedDateTime = instant.atZone(zoneId)
-                            val dayStr = dayFormatter.format(zonedDateTime)
-                            val monthStr = monthFormatter.format(zonedDateTime)
-                            
-                            MediaEntity(
-                                id = item.id,
-                                uri = item.uri.toString(),
-                                displayName = item.displayName,
-                                dateAdded = item.dateAdded,
-                                bucketId = item.bucketId,
-                                bucketName = item.bucketName,
-                                mimeType = item.mimeType,
-                                width = item.width,
-                                height = item.height,
-                                size = item.size,
-                                duration = if (item.isVideo) item.duration else null,
-                                isVideo = item.isVideo,
-                                path = item.path,
-                                dateGroupDay = dayStr,
-                                dateGroupMonth = monthStr
+                            changedOrNewEntities.add(
+                                MediaEntity(
+                                    id = item.id,
+                                    uri = item.uri.toString(),
+                                    displayName = item.displayName,
+                                    dateAdded = item.dateAdded,
+                                    bucketId = item.bucketId,
+                                    bucketName = item.bucketName,
+                                    mimeType = item.mimeType,
+                                    width = item.width,
+                                    height = item.height,
+                                    size = item.size,
+                                    duration = if (item.isVideo) item.duration else null,
+                                    isVideo = item.isVideo,
+                                    path = item.path,
+                                    dateGroupDay = dayFormatter.format(zonedDateTime),
+                                    dateGroupMonth = monthFormatter.format(zonedDateTime)
+                                )
                             )
                         }
+                    }
+                }
 
-                        streamedIds.addAll(mediaEntities.map { it.id })
-                        
-                        if (mediaEntities.isNotEmpty()) {
-                            try {
-                                database.mediaDao().upsertAll(mediaEntities)
-                            } catch (e: Exception) {
-                                android.util.Log.e("SYNC_ENGINE", "Error syncing chunk to Room", e)
+                val missingIds = existingSignatures.keys.filterNot { it in streamedIds }
+
+                // Only write to Room when MediaStore actually changed, preventing idle PagingSource invalidations
+                if (changedOrNewEntities.isNotEmpty() || missingIds.isNotEmpty()) {
+                    database.withTransaction {
+                        if (changedOrNewEntities.isNotEmpty()) {
+                            changedOrNewEntities.chunked(900).forEach { chunk ->
+                                database.mediaDao().upsertAll(chunk)
                             }
                         }
+                        if (missingIds.isNotEmpty()) {
+                            database.mediaDao().deleteByIdsChunked(missingIds)
+                            database.favoriteDao().removeFavoritesChunked(missingIds)
+                            database.mediaLabelDao().deleteLabelsForMediaIdsChunked(missingIds)
+                        }
                     }
 
-                    // STEP 2: Delete missing IDs inside the same transaction
-                    try {
-                        val existingIds = database.mediaDao().getAllIds()
-                        val missingIds = existingIds.filterNot { it in streamedIds }
-                        if (missingIds.isNotEmpty()) {
-                            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "Deleting ${missingIds.size} stale items from Room")
-                            database.mediaDao().deleteByIds(missingIds)
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.e("SYNC_ENGINE", "Error finalizing Room sync deletion", e)
+                    if (com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(context)) {
+                        ensureDefaultSelectedAlbums()
+                    }
+                    if (allAlbumsFlow.value.isEmpty() && changedOrNewEntities.isNotEmpty()) {
+                        _albumsRefreshTrigger.value += 1L
                     }
                 }
-                
-                roomWriteCompleted = true
+
+                // Clear startup fast-path memory batch once Room has synced
+                _fastMediaFlow.value = null
+                lastSyncCompletedMs = SystemClock.elapsedRealtime()
+
                 if (BuildConfig.DEBUG) {
                     val queryDuration = SystemClock.elapsedRealtime() - loadStart
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "MediaStore streaming query completed: ${queryDuration}ms (${streamedItemCount} items)")
-                }
-
-                if (roomWriteCompleted) {
-                    val permissionsGranted = _mediaPermissionsGranted.value
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(
+                    android.util.Log.d(
                         "SYNC_ENGINE",
-                        "[ROOM-WRITE-COMPLETE] items=$streamedItemCount, permissionsGranted=$permissionsGranted"
+                        "Delta sync complete in ${queryDuration}ms (scanned=$streamedItemCount, changed=${changedOrNewEntities.size}, removed=${missingIds.size})"
                     )
                 }
-                
-                // STEP 3: Room flows auto-emit → UI updates automatically
-                // - mediaFlow emits sorted media
-                // - albumsFlow emits grouped albums
-                // - imagesFlow/videosFlow emit filtered media
-                // - No manual StateFlow updates needed!
-                
-                if (BuildConfig.DEBUG) {
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "Sync complete. Room flows will update UI automatically.")
+
+                if (changedOrNewEntities.isNotEmpty()) {
+                    scheduleDeferredLabelingIfNeeded(context)
                 }
-                
-                // Schedule deferred ML labeling if needed
-                scheduleDeferredLabelingIfNeeded(context)
-                
             } catch (e: Exception) {
                 android.util.Log.e("SYNC_ENGINE", "Error in refresh()", e)
             } finally {
-                // Note: loader is now controlled by Room flow emissions (see init block)
-                // Set to false here as fallback in case of errors
                 _isLoading.value = false
                 synchronized(refreshStateLock) {
                     isSyncing = false
                 }
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(
-                    "SYNC_ENGINE",
-                    "[REFRESH-END] isSyncing=false, isLoading=${_isLoading.value}"
-                )
+                if (streamedItemCount == 0 && allAlbumsFlow.value.isEmpty()) {
+                    _albumsLoaded.value = true
+                }
 
                 val triggerPendingRefresh = synchronized(refreshStateLock) {
                     if (pendingRefresh) {
@@ -1581,7 +1855,8 @@ class MediaViewModel : ViewModel() {
         albumId: String,
         selectedIndex: Int,
         searchQuery: String? = null,
-        selectedItemId: Long? = null
+        selectedItemId: Long? = null,
+        searchFilter: String? = null
     ) {
         _overlayState.value = MediaOverlayState(
             isVisible = true,
@@ -1589,7 +1864,8 @@ class MediaViewModel : ViewModel() {
             albumId = albumId,
             selectedIndex = selectedIndex,
             searchQuery = searchQuery,
-            selectedItemId = selectedItemId
+            selectedItemId = selectedItemId,
+            searchFilter = searchFilter
         )
     }
 
@@ -1612,6 +1888,86 @@ class MediaViewModel : ViewModel() {
             else -> mediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
         }
         showMediaOverlay(mediaType, albumId, index, searchQuery, item.id)
+    }
+
+    fun openExternalMedia(context: Context, uri: Uri, mimeType: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val item = resolveExternalMediaItem(context, uri, mimeType)
+            withContext(Dispatchers.Main) {
+                _externalMediaItem.value = item
+                _overlayState.value = MediaOverlayState(
+                    isVisible = true,
+                    mediaType = "external",
+                    albumId = "all",
+                    selectedIndex = 0,
+                    selectedItemId = item.id
+                )
+            }
+        }
+    }
+
+    private suspend fun resolveExternalMediaItem(context: Context, uri: Uri, mimeType: String?): MediaItem = withContext(Dispatchers.IO) {
+        // 1. Try to match by MediaStore ID if applicable
+        try {
+            if (uri.authority == "media") {
+                val id = android.content.ContentUris.parseId(uri)
+                val found = mediaFlow.value.find { it.id == id }
+                    ?: repository.fetchMediaByIds(setOf(id)).firstOrNull()
+                if (found != null) return@withContext found
+            }
+        } catch (e: Exception) {
+            // Ignore parse errors for non-numeric/custom URIs
+        }
+
+        // 2. Query content resolver
+        var displayName: String? = null
+        var size = 0L
+        var isVideo = false
+        var effectiveMime = mimeType ?: context.contentResolver.getType(uri)
+        if (effectiveMime == null) {
+            val extension = android.webkit.MimeTypeMap.getFileExtensionFromUrl(uri.toString())
+            if (!extension.isNullOrEmpty()) {
+                effectiveMime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase())
+            }
+        }
+        if (effectiveMime?.startsWith("video") == true) {
+            isVideo = true
+        }
+
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                    val mimeIdx = cursor.getColumnIndex(android.provider.MediaStore.MediaColumns.MIME_TYPE)
+                    if (mimeIdx >= 0 && effectiveMime == null) {
+                        effectiveMime = cursor.getString(mimeIdx)
+                        if (effectiveMime?.startsWith("video") == true) isVideo = true
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MediaViewModel", "Could not query external media details", e)
+        }
+
+        val finalDisplayName = displayName.takeIf { !it.isNullOrEmpty() }
+            ?: (uri.lastPathSegment ?: if (isVideo) "Video" else "Photo")
+        val finalMimeType = effectiveMime.takeIf { !it.isNullOrEmpty() }
+            ?: (if (isVideo) "video/*" else "image/*")
+
+        MediaItem(
+            id = System.currentTimeMillis(),
+            uri = uri,
+            displayName = finalDisplayName,
+            dateAdded = System.currentTimeMillis() / 1000,
+            size = size,
+            mimeType = finalMimeType,
+            bucketId = "external",
+            bucketName = "External",
+            isVideo = isVideo
+        )
     }
 
     fun hideMediaOverlay() {
@@ -1646,6 +2002,8 @@ class MediaViewModel : ViewModel() {
     fun exitSelectionMode() {
         _isSelectionMode.value = false
         _selectedItems.value = emptySet()
+        _isDeleteConfirmationActive.value = false
+        _isRestoreConfirmationActive.value = false
     }
     
     fun toggleSelection(itemId: Long) {
@@ -1684,8 +2042,17 @@ class MediaViewModel : ViewModel() {
     
     fun selectAllMedia() {
         viewModelScope.launch(Dispatchers.IO) {
-            val allIds = database.mediaDao().getAllMediaIds()
-            if (allIds.size == _selectedItems.value.size) {
+            val selected = _selectedAlbums.value
+            val hidden = _hiddenAlbums.value
+            val allIds = if (selected != null) {
+                val visibleSelected = (selected - hidden).toList()
+                if (visibleSelected.isEmpty()) emptyList() else database.mediaDao().getMediaIdsByBucketIds(visibleSelected)
+            } else if (hidden.isNotEmpty()) {
+                database.mediaDao().getMediaIdsExcludingBuckets(hidden.toList())
+            } else {
+                database.mediaDao().getAllMediaIds()
+            }
+            if (allIds.isNotEmpty() && allIds.size == _selectedItems.value.size) {
                 _selectedItems.value = emptySet()
                 _isSelectionMode.value = false
             } else {
@@ -1710,7 +2077,11 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val type = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.fromId(albumId)
             if (type != null) {
-                val media = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.getMediaForSmartAlbum(context, albumId)
+                val media = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.getMediaForSmartAlbum(
+                    context = context,
+                    smartAlbumId = albumId,
+                    hiddenAlbumIds = _hiddenAlbums.value
+                )
                 val allIds = media.map { it.id }
                 if (allIds.size == _selectedItems.value.size) {
                     _selectedItems.value = emptySet()
@@ -1723,12 +2094,13 @@ class MediaViewModel : ViewModel() {
     }
     
     fun selectAllTrashMedia() {
-        val allIds = _trashedItems.value.map { it.id }
-        if (allIds.size == _selectedItems.value.size) {
-            _selectedItems.value = emptySet()
-            _isSelectionMode.value = false
-        } else {
-            _selectedItems.value = allIds.toSet()
+        val allIds = _trashedItems.value.map { it.id }.toSet()
+        if (allIds.isNotEmpty() && allIds.size == _selectedTrashItems.value.size) {
+            _selectedTrashItems.value = emptySet()
+            _isTrashSelectionMode.value = false
+        } else if (allIds.isNotEmpty()) {
+            _selectedTrashItems.value = allIds
+            _isTrashSelectionMode.value = true
         }
     }
     
@@ -1745,14 +2117,27 @@ class MediaViewModel : ViewModel() {
         }
     }
 
-    fun selectAllInDateGroup(dateGroupKey: String, isDay: Boolean) {
+    fun selectAllInDateGroup(dateGroupKey: String, isDay: Boolean, bucketId: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val items = if (isDay) {
+            val rawItems = if (isDay) {
                 database.mediaDao().getMediaByDateGroupDay(dateGroupKey)
             } else {
                 database.mediaDao().getMediaByDateGroupMonth(dateGroupKey)
             }
+            val selectedAlbumsFilter = _selectedAlbums.value
+            val hidden = _hiddenAlbums.value
+            val items = if (bucketId != null && bucketId != "all") {
+                rawItems.filter { item ->
+                    item.bucketId == bucketId && (item.bucketId !in hidden)
+                }
+            } else {
+                rawItems.filter { item ->
+                    (selectedAlbumsFilter == null || item.bucketId in selectedAlbumsFilter) &&
+                        (item.bucketId == null || item.bucketId !in hidden)
+                }
+            }
             val ids = items.map { it.id }.toSet()
+            if (ids.isEmpty()) return@launch
             
             withContext(Dispatchers.Main) {
                 val currentSelection = _selectedItems.value
@@ -1778,15 +2163,24 @@ class MediaViewModel : ViewModel() {
     private var pendingPermanentDeleteCallback: ((Boolean) -> Unit)? = null
     private var pendingRestoreCallback: ((Boolean) -> Unit)? = null
 
-    fun deleteSelectedItems(context: Context, onComplete: (Boolean) -> Unit) {
+    fun deleteSelectedItems(context: Context, onComplete: (Boolean) -> Unit = {}) {
+        deleteSelectedItems(context, false, onComplete)
+    }
+
+    fun deleteSelectedItems(context: Context, skipConfirmation: Boolean = false, onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
-                    // Trigger custom dialog for trashing if we have MANAGE_MEDIA
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                    // Use direct MANAGE_MEDIA trash flow instead of OS trash confirmation popup
                     pendingDeleteCallback = onComplete
-                    _showCustomTrashDialog.value = true
+                    if (skipConfirmation) {
+                        confirmCustomTrash(context)
+                    } else {
+                        _showCustomTrashDialog.value = true
+                    }
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     // For Android 11+, launch the trash request
+                    pendingDeleteCallback = onComplete
                     val pendingIntent = getTrashRequest()
                     if (pendingIntent != null && trashRequestLauncher != null) {
                         trashRequestLauncher?.invoke(pendingIntent)
@@ -1796,16 +2190,32 @@ class MediaViewModel : ViewModel() {
                         onComplete(false)
                     }
                 } else {
-                    // For older versions, use direct delete
+                    // Android 10 (Q) and older: attempt delete and handle RecoverableSecurityException
                     val selectedIds = _selectedItems.value.toList()
-                    val uris = database.mediaDao().getMediaByIds(selectedIds).map { android.net.Uri.parse(it.uri) }
-                    val success = repository.deleteMediaItems(context, uris)
-                    if (success) {
-                        removeMediaFromRoom(selectedIds)
+                    val uris = withContext(Dispatchers.IO) {
+                        selectedIds.chunked(900).flatMap { chunk ->
+                            database.mediaDao().getMediaByIds(chunk)
+                        }.map { android.net.Uri.parse(it.uri) }
+                    }
+                    val attempt = repository.tryDeleteOrGetRecoverablePendingIntent(context, uris)
+                    val deletedSet = attempt.deletedUris.toSet()
+                    val deletedNowIds = uris.zip(selectedIds).filter { (uri, _) -> uri in deletedSet }.map { it.second }
+                    if (deletedNowIds.isNotEmpty()) {
+                        removeMediaFromRoom(deletedNowIds)
                         markLocalMutation()
+                    }
+                    val remainingPairs = uris.zip(selectedIds).filter { (uri, _) -> uri !in deletedSet }
+                    if (attempt.recoverableIntent != null && permanentDeleteRequestLauncher != null && remainingPairs.isNotEmpty()) {
+                        pendingDeleteUris = remainingPairs.map { it.first }
+                        pendingDeleteIds = remainingPairs.map { it.second }
+                        pendingPermanentDeleteCallback = onComplete
+                        permanentDeleteRequestLauncher?.invoke(attempt.recoverableIntent)
+                        return@launch
+                    }
+                    if (attempt.allDeleted) {
                         exitSelectionMode()
                     }
-                    onComplete(success)
+                    onComplete(attempt.allDeleted)
                 }
             } catch (e: Exception) {
                 android.util.Log.e("MediaViewModel", "Error in deleteSelectedItems", e)
@@ -1815,7 +2225,7 @@ class MediaViewModel : ViewModel() {
     }
     var isDeletingForSecureMove = false
 
-    fun moveSelectedToSecureFolder(context: Context, secureRepository: com.prantiux.pixelgallery.data.SecureMediaRepository, pin: String?, onComplete: (Boolean) -> Unit) {
+    fun moveSelectedToSecureFolder(context: Context, secureRepository: com.prantiux.pixelgallery.data.SecureMediaRepository, pin: CharArray?, onComplete: (Boolean) -> Unit) {
         viewModelScope.launch {
             try {
                 val selectedIds = _selectedItems.value.toList()
@@ -1824,31 +2234,42 @@ class MediaViewModel : ViewModel() {
                     return@launch
                 }
                 
-                val mediaEntities = database.mediaDao().getMediaByIds(selectedIds)
+                val mediaEntities = database.mediaDao().getMediaByIdsChunked(selectedIds)
                 var successCount = 0
                 val urisToDelete = mutableListOf<android.net.Uri>()
                 val idsToDelete = mutableListOf<Long>()
+                val createdSecureFiles = mutableListOf<File>()
                 
                 for (entity in mediaEntities) {
-                    val success = secureRepository.moveToSecureFolder(entity.toMediaItem(), pin)
-                    if (success) {
+                    val createdFile = secureRepository.moveToSecureFolder(entity.toMediaItem(), pin)
+                    if (createdFile != null) {
                         successCount++
+                        createdSecureFiles.add(createdFile)
                         urisToDelete.add(android.net.Uri.parse(entity.uri))
                         idsToDelete.add(entity.id)
                     }
                 }
+                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
                 
                 if (successCount > 0) {
-                    _moveSuccessMessage.value = "$successCount items moved to Secure Folder"
-                    launch {
-                        kotlinx.coroutines.delay(2000)
-                        _moveSuccessMessage.value = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context) &&
+                        urisToDelete.isNotEmpty() &&
+                        repository.deleteMediaItemsDirectly(context, urisToDelete)
+                    ) {
+                        removeMediaFromRoom(idsToDelete)
+                        markLocalMutation()
+                        exitSelectionMode()
+                        onComplete(true)
+                        return@launch
                     }
-                    
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && urisToDelete.isNotEmpty()) {
                         isDeletingForSecureMove = true
                         pendingDeleteUris = urisToDelete
                         pendingDeleteIds = idsToDelete
+                        pendingSecureFilesToRollback = createdSecureFiles
+                        pendingPermanentDeleteCallback = onComplete
                         val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, urisToDelete)
                         if (permanentDeleteRequestLauncher != null) {
                             permanentDeleteRequestLauncher?.invoke(pendingIntent)
@@ -1856,14 +2277,44 @@ class MediaViewModel : ViewModel() {
                             return@launch
                         } else {
                             android.util.Log.e("MediaViewModel", "permanentDeleteRequestLauncher is null")
-                            // Fallback if launcher is missing - cannot delete on Android 11+
+                            withContext(Dispatchers.IO) {
+                                createdSecureFiles.forEach { if (it.exists()) it.delete() }
+                            }
+                            pendingSecureFilesToRollback = emptyList()
+                            pendingPermanentDeleteCallback = null
+                            isDeletingForSecureMove = false
                         }
                     } else if (urisToDelete.isNotEmpty()) {
-                        // Pre-Android 11, try direct delete
-                        val success = repository.performPermanentDelete(context, urisToDelete)
-                        if (success) {
-                            removeMediaFromRoom(idsToDelete)
+                        // Pre-Android 11: try direct delete and handle Android 10 RecoverableSecurityException
+                        val attempt = repository.tryDeleteOrGetRecoverablePendingIntent(context, urisToDelete)
+                        val deletedSet = attempt.deletedUris.toSet()
+                        val deletedNowIds = urisToDelete.zip(idsToDelete).filter { (uri, _) -> uri in deletedSet }.map { it.second }
+                        if (deletedNowIds.isNotEmpty()) {
+                            removeMediaFromRoom(deletedNowIds)
                             markLocalMutation()
+                        }
+                        val remainingPairs = urisToDelete.zip(idsToDelete).filter { (uri, _) -> uri !in deletedSet }
+                        val remainingRollback = urisToDelete.zip(createdSecureFiles).filter { (uri, _) -> uri !in deletedSet }.map { it.second }
+                        if (attempt.recoverableIntent != null && permanentDeleteRequestLauncher != null && remainingPairs.isNotEmpty()) {
+                            isDeletingForSecureMove = true
+                            pendingDeleteUris = remainingPairs.map { it.first }
+                            pendingDeleteIds = remainingPairs.map { it.second }
+                            pendingSecureFilesToRollback = remainingRollback
+                            pendingPermanentDeleteCallback = onComplete
+                            permanentDeleteRequestLauncher?.invoke(attempt.recoverableIntent)
+                            return@launch
+                        }
+                        if (attempt.allDeleted) {
+                            _moveSuccessMessage.value = "$successCount items moved to Secure Folder"
+                            updateSecureMediaCount(context)
+                            launch {
+                                kotlinx.coroutines.delay(2000)
+                                _moveSuccessMessage.value = null
+                            }
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                remainingRollback.forEach { if (it.exists()) it.delete() }
+                            }
                         }
                     }
                 }
@@ -1912,20 +2363,24 @@ class MediaViewModel : ViewModel() {
             
             val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
             val items = _secureMediaFlow.value.filter { it.id in selectedIds }
-            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.currentSessionPin
+            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
             
             var successCount = 0
-            for (item in items) {
-                if (secureRepo.restoreFromSecureFolder(item, pin)) {
-                    successCount++
+            try {
+                for (item in items) {
+                    if (secureRepo.restoreFromSecureFolder(item, pin)) {
+                        successCount++
+                    }
                 }
+            } finally {
+                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
             }
             
             withContext(Dispatchers.Main) {
                 if (successCount > 0) {
                     _moveSuccessMessage.value = "$successCount items removed from Secure Folder"
                     loadSecureMedia(context)
-                    refresh(context, showLoader = false)
+                    refresh(context, showLoader = false, force = true)
                     launch {
                         kotlinx.coroutines.delay(2000)
                         _moveSuccessMessage.value = null
@@ -1937,42 +2392,165 @@ class MediaViewModel : ViewModel() {
             }
         }
     }
+
+    fun deleteSingleSecureItem(context: Context, item: MediaItem, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            val success = secureRepo.deleteSecureMedia(item)
+            withContext(Dispatchers.Main) {
+                if (success) {
+                    _deleteSuccessMessage.value = "1 item deleted permanently"
+                    loadSecureMedia(context)
+                    launch {
+                        kotlinx.coroutines.delay(2000)
+                        _deleteSuccessMessage.value = null
+                    }
+                }
+                onComplete(success)
+            }
+        }
+    }
+
+    fun removeSingleFromSecureFolder(context: Context, item: MediaItem, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+            val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+            val success = try {
+                secureRepo.restoreFromSecureFolder(item, pin)
+            } finally {
+                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+            }
+            withContext(Dispatchers.Main) {
+                if (success) {
+                    _moveSuccessMessage.value = "1 item removed from Secure Folder"
+                    loadSecureMedia(context)
+                    refresh(context, showLoader = false, force = true)
+                    launch {
+                        kotlinx.coroutines.delay(2000)
+                        _moveSuccessMessage.value = null
+                    }
+                } else {
+                    android.widget.Toast.makeText(context, "Failed to move out", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                onComplete(success)
+            }
+        }
+    }
+
+    private var pendingDirectDeleteIds: List<Long>? = null
+
+    fun deleteSingleMediaItem(
+        context: Context,
+        item: MediaItem,
+        skipConfirmation: Boolean = true,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            try {
+                pendingDirectDeleteIds = listOf(item.id)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                    pendingDeleteCallback = onComplete
+                    if (skipConfirmation) {
+                        confirmCustomTrash(context)
+                    } else {
+                        _showCustomTrashDialog.value = true
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    pendingDeleteCallback = onComplete
+                    val pendingIntent = repository.createTrashRequest(listOf(item.uri))
+                    if (pendingIntent != null && trashRequestLauncher != null) {
+                        trashRequestLauncher?.invoke(pendingIntent)
+                    } else {
+                        pendingDirectDeleteIds = null
+                        pendingDeleteCallback = null
+                        onComplete(false)
+                    }
+                } else {
+                    val attempt = repository.tryDeleteOrGetRecoverablePendingIntent(context, listOf(item.uri))
+                    if (attempt.recoverableIntent != null && permanentDeleteRequestLauncher != null) {
+                        pendingDirectDeleteIds = null
+                        pendingDeleteUris = listOf(item.uri)
+                        pendingDeleteIds = listOf(item.id)
+                        pendingPermanentDeleteCallback = onComplete
+                        permanentDeleteRequestLauncher?.invoke(attempt.recoverableIntent)
+                        return@launch
+                    }
+                    if (attempt.allDeleted) {
+                        removeMediaFromRoom(listOf(item.id))
+                        markLocalMutation()
+                    }
+                    pendingDirectDeleteIds = null
+                    onComplete(attempt.allDeleted)
+                }
+            } catch (e: Exception) {
+                pendingDirectDeleteIds = null
+                android.util.Log.e("MediaViewModel", "Error in deleteSingleMediaItem", e)
+                onComplete(false)
+            }
+        }
+    }
     
     // Called to confirm custom trash (MANAGE_MEDIA)
     fun confirmCustomTrash(context: Context) {
         viewModelScope.launch {
             _showCustomTrashDialog.value = false
-            
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val directIds = pendingDirectDeleteIds
+                val targetIds = directIds ?: _selectedItems.value.toList()
+                val uris = withContext(Dispatchers.IO) {
+                    database.mediaDao().getMediaByIdsChunked(targetIds).map { android.net.Uri.parse(it.uri) }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context) &&
+                    uris.isNotEmpty() &&
+                    repository.trashMediaItemsDirectly(context, uris)
+                ) {
+                    onDeleteConfirmed(context)
+                    return@launch
+                }
+
                 val pendingIntent = getTrashRequest()
                 if (pendingIntent != null && trashRequestLauncher != null) {
-                    // Launch the system trash request. With MANAGE_MEDIA, this will NOT show a system UI dialog,
-                    // it will just instantly succeed and trigger onDeleteConfirmed!
                     trashRequestLauncher?.invoke(pendingIntent)
                 } else {
+                    pendingDirectDeleteIds = null
                     pendingDeleteCallback?.invoke(false)
                     pendingDeleteCallback = null
-                    exitSelectionMode()
+                    if (directIds == null) {
+                        exitSelectionMode()
+                    }
                 }
             } else {
+                val wasDirect = pendingDirectDeleteIds != null
+                pendingDirectDeleteIds = null
                 pendingDeleteCallback?.invoke(false)
                 pendingDeleteCallback = null
-                exitSelectionMode()
+                if (!wasDirect) {
+                    exitSelectionMode()
+                }
             }
         }
     }
-    
+
     fun cancelCustomTrash() {
         _showCustomTrashDialog.value = false
-        pendingDeleteCallback?.invoke(false)
+        pendingDirectDeleteIds = null
+        val cb = pendingDeleteCallback
         pendingDeleteCallback = null
-        exitSelectionMode()
+        try {
+            cb?.invoke(false)
+        } catch (e: Throwable) {
+            android.util.Log.e("MediaViewModel", "Error in pendingDeleteCallback", e)
+        }
     }
     
     // Called when user confirms the trash request (System dialog, or silent MANAGE_MEDIA completion)
     fun onDeleteConfirmed(context: Context) {
         viewModelScope.launch {
-            val deletedIds = _selectedItems.value.toList()
+            val directIds = pendingDirectDeleteIds
+            pendingDirectDeleteIds = null
+            val deletedIds = directIds ?: _selectedItems.value.toList()
             val itemCount = deletedIds.size
             
             val itemType = if (itemCount == 1) "item" else "items"
@@ -1981,10 +2559,17 @@ class MediaViewModel : ViewModel() {
             removeMediaFromRoom(deletedIds)
             markLocalMutation()
             
-            pendingDeleteCallback?.invoke(true)
+            val cb = pendingDeleteCallback
             pendingDeleteCallback = null
-            
-            exitSelectionMode()
+            try {
+                cb?.invoke(true)
+            } catch (e: Throwable) {
+                android.util.Log.e("MediaViewModel", "Error in pendingDeleteCallback", e)
+            }
+
+            if (directIds == null) {
+                exitSelectionMode()
+            }
             
             kotlinx.coroutines.delay(2000)
             _deleteSuccessMessage.value = null
@@ -1993,34 +2578,76 @@ class MediaViewModel : ViewModel() {
     
     // Called when user cancels the trash request
     fun onDeleteCancelled() {
-        pendingDeleteCallback?.invoke(false)
+        val wasDirect = pendingDirectDeleteIds != null
+        pendingDirectDeleteIds = null
+        val cb = pendingDeleteCallback
         pendingDeleteCallback = null
-        exitSelectionMode()
+        try {
+            cb?.invoke(false)
+        } catch (e: Throwable) {
+            android.util.Log.e("MediaViewModel", "Error in pendingDeleteCallback", e)
+        }
+        if (!wasDirect) {
+            exitSelectionMode()
+        }
     }
     
     // Get trash request for Android 11+ (returns PendingIntent to launch)
     suspend fun getTrashRequest(): android.app.PendingIntent? {
-        val selectedIds = _selectedItems.value.toList()
-        val uris = database.mediaDao().getMediaByIds(selectedIds).map { android.net.Uri.parse(it.uri) }
+        val targetIds = pendingDirectDeleteIds ?: _selectedItems.value.toList()
+        val uris = database.mediaDao().getMediaByIdsChunked(targetIds).map { android.net.Uri.parse(it.uri) }
         return repository.createTrashRequest(uris)
     }
     
-    fun shareSelectedItems(context: Context, isSecure: Boolean = false, pin: String? = null) {
+    fun shareSelectedItems(context: Context, isSecure: Boolean = false, pin: CharArray? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val selectedIds = _selectedItems.value.toList()
-            val items = database.mediaDao().getMediaByIds(selectedIds)
-            
-            val uris = if (isSecure) {
-                val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
-                items.mapNotNull { secureRepo.decryptToCacheForSharing(it.toMediaItem(), pin) }
-            } else {
-                items.map { android.net.Uri.parse(it.uri) }
-            }
-            
-            withContext(Dispatchers.Main) {
-                if (uris.isNotEmpty()) {
-                    repository.shareMediaItems(context, uris)
+            try {
+                val selectedIds = _selectedItems.value.toList()
+
+                val items = if (isSecure) {
+                    _secureMediaFlow.value.filter { it.id in selectedIds }
+                } else {
+                    database.mediaDao().getMediaByIdsChunked(selectedIds).map { it.toMediaItem() }
                 }
+
+                val uris = if (isSecure) {
+                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                    items.mapIndexedNotNull { idx, media ->
+                        secureRepo.decryptToCacheForSharing(media, pin, clearExisting = idx == 0)
+                    }
+                } else {
+                    items.map { it.uri }
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (uris.isNotEmpty()) {
+                        repository.shareMediaItems(context, uris)
+                    }
+                }
+            } finally {
+                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+            }
+        }
+    }
+
+    fun shareSingleItem(context: Context, item: com.prantiux.pixelgallery.model.MediaItem, isSecure: Boolean = false, pin: CharArray? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val uris = if (isSecure) {
+                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                    val uri = secureRepo.decryptToCacheForSharing(item, pin)
+                    if (uri != null) listOf(uri) else emptyList()
+                } else {
+                    listOf(item.uri)
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (uris.isNotEmpty()) {
+                        repository.shareMediaItems(context, uris)
+                    }
+                }
+            } finally {
+                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
             }
         }
     }
@@ -2038,6 +2665,7 @@ class MediaViewModel : ViewModel() {
                             setDataAndType(uri, "image/*")
                             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
+                        com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                         context.startActivity(android.content.Intent.createChooser(wallpaperIntent, "Set as"))
                     } else {
                         android.widget.Toast.makeText(context, "Cannot set video as wallpaper", android.widget.Toast.LENGTH_SHORT).show()
@@ -2047,6 +2675,25 @@ class MediaViewModel : ViewModel() {
         }
     }
     
+    fun hideSelectedFromSmartAlbum(
+        context: Context,
+        smartAlbumId: String,
+        onComplete: (Int) -> Unit = {}
+    ) {
+        val selectedIds = _selectedItems.value.toList()
+        if (selectedIds.isEmpty()) {
+            onComplete(0)
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                hideFromSmartAlbum(context, smartAlbumId, selectedIds)
+            }
+            exitSelectionMode()
+            onComplete(selectedIds.size)
+        }
+    }
+
     /**
      * Hide selected items from a smart album by removing the associated labels
      */
@@ -2078,7 +2725,7 @@ class MediaViewModel : ViewModel() {
                     } else {
                         // Rebuild the labelsWithConfidence string
                         val newLabelsString = filteredLabels.joinToString(",") { 
-                            "${it.label}:${String.format("%.2f", it.confidence)}" 
+                            "${it.label}:${String.format(java.util.Locale.US, "%.2f", it.confidence)}" 
                         }
                         
                         // Update the entity
@@ -2182,13 +2829,28 @@ class MediaViewModel : ViewModel() {
     }
     
     // Restore single item from trash (from MediaOverlay)
-    fun restoreFromTrash(context: Context, item: MediaItem, onComplete: ((Boolean) -> Unit)? = null) {
-        restoreTrashedItems(context, listOf(item), onComplete)
+    fun restoreFromTrash(context: Context, item: MediaItem, skipConfirmation: Boolean = false, onComplete: ((Boolean) -> Unit)? = null) {
+        pendingRestoreCallback = onComplete
+        if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+            pendingRestoreUris = listOf(item.uri)
+            pendingItemsForCustomRestore = listOf(item)
+            confirmCustomRestore(context)
+        } else {
+            restoreTrashedItems(context, listOf(item), onComplete)
+        }
     }
     
     // Permanently delete single item from trash (from MediaOverlay)
-    fun permanentlyDelete(context: Context, item: MediaItem, onComplete: ((Boolean) -> Unit)? = null) {
-        permanentlyDeleteTrashedItems(context, listOf(item), onComplete)
+    fun permanentlyDelete(context: Context, item: MediaItem, skipConfirmation: Boolean = false, onComplete: ((Boolean) -> Unit)? = null) {
+        pendingPermanentDeleteCallback = onComplete
+        if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+            pendingDeleteUris = listOf(item.uri)
+            pendingDeleteIds = listOf(item.id)
+            pendingItemsForCustomDelete = listOf(item)
+            confirmCustomDelete(context)
+        } else {
+            permanentlyDeleteTrashedItems(context, listOf(item), onComplete)
+        }
     }
     
     // Restore multiple items from trash
@@ -2197,7 +2859,7 @@ class MediaViewModel : ViewModel() {
         val uris = items.map { it.uri }
         pendingRestoreUris = uris
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
             pendingItemsForCustomRestore = items
             _showCustomRestoreDialog.value = true
         } else {
@@ -2219,6 +2881,16 @@ class MediaViewModel : ViewModel() {
             val uris = pendingItemsForCustomRestore.map { it.uri }
             
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context) &&
+                    uris.isNotEmpty() &&
+                    repository.untrashMediaItemsDirectly(context, uris)
+                ) {
+                    pendingItemsForCustomRestore = emptyList()
+                    onRestoreConfirmed(context)
+                    return@launch
+                }
+
                 val pendingIntent = repository.createRestoreRequest(uris)
                 if (pendingIntent != null && restoreRequestLauncher != null) {
                     restoreRequestLauncher?.invoke(pendingIntent)
@@ -2241,8 +2913,13 @@ class MediaViewModel : ViewModel() {
         _showCustomRestoreDialog.value = false
         pendingItemsForCustomRestore = emptyList()
         pendingRestoreUris = emptyList()
-        pendingRestoreCallback?.invoke(false)
+        val cb = pendingRestoreCallback
         pendingRestoreCallback = null
+        try {
+            cb?.invoke(false)
+        } catch (e: Throwable) {
+            android.util.Log.e("MediaViewModel", "Error in pendingRestoreCallback", e)
+        }
     }
     
 
@@ -2250,110 +2927,103 @@ class MediaViewModel : ViewModel() {
     /**
      * Recreates the smart formatting from MediaGrouping.kt
      */
+    private val dayMonthFormatter by lazy { java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.getDefault()) }
+    private val dayMonthYearFormatter by lazy { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.getDefault()) }
+    private val monthOnlyFormatter by lazy { java.time.format.DateTimeFormatter.ofPattern("MMMM", java.util.Locale.getDefault()) }
+    private val monthYearFormatter by lazy { java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.getDefault()) }
+
     private fun formatDisplayDate(dateAddedMs: Long, isDay: Boolean): String {
-        val calendar = java.util.Calendar.getInstance()
-        val currentYear = calendar.get(java.util.Calendar.YEAR)
-        calendar.timeInMillis = dateAddedMs
-        val itemYear = calendar.get(java.util.Calendar.YEAR)
+        val zone = java.time.ZoneId.systemDefault()
+        val itemDate = java.time.Instant.ofEpochMilli(dateAddedMs).atZone(zone).toLocalDate()
+        val today = java.time.LocalDate.now(zone)
 
-        if (isDay) {
-            val today = java.util.Calendar.getInstance()
-            val yesterday = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, -1) }
-
-            val isToday = itemYear == today.get(java.util.Calendar.YEAR) && calendar.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR)
-            val isYesterday = itemYear == yesterday.get(java.util.Calendar.YEAR) && calendar.get(java.util.Calendar.DAY_OF_YEAR) == yesterday.get(java.util.Calendar.DAY_OF_YEAR)
-
-            return when {
-                isToday -> "Today"
-                isYesterday -> "Yesterday"
-                itemYear == currentYear -> java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(calendar.time)
-                else -> java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(calendar.time)
+        return if (isDay) {
+            when {
+                itemDate == today -> "Today"
+                itemDate == today.minusDays(1) -> "Yesterday"
+                itemDate.year == today.year -> itemDate.format(dayMonthFormatter)
+                else -> itemDate.format(dayMonthYearFormatter)
             }
         } else {
-            return if (itemYear == currentYear) {
-                java.text.SimpleDateFormat("MMMM", java.util.Locale.getDefault()).format(calendar.time)
+            if (itemDate.year == today.year) {
+                itemDate.format(monthOnlyFormatter)
             } else {
-                java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.getDefault()).format(calendar.time)
+                itemDate.format(monthYearFormatter)
             }
         }
     }
 
     /**
-     * Scrollbar fast query helpers
+     * Scrollbar fast SQL GROUP BY helpers (avoids loading all MediaItems into RAM).
      */
-    val photosDateGroups: StateFlow<List<com.prantiux.pixelgallery.ui.components.DateGroupInfo>> = kotlinx.coroutines.flow.combine(mediaFlow, _gridType) { items, type ->
-        val groups = mutableListOf<com.prantiux.pixelgallery.ui.components.DateGroupInfo>()
-        var currentGroupKey = ""
-        var currentCount = 0
-        var groupDateAdded = 0L
-
-        for (item in items) {
-            val key = if (type.isDay) item.dateGroupDay else item.dateGroupMonth
-            if (key != currentGroupKey) {
-                if (currentGroupKey.isNotEmpty()) {
-                    groups.add(
-                        com.prantiux.pixelgallery.ui.components.DateGroupInfo(
-                            date = currentGroupKey,
-                            displayDate = formatDisplayDate(groupDateAdded * 1000L, type.isDay),
-                            itemCount = currentCount
-                        )
-                    )
-                }
-                currentGroupKey = key
-                currentCount = 1
-                groupDateAdded = item.dateAdded
+    val photosDateGroups: StateFlow<List<com.prantiux.pixelgallery.ui.components.DateGroupInfo>> = _databaseReady
+        .flatMapLatest { ready ->
+            if (!ready) {
+                flowOf(emptyList())
             } else {
-                currentCount++
-            }
-        }
-        if (currentGroupKey.isNotEmpty()) {
-            groups.add(
-                com.prantiux.pixelgallery.ui.components.DateGroupInfo(
-                    date = currentGroupKey,
-                    displayDate = formatDisplayDate(groupDateAdded * 1000L, type.isDay),
-                    itemCount = currentCount
-                )
-            )
-        }
-        groups
-    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Lazily, emptyList())
-
-    fun getAlbumDateGroups(bucketId: String): kotlinx.coroutines.flow.Flow<List<com.prantiux.pixelgallery.ui.components.DateGroupInfo>> {
-        return kotlinx.coroutines.flow.combine(albumMediaFlow(bucketId), _gridType) { items, type ->
-            val groups = mutableListOf<com.prantiux.pixelgallery.ui.components.DateGroupInfo>()
-            var currentGroupKey = ""
-            var currentCount = 0
-            var groupDateAdded = 0L
-
-            for (item in items) {
-            val key = if (type.isDay) item.dateGroupDay else item.dateGroupMonth
-                if (key != currentGroupKey) {
-                    if (currentGroupKey.isNotEmpty()) {
-                        groups.add(
-                            com.prantiux.pixelgallery.ui.components.DateGroupInfo(
-                                date = currentGroupKey,
-                                displayDate = formatDisplayDate(groupDateAdded * 1000L, type.isDay),
-                                itemCount = currentCount
-                            )
-                        )
+                combine(_selectedAlbums, _hiddenAlbums, _gridType, _sortMode) { selected, hidden, type, sortMode ->
+                    arrayOf<Any?>(selected, hidden, type, sortMode)
+                }.flatMapLatest { tuple ->
+                    @Suppress("UNCHECKED_CAST")
+                    val selected = tuple[0] as Set<String>?
+                    @Suppress("UNCHECKED_CAST")
+                    val hidden = tuple[1] as Set<String>
+                    val type = tuple[2] as GridType
+                    val sortMode = tuple[3] as SortMode
+                    val effectiveSelected = if (selected == null) null else selected - hidden
+                    val sqlFlow = if (effectiveSelected == null) {
+                        if (hidden.isEmpty()) {
+                            if (type.isDay) database.mediaDao().getDayGroupCountsAll()
+                            else database.mediaDao().getMonthGroupCountsAll()
+                        } else {
+                            val hiddenList = hidden.toList()
+                            if (type.isDay) database.mediaDao().getDayGroupCountsExcludingBuckets(hiddenList)
+                            else database.mediaDao().getMonthGroupCountsExcludingBuckets(hiddenList)
+                        }
+                    } else if (effectiveSelected.isEmpty()) {
+                        flowOf(emptyList())
+                    } else {
+                        val bucketList = effectiveSelected.toList()
+                        if (type.isDay) database.mediaDao().getDayGroupCountsForBuckets(bucketList)
+                        else database.mediaDao().getMonthGroupCountsForBuckets(bucketList)
                     }
-                    currentGroupKey = key
-                    currentCount = 1
-                    groupDateAdded = item.dateAdded
-                } else {
-                    currentCount++
+                    sqlFlow.mapLatest { rows ->
+                        val ordered = if (sortMode == SortMode.DATE_ASC) rows.asReversed() else rows
+                        ordered.map { row ->
+                            com.prantiux.pixelgallery.ui.components.DateGroupInfo(
+                                date = row.dateKey,
+                                displayDate = formatDisplayDate(row.maxDateAdded * 1000L, type.isDay),
+                                itemCount = row.itemCount
+                            )
+                        }
+                    }
                 }
             }
-            if (currentGroupKey.isNotEmpty()) {
-                groups.add(
-                    com.prantiux.pixelgallery.ui.components.DateGroupInfo(
-                        date = currentGroupKey,
-                        displayDate = formatDisplayDate(groupDateAdded * 1000L, type.isDay),
-                        itemCount = currentCount
-                    )
-                )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun getAlbumDateGroups(bucketId: String): kotlinx.coroutines.flow.Flow<List<com.prantiux.pixelgallery.ui.components.DateGroupInfo>> {
+        if (bucketId == "all") return photosDateGroups
+        if (SmartAlbumGenerator.isSmartAlbum(bucketId)) return flowOf(emptyList())
+        return _databaseReady
+            .filter { it }
+            .take(1)
+            .flatMapLatest { _gridType }
+            .flatMapLatest { type ->
+            val sqlFlow = if (type.isDay) {
+                database.mediaDao().getDayGroupCountsForBuckets(listOf(bucketId))
+            } else {
+                database.mediaDao().getMonthGroupCountsForBuckets(listOf(bucketId))
             }
-            groups
+            sqlFlow.mapLatest { rows ->
+                rows.map { row ->
+                    com.prantiux.pixelgallery.ui.components.DateGroupInfo(
+                        date = row.dateKey,
+                        displayDate = formatDisplayDate(row.maxDateAdded * 1000L, type.isDay),
+                        itemCount = row.itemCount
+                    )
+                }
+            }
         }
     }
     
@@ -2365,7 +3035,7 @@ class MediaViewModel : ViewModel() {
         pendingDeleteUris = uris
         pendingDeleteIds = items.map { it.id }
         
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && android.provider.MediaStore.canManageMedia(context)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
             this.pendingItemsForCustomDelete = items
             _showCustomDeleteDialog.value = true
         } else {
@@ -2385,11 +3055,19 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch {
             _showCustomDeleteDialog.value = false
             val uris = pendingItemsForCustomDelete.map { it.uri }
-            
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context) &&
+                    uris.isNotEmpty() &&
+                    repository.deleteMediaItemsDirectly(context, uris)
+                ) {
+                    onPermanentDeleteConfirmed(context)
+                    return@launch
+                }
+
                 val pendingIntent = repository.createPermanentDeleteRequest(uris)
                 if (pendingIntent != null && permanentDeleteRequestLauncher != null) {
-                    // With MANAGE_MEDIA, this will silently complete without a system dialog
                     permanentDeleteRequestLauncher?.invoke(pendingIntent)
                 } else {
                     pendingItemsForCustomDelete = emptyList()
@@ -2413,8 +3091,13 @@ class MediaViewModel : ViewModel() {
         pendingItemsForCustomDelete = emptyList()
         pendingDeleteUris = emptyList()
         pendingDeleteIds = emptyList()
-        pendingPermanentDeleteCallback?.invoke(false)
+        val cb = pendingPermanentDeleteCallback
         pendingPermanentDeleteCallback = null
+        try {
+            cb?.invoke(false)
+        } catch (e: Throwable) {
+            android.util.Log.e("MediaViewModel", "Error in pendingPermanentDeleteCallback", e)
+        }
     }
     
     // Called when user confirms restore in system dialog
@@ -2453,33 +3136,58 @@ class MediaViewModel : ViewModel() {
     // Called when user confirms permanent delete in system dialog
     fun onPermanentDeleteConfirmed(context: Context) {
         viewModelScope.launch {
-            val itemCount = pendingDeleteUris.size
-            val success = repository.performPermanentDelete(context, pendingDeleteUris)
-            if (success && !isDeletingForSecureMove) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Successfully deleted $itemCount items")
-                
-                val itemType = if (itemCount == 1) "item" else "items"
-                _deleteSuccessMessage.value = "$itemCount $itemType permanently deleted"
-                
-                // Auto-dismiss after 2 seconds
+            val uris = pendingDeleteUris
+            val ids = pendingDeleteIds
+            val secureRollbackFiles = pendingSecureFilesToRollback
+            val deletedUris = repository.performPermanentDelete(context, uris)
+            val deletedUriSet = deletedUris.toSet()
+            val deletedIds = uris.zip(ids).filter { (uri, _) -> uri in deletedUriSet }.map { it.second }
+            val allSuccess = deletedUris.size == uris.size && uris.isNotEmpty()
+            val deletedCount = deletedUris.size
+
+            if (deletedCount > 0 && !isDeletingForSecureMove) {
+                val itemType = if (deletedCount == 1) "item" else "items"
+                _deleteSuccessMessage.value = "$deletedCount $itemType permanently deleted"
                 viewModelScope.launch {
                     kotlinx.coroutines.delay(2000)
                     _deleteSuccessMessage.value = null
                 }
+            } else if (isDeletingForSecureMove) {
+                if (secureRollbackFiles.isNotEmpty() && deletedUris.size < uris.size) {
+                    val failedFiles = uris.zip(secureRollbackFiles).filter { (uri, _) -> uri !in deletedUriSet }.map { it.second }
+                    withContext(Dispatchers.IO) {
+                        failedFiles.forEach { file ->
+                            try { if (file.exists()) file.delete() } catch (_: Exception) {}
+                        }
+                    }
+                }
+                if (deletedCount > 0) {
+                    val itemType = if (deletedCount == 1) "item" else "items"
+                    _moveSuccessMessage.value = "$deletedCount $itemType moved to Secure Folder"
+                    updateSecureMediaCount(context)
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(2000)
+                        _moveSuccessMessage.value = null
+                    }
+                }
             }
-            if (pendingDeleteIds.isNotEmpty()) {
-                removeMediaFromRoom(pendingDeleteIds)
+
+            if (deletedIds.isNotEmpty()) {
+                removeMediaFromRoom(deletedIds)
                 markLocalMutation()
             }
             pendingDeleteUris = emptyList()
             pendingDeleteIds = emptyList()
-            
+            pendingSecureFilesToRollback = emptyList()
+
             if (!isDeletingForSecureMove) {
-                exitTrashSelectionMode()
+                if (_isTrashSelectionMode.value) exitTrashSelectionMode() else exitSelectionMode()
+            } else {
+                exitSelectionMode()
             }
             isDeletingForSecureMove = false
-            
-            pendingPermanentDeleteCallback?.invoke(true)
+
+            pendingPermanentDeleteCallback?.invoke(allSuccess)
             pendingPermanentDeleteCallback = null
             loadTrashedItems(context)
         }
@@ -2488,6 +3196,22 @@ class MediaViewModel : ViewModel() {
     // Called when user cancels permanent delete
     fun onPermanentDeleteCancelled() {
         pendingDeleteUris = emptyList()
+        pendingDeleteIds = emptyList()
+        if (isDeletingForSecureMove) {
+            val filesToClean = pendingSecureFilesToRollback
+            pendingSecureFilesToRollback = emptyList()
+            viewModelScope.launch(Dispatchers.IO) {
+                filesToClean.forEach { file ->
+                    try {
+                        if (file.exists()) file.delete()
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            }
+            exitSelectionMode()
+            isDeletingForSecureMove = false
+        }
         pendingPermanentDeleteCallback?.invoke(false)
         pendingPermanentDeleteCallback = null
     }
@@ -2501,13 +3225,19 @@ class MediaViewModel : ViewModel() {
     fun exitTrashSelectionMode() {
         _isTrashSelectionMode.value = false
         _selectedTrashItems.value = emptySet()
+        _isDeleteConfirmationActive.value = false
+        _isRestoreConfirmationActive.value = false
     }
     
     fun toggleTrashSelection(item: MediaItem) {
-        _selectedTrashItems.value = if (_selectedTrashItems.value.contains(item.id)) {
+        val updated = if (_selectedTrashItems.value.contains(item.id)) {
             _selectedTrashItems.value - item.id
         } else {
             _selectedTrashItems.value + item.id
+        }
+        _selectedTrashItems.value = updated
+        if (updated.isEmpty()) {
+            exitTrashSelectionMode()
         }
     }
     
@@ -2519,45 +3249,86 @@ class MediaViewModel : ViewModel() {
         _selectedTrashItems.value = itemIds
         if (itemIds.isEmpty()) {
             _isTrashSelectionMode.value = false
+            _isDeleteConfirmationActive.value = false
+            _isRestoreConfirmationActive.value = false
         }
     }
     
     fun deselectTrashGroup(items: List<MediaItem>) {
-        _selectedTrashItems.value = _selectedTrashItems.value - items.map { it.id }.toSet()
+        val updated = _selectedTrashItems.value - items.map { it.id }.toSet()
+        _selectedTrashItems.value = updated
+        if (updated.isEmpty()) {
+            exitTrashSelectionMode()
+        }
     }
     
     // Restore selected items from trash (from RecycleBinScreen)
-    fun restoreSelectedTrashItems(context: Context) {
+    fun restoreSelectedTrashItems(context: Context, skipConfirmation: Boolean = false) {
         viewModelScope.launch {
             val itemIds = _selectedTrashItems.value.toSet()
             if (itemIds.isNotEmpty()) {
                 val items = _trashedItems.value.filter { itemIds.contains(it.id) }
-                restoreTrashedItems(context, items)
+                if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                    pendingRestoreUris = items.map { it.uri }
+                    pendingItemsForCustomRestore = items
+                    confirmCustomRestore(context)
+                } else {
+                    restoreTrashedItems(context, items)
+                }
             }
         }
     }
     
     // Delete selected items from trash (from RecycleBinScreen)
-    fun deleteSelectedTrashItems(context: Context) {
+    fun deleteSelectedTrashItems(context: Context, skipConfirmation: Boolean = false) {
         viewModelScope.launch {
             val itemIds = _selectedTrashItems.value.toSet()
             if (itemIds.isNotEmpty()) {
                 val items = _trashedItems.value.filter { itemIds.contains(it.id) }
-                permanentlyDeleteTrashedItems(context, items)
+                if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                    pendingDeleteUris = items.map { it.uri }
+                    pendingDeleteIds = items.map { it.id }
+                    pendingItemsForCustomDelete = items
+                    confirmCustomDelete(context)
+                } else {
+                    permanentlyDeleteTrashedItems(context, items)
+                }
+            }
+        }
+    }
+
+    // Empty entire trash (from RecycleBinScreen header)
+    fun emptyRecycleBin(context: Context, skipConfirmation: Boolean = true, onComplete: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            val items = _trashedItems.value
+            if (items.isNotEmpty()) {
+                if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                    pendingDeleteUris = items.map { it.uri }
+                    pendingDeleteIds = items.map { it.id }
+                    pendingItemsForCustomDelete = items
+                    pendingPermanentDeleteCallback = onComplete
+                    confirmCustomDelete(context)
+                } else {
+                    permanentlyDeleteTrashedItems(context, items, onComplete)
+                }
+            } else {
+                onComplete?.invoke(true)
             }
         }
     }
     
     // Trash overlay functions
     fun showTrashMediaOverlay(
-        selectedIndex: Int
+        selectedIndex: Int,
+        selectedItemId: Long? = null
     ) {
         _overlayState.value = MediaOverlayState(
             isVisible = true,
             mediaType = "trash",
             albumId = "",
             selectedIndex = selectedIndex,
-            searchQuery = null
+            searchQuery = null,
+            selectedItemId = selectedItemId
         )
     }
     
@@ -2575,6 +3346,191 @@ class MediaViewModel : ViewModel() {
                 e.printStackTrace()
             }
         }
+    }
+
+    // Batch remove selected items from favorites (from FavoritesScreen selection mode)
+    fun removeSelectedFromFavorites() {
+        viewModelScope.launch {
+            try {
+                val selectedIds = _selectedItems.value.toList()
+                if (selectedIds.isNotEmpty()) {
+                    database.favoriteDao().removeFavoritesChunked(selectedIds)
+                    exitSelectionMode()
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("FAVORITES_REMOVE", "Failed to remove favorites", e)
+            }
+        }
+    }
+
+    // Delete all media in an album without hijacking global multi-select mode
+    fun deleteAlbum(
+        context: Context,
+        albumId: String,
+        skipConfirmation: Boolean = true,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (albumId == "all" || SmartAlbumGenerator.isSmartAlbum(albumId)) {
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val entities = withContext(Dispatchers.IO) {
+                    database.mediaDao().getMediaByBucketOnce(albumId)
+                }
+                val ids = entities.map { it.id }
+                if (ids.isEmpty()) {
+                    onComplete(false)
+                    return@launch
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    pendingDirectDeleteIds = ids
+                    pendingDeleteCallback = onComplete
+                    if (skipConfirmation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)) {
+                        confirmCustomTrash(context)
+                    } else {
+                        val pendingIntent = getTrashRequest()
+                        if (pendingIntent != null && trashRequestLauncher != null) {
+                            trashRequestLauncher?.invoke(pendingIntent)
+                        } else {
+                            pendingDirectDeleteIds = null
+                            pendingDeleteCallback = null
+                            onComplete(false)
+                        }
+                    }
+                } else {
+                    val uris = entities.map { android.net.Uri.parse(it.uri) }
+                    val attempt = repository.tryDeleteOrGetRecoverablePendingIntent(context, uris)
+                    val deletedSet = attempt.deletedUris.toSet()
+                    val deletedNowIds = uris.zip(ids).filter { (uri, _) -> uri in deletedSet }.map { it.second }
+                    if (deletedNowIds.isNotEmpty()) {
+                        removeMediaFromRoom(deletedNowIds)
+                        markLocalMutation()
+                    }
+                    val remainingPairs = uris.zip(ids).filter { (uri, _) -> uri !in deletedSet }
+                    if (attempt.recoverableIntent != null && permanentDeleteRequestLauncher != null && remainingPairs.isNotEmpty()) {
+                        pendingDeleteUris = remainingPairs.map { it.first }
+                        pendingDeleteIds = remainingPairs.map { it.second }
+                        pendingPermanentDeleteCallback = onComplete
+                        permanentDeleteRequestLauncher?.invoke(attempt.recoverableIntent)
+                        return@launch
+                    }
+                    if (attempt.allDeleted) {
+                        val itemWord = if (ids.size == 1) "item" else "items"
+                        _deleteSuccessMessage.value = "${ids.size} $itemWord deleted"
+                        launch {
+                            kotlinx.coroutines.delay(2000)
+                            _deleteSuccessMessage.value = null
+                        }
+                    }
+                    onComplete(attempt.allDeleted)
+                }
+            } catch (e: Exception) {
+                pendingDirectDeleteIds = null
+                pendingDeleteCallback = null
+                android.util.Log.e("MediaViewModel", "Error deleting album $albumId", e)
+                onComplete(false)
+            }
+        }
+    }
+
+    // Toggle whether an album is included in the main Photos tab
+    fun toggleShowInPhotosTab(albumId: String) {
+        viewModelScope.launch {
+            if (!::settingsDataStore.isInitialized || !::database.isInitialized) return@launch
+            val current = _selectedAlbums.value ?: withContext(Dispatchers.IO) {
+                database.mediaDao().getAllBuckets().map { it.bucketId }.toSet()
+            }
+            val updated = if (albumId in current) current - albumId else current + albumId
+            _selectedAlbums.value = updated
+            settingsDataStore.saveSelectedAlbums(updated)
+        }
+    }
+
+    // Load aggregated storage/date details for an album
+    suspend fun getAlbumDetails(albumId: String): com.prantiux.pixelgallery.data.AlbumDetailsInfo? {
+        if (!::database.isInitialized) return null
+        return withContext(Dispatchers.IO) {
+            database.mediaDao().getAlbumDetails(albumId)
+        }
+    }
+
+    // Toggle favorite album state
+    fun toggleFavoriteAlbum(albumId: String) {
+        viewModelScope.launch {
+            if (::settingsDataStore.isInitialized) {
+                settingsDataStore.toggleFavoriteAlbum(albumId)
+            }
+        }
+    }
+
+    // Toggle hidden album state with optional staged exit animation
+    fun hideAlbum(albumId: String, albumName: String? = null, animateCardExit: Boolean = true) {
+        viewModelScope.launch {
+            if (::settingsDataStore.isInitialized) {
+                val resolvedName = albumName
+                    ?: allAlbumsFlow.value.firstOrNull { it.id == albumId }?.name
+                    ?: "Album"
+                val targetHidden = albumId !in _hiddenAlbums.value
+                commitVisibilityChange(
+                    albumId = albumId,
+                    targetHidden = targetHidden,
+                    albumName = resolvedName,
+                    animateCardExit = animateCardExit
+                )
+            }
+        }
+    }
+
+    fun setAlbumHidden(
+        albumId: String,
+        hidden: Boolean,
+        albumName: String? = null,
+        animateCardExit: Boolean = false
+    ) {
+        viewModelScope.launch {
+            if (::settingsDataStore.isInitialized) {
+                val resolvedName = albumName
+                    ?: allAlbumsFlow.value.firstOrNull { it.id == albumId }?.name
+                    ?: "Album"
+                commitVisibilityChange(
+                    albumId = albumId,
+                    targetHidden = hidden,
+                    albumName = resolvedName,
+                    animateCardExit = animateCardExit
+                )
+            }
+        }
+    }
+
+    private suspend fun commitVisibilityChange(
+        albumId: String,
+        targetHidden: Boolean,
+        albumName: String,
+        animateCardExit: Boolean
+    ) {
+        _albumVisibilityFeedback.value = AlbumVisibilityFeedback(
+            albumId = albumId,
+            albumName = albumName,
+            isHidden = targetHidden
+        )
+        if (animateCardExit) {
+            _pendingVisibilityExitIds.value = _pendingVisibilityExitIds.value + albumId
+            try {
+                delay(260)
+                settingsDataStore.setAlbumHidden(albumId, targetHidden)
+            } finally {
+                _pendingVisibilityExitIds.value = _pendingVisibilityExitIds.value - albumId
+            }
+        } else {
+            settingsDataStore.setAlbumHidden(albumId, targetHidden)
+        }
+    }
+
+    fun dismissAlbumVisibilityFeedback() {
+        _albumVisibilityFeedback.value = null
     }
     
     // ML Labeling functions
@@ -2643,7 +3599,7 @@ class MediaViewModel : ViewModel() {
             if (itemIds.isNotEmpty()) {
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Copying ${itemIds.size} items to ${targetAlbum.name}")
                 val favIds = database.favoriteDao().getAllFavoriteIds().toSet()
-                val items = database.mediaDao().getMediaByIds(itemIds).toMediaItems(favIds)
+                val items = database.mediaDao().getMediaByIdsChunked(itemIds).toMediaItems(favIds)
                 val success = repository.copyMediaToAlbum(items, targetAlbum)
                 
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Copy operation result: $success")
@@ -2694,53 +3650,59 @@ class MediaViewModel : ViewModel() {
         return if (::repository.isInitialized) {
             val itemIds = _itemsToMove.value
             if (itemIds.isNotEmpty()) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Moving ${itemIds.size} items to ${targetAlbum.name}")
                 val favIds = database.favoriteDao().getAllFavoriteIds().toSet()
-                val items = database.mediaDao().getMediaByIds(itemIds).toMediaItems(favIds)
+                val items = database.mediaDao().getMediaByIdsChunked(itemIds).toMediaItems(favIds)
                 val result = repository.moveMediaToAlbum(items, targetAlbum)
-                
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Move operation result: ${result.success}, message: ${result.message}")
-                
+
+                if (result.updatedInPlace.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        result.updatedInPlace.forEach { update ->
+                            database.mediaDao().updateMediaLocation(
+                                id = update.id,
+                                bucketId = update.bucketId,
+                                bucketName = update.bucketName,
+                                path = update.path
+                            )
+                        }
+                    }
+                }
+                if (result.copiedAndDeletedIds.isNotEmpty()) {
+                    removeMediaFromRoom(result.copiedAndDeletedIds)
+                    refresh(context, showLoader = false, force = true)
+                }
+                if (result.updatedInPlace.isNotEmpty() || result.copiedAndDeletedIds.isNotEmpty()) {
+                    markLocalMutation()
+                }
+
+                val movedCount = result.updatedInPlace.size + result.copiedAndDeletedIds.size
                 if (result.success) {
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Move completed successfully")
-                    
-                    // Show success message
-                    val itemType = if (items.size == 1) {
-                        if (items.first().isVideo) "video" else "image"
+                    val itemType = if (movedCount == 1) {
+                        if (items.firstOrNull()?.isVideo == true) "video" else "image"
                     } else {
                         "items"
                     }
-                    _moveSuccessMessage.value = "${items.size} $itemType moved to ${targetAlbum.name}"
-                    
-                    // Exit selection mode immediately
+                    _moveSuccessMessage.value = "$movedCount $itemType moved to ${targetAlbum.name}"
                     exitSelectionMode()
-                    
-                    // Clear move state and hide dialog
                     hideMoveToAlbumDialog()
-                    
-                    // Remove from room cache immediately for responsive UI
-                    removeMediaFromRoom(itemIds)
-                    markLocalMutation()
-                    
-                    // Auto-dismiss success message after 2 seconds
                     viewModelScope.launch {
                         kotlinx.coroutines.delay(2000)
                         _moveSuccessMessage.value = null
                     }
-                    
-                    return true
+                    true
                 } else {
-                    android.util.Log.e("MediaViewModel", "Move operation failed")
+                    if (movedCount > 0) {
+                        exitSelectionMode()
+                    }
                     hideMoveToAlbumDialog()
-                    return false
+                    false
                 }
             } else {
                 android.util.Log.w("MediaViewModel", "No items to move")
-                return false
+                false
             }
         } else {
             android.util.Log.e("MediaViewModel", "Repository not initialized")
-            return false
+            false
         }
     }
     
@@ -2843,8 +3805,9 @@ class MediaViewModel : ViewModel() {
      * @param context Context for ContentObserver registration
      */
     fun startObserving(context: Context) {
-        if (mediaContentObserver == null) {
-            mediaContentObserver = MediaContentObserver(context) { urisToProcess ->
+        synchronized(initLock) {
+            if (mediaContentObserver != null) return
+            mediaContentObserver = MediaContentObserver(context.applicationContext) { urisToProcess ->
                 // ROOM-FIRST: ContentObserver triggers MediaStore → Room sync
                 // Room flows auto-emit → UI updates automatically
                 val now = SystemClock.elapsedRealtime()
@@ -2853,37 +3816,109 @@ class MediaViewModel : ViewModel() {
                     return@MediaContentObserver
                 }
                 
-                // Always trigger a full refresh. This is fast and guarantees we pick up items
-                // that have their IS_PENDING flag cleared, bypassing incremental sync issues.
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "MediaStore change detected, triggering full sync")
-                refresh(context, showLoader = false)
-                // Schedule deferred ML labeling after refresh completes
-                scheduleDeferredLabelingIfNeeded(context)
+                val parsedIds = urisToProcess.mapNotNull { uri ->
+                    try {
+                        android.content.ContentUris.parseId(uri)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }.toSet()
+
+                if (parsedIds.isNotEmpty() && parsedIds.size == urisToProcess.size && parsedIds.size <= 25) {
+                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                        android.util.Log.d("SYNC_ENGINE", "MediaStore change: running incremental sync for ${parsedIds.size} items: $parsedIds")
+                    }
+                    syncMediaByIds(context, parsedIds)
+                } else {
+                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                        android.util.Log.d("SYNC_ENGINE", "MediaStore change detected, triggering full sync (uris count: ${urisToProcess.size})")
+                    }
+                    lastSyncCompletedMs = 0L
+                    refresh(context, showLoader = false)
+                    scheduleDeferredLabelingIfNeeded(context)
+                }
             }
             mediaContentObserver?.register(viewModelScope)
         }
     }
+    /**
+     * Incremental sync for specific media items
+     * Fast-path: queries only the specified IDs from MediaStore, upserts into Room,
+     * and purges deleted IDs without rescanning the entire database.
+     */
+    fun syncMediaByIds(context: Context, ids: Set<Long>) {
+        if (!::database.isInitialized) {
+            initialize(context)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val mediaItems = repository.fetchMediaByIds(ids)
+                val zoneId = java.time.ZoneId.systemDefault()
+                val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
+                val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
+
+                val entities = mediaItems.map { item ->
+                    val instant = java.time.Instant.ofEpochSecond(item.dateAdded)
+                    val zonedDateTime = instant.atZone(zoneId)
+                    val dayStr = dayFormatter.format(zonedDateTime)
+                    val monthStr = monthFormatter.format(zonedDateTime)
+
+                    MediaEntity(
+                        id = item.id,
+                        uri = item.uri.toString(),
+                        displayName = item.displayName,
+                        dateAdded = item.dateAdded,
+                        bucketId = item.bucketId,
+                        bucketName = item.bucketName,
+                        mimeType = item.mimeType,
+                        width = item.width,
+                        height = item.height,
+                        size = item.size,
+                        duration = if (item.isVideo) item.duration else null,
+                        isVideo = item.isVideo,
+                        path = item.path,
+                        dateGroupDay = dayStr,
+                        dateGroupMonth = monthStr
+                    )
+                }
+
+                val foundIds = entities.map { it.id }.toSet()
+                val missingIds = ids.filterNot { it in foundIds }
+
+                database.withTransaction {
+                    if (entities.isNotEmpty()) {
+                        database.mediaDao().upsertAll(entities)
+                    }
+                    if (missingIds.isNotEmpty()) {
+                        database.mediaDao().deleteByIdsChunked(missingIds)
+                        database.favoriteDao().removeFavoritesChunked(missingIds)
+                        database.mediaLabelDao().deleteLabelsForMediaIdsChunked(missingIds)
+                    }
+                }
+
+                if (entities.isNotEmpty()) {
+                    scheduleDeferredLabelingIfNeeded(context)
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("SYNC_ENGINE", "Error in incremental sync, falling back to full refresh", e)
+                lastSyncCompletedMs = 0L
+                refresh(context, showLoader = false)
+            }
+        }
+    }
 
     /**
-     * Schedule deferred ML labeling only if unlabeled images exist
-     * 
-     * Called after refresh() completes to ensure allImages is populated.
-     * Checks if any images need labeling before scheduling worker.
-     * 
-     * @param context Context for WorkManager scheduling
+     * Schedule deferred ML labeling only if unlabeled images exist.
      */
     fun scheduleDeferredLabelingIfNeeded(context: Context) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Query DB to check if any media is unlabeled
-                val processedIds = database.mediaLabelDao().getAllProcessedIds().toSet()
-                val unlabeledCount = mediaFlow.value.count { it.id !in processedIds }
-                
+                val unlabeledCount = database.mediaDao().getUnlabeledImageCount()
                 if (unlabeledCount > 0) {
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "ML: Deferred labeling scheduled ($unlabeledCount unlabeled)")
+                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "ML: Deferred labeling scheduled ($unlabeledCount unlabeled images)")
                     com.prantiux.pixelgallery.ml.ImageLabelScheduler.scheduleDeferredLabeling(context)
                 } else {
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "ML: No labeling needed (all media labeled)")
+                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "ML: No labeling needed (all images labeled)")
                 }
             } catch (e: Exception) {
                 android.util.Log.e("MediaViewModel", "Error checking labeling status", e)
@@ -2908,9 +3943,9 @@ class MediaViewModel : ViewModel() {
     private suspend fun removeMediaFromRoom(ids: List<Long>) {
         if (ids.isEmpty()) return
         withContext(Dispatchers.IO) {
-            database.mediaDao().deleteByIds(ids)
-            database.favoriteDao().removeFavorites(ids)
-            database.mediaLabelDao().deleteLabelsForMediaIds(ids)
+            database.mediaDao().deleteByIdsChunked(ids)
+            database.favoriteDao().removeFavoritesChunked(ids)
+            database.mediaLabelDao().deleteLabelsForMediaIdsChunked(ids)
         }
     }
 

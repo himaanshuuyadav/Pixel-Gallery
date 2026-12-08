@@ -85,7 +85,12 @@ private val LightColorScheme = lightColorScheme(
     inversePrimary = ExpressiveInversePrimaryLight,
     outline = ExpressiveOutlineLight,
     outlineVariant = ExpressiveOutlineVariantLight,
-    scrim = ExpressiveScrimLight
+    scrim = ExpressiveScrimLight,
+    surfaceContainerLowest = ExpressiveSurfaceContainerLowestLight,
+    surfaceContainerLow = ExpressiveSurfaceContainerLowLight,
+    surfaceContainer = ExpressiveSurfaceContainerLight,
+    surfaceContainerHigh = ExpressiveSurfaceContainerHighLight,
+    surfaceContainerHighest = ExpressiveSurfaceContainerHighestLight
 )
 
 @Composable

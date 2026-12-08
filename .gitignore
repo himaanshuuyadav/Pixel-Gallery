@@ -58,3 +58,6 @@ app/src/release/
 
 ReFra-main/
 Zenith-master/
+
+keystore.properties
+app/keystore.properties

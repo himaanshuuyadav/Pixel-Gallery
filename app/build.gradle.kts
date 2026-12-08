@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,6 +8,27 @@ plugins {
     id("com.google.devtools.ksp") version "2.1.0-1.0.29"
     id("kotlin-parcelize")
 }
+
+val keystoreProperties = Properties().apply {
+    val candidateFiles = listOf(
+        rootProject.file("keystore.properties"),
+        file("keystore.properties")
+    )
+    candidateFiles.firstOrNull { it.exists() }?.inputStream()?.use { load(it) }
+}
+
+fun releaseSigningValue(propKey: String, envKey: String): String? =
+    keystoreProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = releaseSigningValue("storeFile", "KEYSTORE_FILE")
+val releaseStorePassword = releaseSigningValue("storePassword", "KEYSTORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "KEY_ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.prantiux.pixelgallery"
@@ -24,6 +47,17 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -32,7 +66,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+        create("releaseTest") {
+            initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
     kotlinOptions {
@@ -42,10 +83,7 @@ android {
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
             "-opt-in=androidx.compose.animation.ExperimentalAnimationApi",
             "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
-            "-opt-in=androidx.compose.ui.ExperimentalComposeUiApi",
-            "-Xno-param-assertions",
-            "-Xno-call-assertions",
-            "-Xno-receiver-assertions"
+            "-opt-in=androidx.compose.ui.ExperimentalComposeUiApi"
         )
     }
     
@@ -55,10 +93,7 @@ android {
     }
     buildFeatures {
         compose = true
-        buildConfig = false
-    }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.15"
+        buildConfig = true
     }
     packaging {
         jniLibs {
@@ -71,13 +106,26 @@ android {
 
     lint {
         disable += "NullSafeMutableLiveData"
-        checkReleaseBuilds = false
     }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+        }
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
     // Editor UI & Rendering
     implementation("dev.chrisbanes.haze:haze:1.7.2")
     implementation("dev.chrisbanes.haze:haze-materials:1.7.2")
@@ -85,10 +133,6 @@ dependencies {
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.0.0")
     implementation("androidx.compose.material3.adaptive:adaptive-navigation:1.0.0")
     
-    // Glide Image Rendering
-    implementation("com.github.bumptech.glide:compose:1.0.0-beta01")
-    implementation("io.github.panpf.zoomimage:zoomimage-compose-glide:1.4.0")
-
     // Image Processing Backend
     implementation("com.github.awxkee:aire:0.18.1")
 
@@ -110,9 +154,6 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     
-    // Google Fonts
-    implementation("androidx.compose.ui:ui-text-google-fonts")
-    
     // Material3 Expressive APIs (MaterialShapes, LoadingIndicator)
     implementation("androidx.compose.material3:material3:1.5.0-alpha15")
     implementation("androidx.graphics:graphics-shapes:1.0.1")
@@ -131,11 +172,9 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
-    // ExoPlayer and Transformer for video playback & editing
+    // ExoPlayer for video playback
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-ui:1.5.0")
-    implementation("androidx.media3:media3-transformer:1.5.0")
-    implementation("androidx.media3:media3-effect:1.5.0")
 
     // Image Processing & Cropping
     implementation(project(":libs:cropper"))
@@ -166,8 +205,9 @@ dependencies {
     implementation("androidx.paging:paging-runtime-ktx:3.2.1")
     implementation("androidx.paging:paging-compose:3.2.1")
     
-    // ML Kit - On-device Image Labeling (100% offline)
+    // ML Kit - On-device Image Labeling (bundled) & Text Recognition (Play Services dynamic)
     implementation("com.google.mlkit:image-labeling:17.0.8")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     
     // Kotlin Coroutines Play Services (for ML Kit Task.await())
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
@@ -184,7 +224,13 @@ dependencies {
 
     // Testing
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.room:room-testing:$roomVersion")
+    androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

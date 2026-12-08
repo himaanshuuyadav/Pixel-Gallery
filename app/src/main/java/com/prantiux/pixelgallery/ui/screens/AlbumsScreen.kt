@@ -1,6 +1,13 @@
 package com.prantiux.pixelgallery.ui.screens
 
 import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.ui.res.stringResource
+import com.prantiux.pixelgallery.R
 import coil.request.videoFrameMicros
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
@@ -70,7 +79,7 @@ import com.prantiux.pixelgallery.model.CategorizedAlbums
 import com.prantiux.pixelgallery.ui.components.AlbumTabAnimation
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
-import com.prantiux.pixelgallery.ui.components.ConsistentHeader
+import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
 import com.prantiux.pixelgallery.ui.components.ExpressiveLoadingIndicator
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
@@ -101,7 +110,8 @@ fun AlbumsScreen(
     onNavigateToSecureFolderSetup: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     viewModel: MediaViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isActiveTab: Boolean = true
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -110,12 +120,21 @@ fun AlbumsScreen(
     // UNFILTERED: Use allCategorizedAlbumsFlow (not affected by Photos View Settings filter)
     // Albums tab must show ALL albums regardless of Photos tab selection
     val allAlbums by viewModel.allAlbumsFlow.collectAsState()
-    val favorites by viewModel.favoritesFlow.collectAsState()
+    val albumsLoaded by viewModel.albumsLoaded.collectAsState()
+    val favoritesCount by viewModel.favoritesCountFlow.collectAsState()
     val trashedItems by viewModel.trashedItems.collectAsState()
+    val secureCount by viewModel.secureMediaCount.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val albumOrderMode by settingsDataStore.albumOrderModeFlow.collectAsState(initial = "Based on no. of images")
     val mainAlbumOrder by settingsDataStore.mainAlbumOrderFlow.collectAsState(initial = emptyList())
     val otherAlbumOrder by settingsDataStore.otherAlbumOrderFlow.collectAsState(initial = emptyList())
+    val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
+    val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
+    val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
+    val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
+    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
     var localAlbumOrderMode by remember { mutableStateOf<String?>(null) }
     var localMainAlbumOrder by remember { mutableStateOf<List<String>?>(null) }
     var localOtherAlbumOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -134,31 +153,44 @@ fun AlbumsScreen(
     val density = LocalDensity.current
     val cardSpacing = with(density) { AlbumCardSpacing.toPx() }
 
-    // Ensure recycle-bin count is available when Albums tab opens.
+    // Ensure recycle-bin count and secure count are available when Albums tab opens.
     LaunchedEffect(context) {
         viewModel.loadTrashedItems(context)
+        viewModel.updateSecureMediaCount(context)
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         val navBarHeight = calculateNavBarPadding()
-        
-        if (!isLoading && allAlbums.isEmpty()) {
+        val hideEmptyAlbums by settingsDataStore.hideEmptyAlbumsFlow.collectAsState(initial = false)
+        val visibleAlbums = remember(allAlbums, hiddenAlbums, hideEmptyAlbums) {
+            allAlbums.filterNot { it.id in hiddenAlbums || (hideEmptyAlbums && it.itemCount <= 0) }
+        }
+
+        if ((isLoading || !albumsLoaded) && visibleAlbums.isEmpty()) {
+            AlbumsSkeletalLoader(navBarHeight = navBarHeight)
+        } else if (visibleAlbums.isEmpty()) {
             PremiumEmptyState(
                 icon = FontIcons.GridView,
                 title = "No albums found",
                 subtitle = "Your photos will be grouped here\nwhen albums are created.",
+                variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.ALBUMS,
                 modifier = Modifier.align(Alignment.Center)
             )
-        } else if (isLoading && allAlbums.isEmpty()) {
-            AlbumsSkeletalLoader(navBarHeight = navBarHeight)
-        } else if (!isLoading || allAlbums.isNotEmpty()) {
-            val albums = remember(allAlbums, effectiveAlbumOrderMode, effectiveMainAlbumOrder, effectiveOtherAlbumOrder) {
+        } else {
+            val albums = remember(visibleAlbums, effectiveAlbumOrderMode, effectiveMainAlbumOrder, effectiveOtherAlbumOrder) {
                 buildDisplayAlbums(
-                    allAlbums = allAlbums,
+                    allAlbums = visibleAlbums,
                     mode = effectiveAlbumOrderMode,
                     mainOrderIds = effectiveMainAlbumOrder,
                     otherOrderIds = effectiveOtherAlbumOrder
                 )
+            }
+            LaunchedEffect(albums.mainAlbums.size) {
+                if (albums.mainAlbums.isEmpty()) {
+                    selectedMainAlbumIndex = 0
+                } else if (selectedMainAlbumIndex >= albums.mainAlbums.size) {
+                    selectedMainAlbumIndex = albums.mainAlbums.lastIndex
+                }
             }
             val headerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
             val backgroundColor = MaterialTheme.colorScheme.surface
@@ -226,7 +258,8 @@ fun AlbumsScreen(
                         onViewAllClick = onNavigateToAllAlbums,
                         onTabLongPress = { album -> albumActionsSheet = album },
                         onEditClick = { showReorderBottomSheet = true },
-                        onSettingsClick = onNavigateToSettings
+                        onSettingsClick = onNavigateToSettings,
+                        setStatusBarEnabled = isActiveTab
                     )
                 }
 
@@ -248,7 +281,12 @@ fun AlbumsScreen(
                             onViewAllClick = { 
                                 onNavigateToAlbum(albums.mainAlbums[selectedMainAlbumIndex].id) 
                             },
-                            onAlbumActionsClick = { album -> albumActionsSheet = album }
+                            onAlbumActionsClick = { album -> albumActionsSheet = album },
+                            favoriteAlbums = favoriteAlbums,
+                            exitingIds = exitingIds,
+                            badgeType = badgeType,
+                            badgeEnabled = badgeEnabled,
+                            thumbnailQuality = thumbnailQuality
                         )
                     }
                 }
@@ -261,7 +299,9 @@ fun AlbumsScreen(
                             onViewAllClick = onNavigateToAllAlbums,
                             onAlbumClick = onNavigateToAlbum,
                             onAlbumLongPress = { album -> albumActionsSheet = album },
-                            onAlbumMenuClick = { album -> albumActionsSheet = album }
+                            onAlbumMenuClick = { album -> albumActionsSheet = album },
+                            favoriteAlbums = favoriteAlbums,
+                            exitingIds = exitingIds
                         )
                     }
                 }
@@ -280,8 +320,8 @@ fun AlbumsScreen(
                             }
                         },
                         onRecycleBinClick = onNavigateToRecycleBin,
-                        favoritesCount = favorites.size,
-                        secureCount = 0, // TODO: Get secure count from repository if needed
+                        favoritesCount = favoritesCount,
+                        secureCount = secureCount,
                         recycleBinCount = trashedItems.size
                     )
                 }
@@ -296,7 +336,25 @@ fun AlbumsScreen(
             albumActionsSheet?.let { album ->
                 AlbumActionsBottomSheet(
                     album = album,
-                    onDismiss = { albumActionsSheet = null }
+                    onDismiss = { albumActionsSheet = null },
+                    isFavorite = album.id in favoriteAlbums,
+                    isHidden = album.id in hiddenAlbums,
+                    isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                    onAddToFavourite = {
+                        viewModel.toggleFavoriteAlbum(album.id)
+                    },
+                    onHideAlbum = {
+                        viewModel.hideAlbum(album.id, album.name)
+                    },
+                    onToggleShowInPhotosTab = {
+                        viewModel.toggleShowInPhotosTab(album.id)
+                    },
+                    onLoadDetails = {
+                        viewModel.getAlbumDetails(album.id)
+                    },
+                    onDeleteAlbum = {
+                        viewModel.deleteAlbum(context, album.id, skipConfirmation = true)
+                    }
                 )
             }
 
@@ -337,12 +395,13 @@ fun AlbumsHeaderWithTabs(
     onViewAllClick: () -> Unit,
     onTabLongPress: (Album) -> Unit = {},
     onEditClick: () -> Unit = {},
-    onSettingsClick: () -> Unit = {}
+    onSettingsClick: () -> Unit = {},
+    setStatusBarEnabled: Boolean = true
 ) {
     val headerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
     
     // Set status bar to match header background
-    com.prantiux.pixelgallery.ui.components.SetStatusBarColor(headerColor)
+    SetStatusBarColor(headerColor, enabled = setStatusBarEnabled)
     
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -406,11 +465,11 @@ fun AlbumsHeaderWithTabs(
  * Header with "Albums" title - respects system status bar
  */
 @Composable
-fun AlbumsHeader() {
+fun AlbumsHeader(setStatusBarEnabled: Boolean = true) {
     val headerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
     
     // Set status bar to match header background
-    com.prantiux.pixelgallery.ui.components.SetStatusBarColor(headerColor)
+    SetStatusBarColor(headerColor, enabled = setStatusBarEnabled)
     
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -451,9 +510,11 @@ fun MainAlbumTabs(
     val scope = rememberCoroutineScope()
     
     // Auto-scroll to selected tab
-    LaunchedEffect(selectedIndex) {
-        scope.launch {
-            lazyListState.animateScrollToItem(selectedIndex)
+    LaunchedEffect(selectedIndex, albums.size) {
+        if (selectedIndex in albums.indices) {
+            scope.launch {
+                lazyListState.animateScrollToItem(selectedIndex)
+            }
         }
     }
     
@@ -463,7 +524,7 @@ fun MainAlbumTabs(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.padding(bottom = 8.dp)
     ) {
-        items(albums.size) { index ->
+        items(albums.size, key = { albums[it].id }) { index ->
             RectangularPillTab(
                 label = albums[index].name,
                 count = albums[index].itemCount,
@@ -588,7 +649,7 @@ fun ViewAllPillButton(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Text(
-                text = "View All",
+                text = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.view_all),
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.SemiBold
                 ),
@@ -658,7 +719,12 @@ fun HighlightAlbumSection(
     onCardWidthMeasured: (Float) -> Unit,
     onTabChange: (Int) -> Unit,
     onViewAllClick: () -> Unit,
-    onAlbumActionsClick: (Album) -> Unit = {}
+    onAlbumActionsClick: (Album) -> Unit = {},
+    favoriteAlbums: Set<String> = emptySet(),
+    exitingIds: Set<String> = emptySet(),
+    badgeType: String = "Duration with icon",
+    badgeEnabled: Boolean = true,
+    thumbnailQuality: String = "Automatic"
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -677,7 +743,7 @@ fun HighlightAlbumSection(
                 cardWidth = coordinates.size.width.toFloat()
                 onCardWidthMeasured(cardWidth)
             }
-            .pointerInput(currentTabIndex) {
+            .pointerInput(currentTabIndex, albums.size) {
                 detectHorizontalDragGestures(
                     onDragStart = {
                         // Cancel any ongoing animation
@@ -685,7 +751,7 @@ fun HighlightAlbumSection(
                     },
                     onDragEnd = {
                         scope.launch {
-                            val progress = dragOffset.value / cardWidth
+                            val progress = if (cardWidth > 0f) dragOffset.value / cardWidth else 0f
                             val threshold = swipeThreshold
                             
                             // Determine target index based on drag direction and threshold
@@ -779,6 +845,10 @@ fun HighlightAlbumSection(
                 viewModel = viewModel,
                 onViewAllClick = onViewAllClick,
                 onAlbumActionsClick = onAlbumActionsClick,
+                isFavorite = it.id in favoriteAlbums,
+                badgeType = badgeType,
+                badgeEnabled = badgeEnabled,
+                thumbnailQuality = thumbnailQuality,
                 modifier = Modifier
                     .zIndex(0f)
                     .graphicsLayer {
@@ -807,6 +877,10 @@ fun HighlightAlbumSection(
                 viewModel = viewModel,
                 onViewAllClick = onViewAllClick,
                 onAlbumActionsClick = onAlbumActionsClick,
+                isFavorite = it.id in favoriteAlbums,
+                badgeType = badgeType,
+                badgeEnabled = badgeEnabled,
+                thumbnailQuality = thumbnailQuality,
                 modifier = Modifier
                     .zIndex(0f)
                     .graphicsLayer {
@@ -828,18 +902,48 @@ fun HighlightAlbumSection(
             }
         }
         
-        // Current card (moves with finger)
-        AlbumPreviewCard(
-            album = currentAlbum,
-            viewModel = viewModel,
-            onViewAllClick = onViewAllClick,
-            onAlbumActionsClick = onAlbumActionsClick,
+        // Current card (moves with finger and smoothly transitions if active album changes/hides)
+        AnimatedContent(
+            targetState = currentAlbum,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(260)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)))
+                    .togetherWith(fadeOut(animationSpec = tween(180)))
+            },
+            contentKey = { it.id },
             modifier = Modifier
                 .zIndex(1f)
                 .graphicsLayer {
                     translationX = offset
+                },
+            label = "highlight_album_card"
+        ) { targetAlbum ->
+            val isExiting = targetAlbum.id in exitingIds
+            val exitScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (isExiting) 0.9f else 1f,
+                animationSpec = tween(durationMillis = 230),
+                label = "highlight_exit_scale"
+            )
+            val exitAlpha by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (isExiting) 0f else 1f,
+                animationSpec = tween(durationMillis = 210),
+                label = "highlight_exit_alpha"
+            )
+            AlbumPreviewCard(
+                album = targetAlbum,
+                viewModel = viewModel,
+                onViewAllClick = onViewAllClick,
+                onAlbumActionsClick = onAlbumActionsClick,
+                isFavorite = targetAlbum.id in favoriteAlbums,
+                badgeType = badgeType,
+                badgeEnabled = badgeEnabled,
+                thumbnailQuality = thumbnailQuality,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = exitScale
+                    scaleY = exitScale
+                    alpha = exitAlpha
                 }
-        )
+            )
+        }
     }
 }
 
@@ -852,6 +956,10 @@ fun AlbumPreviewCard(
     viewModel: com.prantiux.pixelgallery.viewmodel.MediaViewModel,
     onViewAllClick: () -> Unit,
     onAlbumActionsClick: (Album) -> Unit = {},
+    isFavorite: Boolean = false,
+    badgeType: String = "Duration with icon",
+    badgeEnabled: Boolean = true,
+    thumbnailQuality: String = "Automatic",
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -892,22 +1000,25 @@ fun AlbumPreviewCard(
                                         viewModel.showMediaOverlay(
                                             mediaType = "album",
                                             albumId = album.id,
-                                            selectedIndex = index
+                                            selectedIndex = index,
+                                            selectedItemId = mediaItem.id
                                         )
                                     },
-                                    badgeType = "Duration with icon",
-                                    badgeEnabled = true,
+                                    badgeType = badgeType,
+                                    badgeEnabled = badgeEnabled,
+                                    thumbnailQuality = thumbnailQuality,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
                         // Fill empty slots if less than 3 items
-                        repeat(3 - minOf(3, itemsToShow.size)) {
+                        val shownInRow1 = minOf(3, itemsToShow.size)
+                        repeat(3 - shownInRow1) { slotIdx ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f)
-                                    .clip(com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(itemsToShow.size))
+                                    .clip(com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(shownInRow1 + slotIdx))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                             )
                         }
@@ -942,12 +1053,14 @@ fun AlbumPreviewCard(
                                             viewModel.showMediaOverlay(
                                                 mediaType = "album",
                                                 albumId = album.id,
-                                                selectedIndex = index
+                                                selectedIndex = index,
+                                                selectedItemId = mediaItem.id
                                             )
                                         }
                                     },
-                                    badgeType = if (isSixthImage && remainingCount > 0) "None" else "Duration with icon",
-                                    badgeEnabled = true,
+                                    badgeType = if (isSixthImage && remainingCount > 0) "None" else badgeType,
+                                    badgeEnabled = if (isSixthImage && remainingCount > 0) true else badgeEnabled,
+                                    thumbnailQuality = thumbnailQuality,
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -975,12 +1088,13 @@ fun AlbumPreviewCard(
                             }
                         }
                         // Fill empty slots if less than 6 items total
-                        repeat(3 - minOf(3, maxOf(0, itemsToShow.size - 3))) {
+                        val shownInRow2 = minOf(3, maxOf(0, itemsToShow.size - 3))
+                        repeat(3 - shownInRow2) { slotIdx ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f)
-                                    .clip(com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(itemsToShow.size + it))
+                                    .clip(com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(3 + shownInRow2 + slotIdx))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                             )
                         }
@@ -1015,17 +1129,32 @@ fun AlbumPreviewCard(
                     modifier = Modifier
                         .weight(1f)
                         .combinedClickable(
-                            onClick = {},
+                            onClick = onViewAllClick,
                             onLongClick = { onAlbumActionsClick(album) }
                         )
                 ) {
-                    Text(
-                        text = album.name,
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = album.name,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isFavorite) {
+                            FontIcon(
+                                unicode = FontIcons.Favorite,
+                                contentDescription = "Favourite album",
+                                size = 16.sp,
+                                tint = MaterialTheme.colorScheme.primary,
+                                filled = true
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${album.itemCount} items",
@@ -1040,7 +1169,7 @@ fun AlbumPreviewCard(
                             contentColor = MaterialTheme.colorScheme.primary
                         )
                     ) {
-                        Text("View All")
+                        Text(androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.view_all))
                     }
                     IconButton(onClick = { onAlbumActionsClick(album) }) {
                         FontIcon(
@@ -1064,12 +1193,16 @@ fun OtherAlbumsSection(
     onViewAllClick: () -> Unit,
     onAlbumClick: (String) -> Unit,
     onAlbumLongPress: ((Album) -> Unit)? = null,
-    onAlbumMenuClick: ((Album) -> Unit)? = null) {
+    onAlbumMenuClick: ((Album) -> Unit)? = null,
+    favoriteAlbums: Set<String> = emptySet(),
+    exitingIds: Set<String> = emptySet()
+) {
     val carouselState = rememberCarouselState { albums.size }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .padding(vertical = 8.dp)
     ) {
         Row(
@@ -1086,7 +1219,7 @@ fun OtherAlbumsSection(
                 color = MaterialTheme.colorScheme.primary
             )
             TextButton(onClick = onViewAllClick) {
-                Text("View all")
+                Text(androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.view_all))
             }
         }
         
@@ -1115,6 +1248,8 @@ fun OtherAlbumsSection(
                 onLongPress = if (onAlbumLongPress != null) {{ onAlbumLongPress(album) }} else null,
                 onMenuClick = if (onAlbumMenuClick != null) {{ onAlbumMenuClick(album) }} else null,
                 showTitle = isMostlyVisible,
+                isFavorite = album.id in favoriteAlbums,
+                isExiting = album.id in exitingIds,
                 modifier = Modifier
                     .width(160.dp)
                     .height(170.dp)
@@ -1136,13 +1271,30 @@ fun OtherAlbumPillButton(
     onLongPress: (() -> Unit)?,
     onMenuClick: (() -> Unit)?,
     showTitle: Boolean = true,
+    isFavorite: Boolean = false,
+    isExiting: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val exitScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isExiting) 0.82f else 1f,
+        animationSpec = tween(durationMillis = 240),
+        label = "other_album_exit_scale"
+    )
+    val exitAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isExiting) 0f else 1f,
+        animationSpec = tween(durationMillis = 210),
+        label = "other_album_exit_alpha"
+    )
 
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = exitScale
+                scaleY = exitScale
+                alpha = exitAlpha
+            }
             .bounceClick()
             .combinedClickable(
                 onClick = onClick,
@@ -1157,7 +1309,7 @@ fun OtherAlbumPillButton(
             val isVideo = album.topMediaItems.firstOrNull()?.isVideo == true
             
             val coverData = remember(album.coverUri, isVideo) {
-                if (isVideo && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                     com.prantiux.pixelgallery.image.MediaThumbnailRequest(album.coverUri, isVideo)
                 } else {
                     album.coverUri
@@ -1168,6 +1320,7 @@ fun OtherAlbumPillButton(
                 model = ImageRequest.Builder(context)
                     .data(coverData)
                     .size(360, 510)
+                    .memoryCacheKey("${album.coverUri}_album_cover")
                     .crossfade(false)
                     .apply {
                         if (isVideo && coverData !is com.prantiux.pixelgallery.image.MediaThumbnailRequest) {
@@ -1189,26 +1342,50 @@ fun OtherAlbumPillButton(
         }
 
         if (onMenuClick != null) {
-            Surface(
+            IconButton(
                 onClick = onMenuClick,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(30.dp)
+                    .size(48.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    FontIcon(
-                        unicode = FontIcons.MoreVert,
-                        contentDescription = "Album actions",
-                        size = 18.sp,
-                        tint = Color.White
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FontIcon(
+                            unicode = FontIcons.MoreVert,
+                            contentDescription = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.album_actions_cd),
+                            size = 18.sp,
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
         
+        if (isFavorite) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(9.dp)
+                    .size(28.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    FontIcon(
+                        unicode = FontIcons.Favorite,
+                        contentDescription = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.favourite_album_cd),
+                        size = 15.sp,
+                        tint = MaterialTheme.colorScheme.primary,
+                        filled = true
+                    )
+                }
+            }
+        }
+
         if (showTitle) {
             // Overlaid pill label at bottom center
             Text(
@@ -1258,7 +1435,7 @@ fun SpecialActionButtons(
         // Favourites - Top card
         SpecialActionCard(
             iconUnicode = FontIcons.Favorite,
-            label = "Favourites",
+            label = stringResource(R.string.favourites),
             description = "Your favourite photos and albums",
             onClick = onStarredClick,
             position = SpecialCardPosition.TOP,
@@ -1270,7 +1447,7 @@ fun SpecialActionButtons(
         // Secure Folder - Bottom card
         SpecialActionCard(
             iconUnicode = FontIcons.Lock,
-            label = "Secure Folder",
+            label = stringResource(R.string.secure_folder),
             description = "Protected content",
             onClick = onSecureClick,
             position = SpecialCardPosition.BOTTOM,
@@ -1282,7 +1459,7 @@ fun SpecialActionButtons(
         // Recycle Bin - Separate single card
         SpecialActionCard(
             iconUnicode = FontIcons.Delete,
-            label = "Recycle Bin",
+            label = stringResource(R.string.recycle_bin),
             description = "Recently deleted",
             onClick = onRecycleBinClick,
             position = SpecialCardPosition.SINGLE,
@@ -1517,8 +1694,6 @@ fun ReorderBottomSheet(
         }
 
         // Switching FROM any mode TO Based on no. of images / Recently updated
-        isLoadingNewOrder = true
-        kotlinx.coroutines.delay(350)
         val (sortedAlbums, newMainCount) = calculateSortedAlbums(allAlbumsList, albumsOrder)
         allAlbumsList = sortedAlbums
         mainCount = newMainCount
@@ -1661,8 +1836,8 @@ fun ReorderBottomSheet(
                         Spacer(modifier = Modifier.height(24.dp))
                     }
                     
-                    if (allAlbumsList.isNotEmpty()) {
-                        item {
+                    if (mainCount > 0 && allAlbumsList.isNotEmpty()) {
+                        item(key = "main_albums_header") {
                             Text(
                                 text = "Main albums",
                                 style = MaterialTheme.typography.titleMedium,
@@ -1673,9 +1848,47 @@ fun ReorderBottomSheet(
                         }
                     }
 
-                    items(allAlbumsList.size, key = { allAlbumsList[it].id }) { index ->
-                        val album = allAlbumsList[index]
-                        if (index == mainCount && mainCount in 1 until allAlbumsList.size) {
+                    val mainAlbumsSlice = allAlbumsList.take(mainCount)
+                    val otherAlbumsSlice = allAlbumsList.drop(mainCount)
+
+                    items(mainAlbumsSlice.size, key = { mainAlbumsSlice[it].id }) { index ->
+                        val album = mainAlbumsSlice[index]
+                        ReorderableItem(
+                            state = reorderableState,
+                            key = album.id,
+                            enabled = true
+                        ) { isDragging ->
+                            DraggableAlbumItem(
+                                albumName = album.name,
+                                position = when {
+                                    mainAlbumsSlice.size == 1 -> AlbumItemPosition.SINGLE
+                                    index == 0 -> AlbumItemPosition.TOP
+                                    index == mainAlbumsSlice.size - 1 -> AlbumItemPosition.BOTTOM
+                                    else -> AlbumItemPosition.MIDDLE
+                                },
+                                isDragging = isDragging,
+                                handleModifier = Modifier.draggableHandle(
+                                    onDragStarted = {
+                                        if (albumsOrder != "Custom") {
+                                            albumsOrder = "Custom"
+                                            albumsOrderExpanded = false
+                                        }
+                                        dragStartMs = SystemClock.elapsedRealtime()
+                                        reorderHandleInUse = true
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    },
+                                    onDragStopped = {
+                                        reorderHandleInUse = false
+                                        dragStartMs = null
+                                        view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                    }
+                                )
+                            )
+                        }
+                    }
+
+                    if (otherAlbumsSlice.isNotEmpty()) {
+                        item(key = "other_albums_header") {
                             Spacer(modifier = Modifier.height(24.dp))
                             Text(
                                 text = "Other albums",
@@ -1685,7 +1898,10 @@ fun ReorderBottomSheet(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
                             )
                         }
+                    }
 
+                    items(otherAlbumsSlice.size, key = { otherAlbumsSlice[it].id }) { index ->
+                        val album = otherAlbumsSlice[index]
                         ReorderableItem(
                             state = reorderableState,
                             key = album.id,
@@ -1694,9 +1910,9 @@ fun ReorderBottomSheet(
                             DraggableAlbumItem(
                                 albumName = album.name,
                                 position = when {
-                                    allAlbumsList.size == 1 -> AlbumItemPosition.SINGLE
+                                    otherAlbumsSlice.size == 1 -> AlbumItemPosition.SINGLE
                                     index == 0 -> AlbumItemPosition.TOP
-                                    index == allAlbumsList.size - 1 -> AlbumItemPosition.BOTTOM
+                                    index == otherAlbumsSlice.size - 1 -> AlbumItemPosition.BOTTOM
                                     else -> AlbumItemPosition.MIDDLE
                                 },
                                 isDragging = isDragging,
@@ -1741,7 +1957,6 @@ fun ReorderBottomSheet(
                                 allAlbumsList.drop(mainCount).map { it.id }
                             )
                             scope.launch {
-                                kotlinx.coroutines.delay(1000)
                                 sheetState.hide()
                                 onDismiss()
                             }
@@ -1777,18 +1992,13 @@ unicode = FontIcons.Check,
                             if (isRestoring) return@FilledTonalIconButton
                             isRestoring = true
                             albumsOrderExpanded = false
-                            isLoadingNewOrder = true
-                            scope.launch {
-                                kotlinx.coroutines.delay(350)
-                                val restoredAlbums = (mainAlbums + otherAlbums).toMutableList()
-                                val (sortedAlbums, newMainCount) = calculateSortedAlbums(restoredAlbums, "Based on no. of images")
-                                allAlbumsList = sortedAlbums
-                                mainCount = newMainCount
-                                previousAlbumsOrder = "Based on no. of images"
-                                albumsOrder = "Based on no. of images"
-                                isLoadingNewOrder = false
-                                isRestoring = false
-                            }
+                            val restoredAlbums = (mainAlbums + otherAlbums).toMutableList()
+                            val (sortedAlbums, newMainCount) = calculateSortedAlbums(restoredAlbums, "Based on no. of images")
+                            allAlbumsList = sortedAlbums
+                            mainCount = newMainCount
+                            previousAlbumsOrder = "Based on no. of images"
+                            albumsOrder = "Based on no. of images"
+                            isRestoring = false
                         },
                         modifier = Modifier.size(56.dp),
                         shape = RoundedCornerShape(

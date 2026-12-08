@@ -13,20 +13,30 @@ import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.withFrameNanos
 import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import android.net.Uri
+import android.os.SystemClock
 import coil.ImageLoader
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.prantiux.pixelgallery.navigation.AppNavigation
+import com.prantiux.pixelgallery.ui.screens.MediaPickerScreen
 import com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import kotlinx.coroutines.Dispatchers
@@ -39,10 +49,41 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "MainActivity"
 
+sealed interface LaunchMode {
+    object Normal : LaunchMode
+    data class ViewExternal(val uri: Uri, val mimeType: String?) : LaunchMode
+    data class Picker(
+        val allowMultiple: Boolean,
+        val mimeTypeFilter: String?,
+        val extraMimeTypes: Array<String>? = null
+    ) : LaunchMode {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (javaClass != other?.javaClass) return false
+            other as Picker
+            if (allowMultiple != other.allowMultiple) return false
+            if (mimeTypeFilter != other.mimeTypeFilter) return false
+            if (extraMimeTypes != null) {
+                if (other.extraMimeTypes == null) return false
+                if (!extraMimeTypes.contentEquals(other.extraMimeTypes)) return false
+            } else if (other.extraMimeTypes != null) return false
+            return true
+        }
+
+        override fun hashCode(): Int {
+            var result = allowMultiple.hashCode()
+            result = 31 * result + (mimeTypeFilter?.hashCode() ?: 0)
+            result = 31 * result + (extraMimeTypes?.contentHashCode() ?: 0)
+            return result
+        }
+    }
+}
+
 class MainActivity : FragmentActivity() {
     private val viewModel: MediaViewModel by viewModels()
     private var uiReady by mutableStateOf(false)
     private var deferredStartupScheduled = false
+    private var launchMode by mutableStateOf<LaunchMode>(LaunchMode.Normal)
     
     // Activity result launcher for trash request (Android 11+)
     private val trashRequestLauncher = registerForActivityResult(
@@ -83,10 +124,28 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    // Activity result launcher for ACCESS_MEDIA_LOCATION (Android 10+)
+    private val mediaLocationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+            Log.d(TAG, "ACCESS_MEDIA_LOCATION granted: $isGranted")
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs > 0L) {
+            com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs = 0L
+            lifecycleScope.launch(Dispatchers.IO) {
+                com.prantiux.pixelgallery.data.SecureMediaRepository(this@MainActivity).clearShareCache()
+            }
+        }
         // Ensure gallery stays up-to-date with any changes (e.g. photos taken) that happened while the app was in the background.
-        if (uiReady) {
+        if (uiReady &&
+            com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(this) &&
+            viewModel.mediaPermissionsGranted.value
+        ) {
             viewModel.refresh(this, showLoader = false)
         }
     }
@@ -105,6 +164,7 @@ class MainActivity : FragmentActivity() {
                 .start()
         }
         super.onCreate(savedInstanceState)
+        launchMode = parseLaunchMode(intent)
         
         // We need edge-to-edge for proper content padding with statusBarsPadding()
         // BUT we want solid bar colors, not transparent
@@ -148,112 +208,142 @@ class MainActivity : FragmentActivity() {
         
         setContent {
             var startupReady by remember { mutableStateOf(false) }
-            var showAppContent by remember { mutableStateOf(false) }
+            var showAppContent by rememberSaveable { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {
                 withFrameNanos { }
-
+                if (showAppContent) {
+                    uiReady = true
+                }
                 startupReady = true
-                scheduleDeferredStartupWork()
             }
 
             val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(this@MainActivity) }
             val appLockEnabledState = settingsDataStore.appLockEnabledFlow.collectAsState(initial = null)
             val appLockEnabled = appLockEnabledState.value
-            
-            var authSuccessful by remember { mutableStateOf(false) }
-            var authAttempted by remember { mutableStateOf(false) }
+            val appLockTimeout by settingsDataStore.appLockTimeoutFlow.collectAsState(initial = "Immediate")
+
+            var initialAppLockChecked by rememberSaveable { mutableStateOf(false) }
+            var authSuccessful by rememberSaveable { mutableStateOf(false) }
+            var authAttempted by rememberSaveable { mutableStateOf(false) }
+            var backgroundedAtElapsedMs by remember { mutableLongStateOf(0L) }
+
+            val triggerBiometricAppLock: () -> Unit = remember {
+                {
+                    if (!com.prantiux.pixelgallery.data.DeviceAuthHelper.canAuthenticate(this@MainActivity)) {
+                        authSuccessful = true
+                        authAttempted = false
+                        uiReady = true
+                        showAppContent = true
+                    } else if (!authAttempted) {
+                        authAttempted = true
+                        val executor = ContextCompat.getMainExecutor(this@MainActivity)
+                        val biometricPrompt = BiometricPrompt(
+                            this@MainActivity,
+                            executor,
+                            object : BiometricPrompt.AuthenticationCallback() {
+                                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                    super.onAuthenticationError(errorCode, errString)
+                                    authAttempted = false
+                                    finish()
+                                }
+
+                                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                    super.onAuthenticationSucceeded(result)
+                                    authSuccessful = true
+                                    authAttempted = false
+                                    uiReady = true
+                                    showAppContent = true
+                                }
+                            }
+                        )
+                        val promptInfo = com.prantiux.pixelgallery.data.DeviceAuthHelper.buildPromptInfo(
+                            title = "App Lock",
+                            subtitle = "Authenticate to access Pixel Gallery"
+                        )
+                        biometricPrompt.authenticate(promptInfo)
+                    }
+                }
+            }
+
+            LaunchedEffect(appLockEnabled) {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.setAppLockEnabled(
+                    this@MainActivity,
+                    appLockEnabled == true
+                )
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, appLockEnabled, appLockTimeout, initialAppLockChecked, authSuccessful) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+                        }
+                        Lifecycle.Event.ON_RESUME -> {
+                            // Clear suppression consumed across translucent dialogs (ON_PAUSE -> ON_RESUME without ON_STOP)
+                            if (com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock && backgroundedAtElapsedMs == 0L) {
+                                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
+                            }
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            if (com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock) {
+                                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
+                                backgroundedAtElapsedMs = 0L
+                                return@LifecycleEventObserver
+                            }
+                            if (appLockEnabled == true && initialAppLockChecked && authSuccessful && backgroundedAtElapsedMs > 0L) {
+                                val elapsed = SystemClock.elapsedRealtime() - backgroundedAtElapsedMs
+                                val timeoutMs = when (appLockTimeout) {
+                                    "1 min" -> 60_000L
+                                    "5 min" -> 300_000L
+                                    else -> 0L
+                                }
+                                if (elapsed >= timeoutMs) {
+                                    authSuccessful = false
+                                    authAttempted = false
+                                    showAppContent = false
+                                    backgroundedAtElapsedMs = 0L
+                                    triggerBiometricAppLock()
+                                } else {
+                                    backgroundedAtElapsedMs = 0L
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
 
             LaunchedEffect(startupReady, appLockEnabled) {
-                if (!startupReady || appLockEnabled == null) return@LaunchedEffect
-                
+                if (!startupReady || appLockEnabled == null || initialAppLockChecked) return@LaunchedEffect
+                initialAppLockChecked = true
+
                 if (appLockEnabled == true && !authSuccessful && !authAttempted) {
-                    authAttempted = true
-                    val executor = ContextCompat.getMainExecutor(this@MainActivity)
-                    val biometricPrompt = BiometricPrompt(this@MainActivity, executor,
-                        object : BiometricPrompt.AuthenticationCallback() {
-                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                                super.onAuthenticationError(errorCode, errString)
-                                finish()
-                            }
-
-                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                super.onAuthenticationSucceeded(result)
-                                authSuccessful = true
-                                uiReady = true
-                                showAppContent = true
-                            }
-
-                            override fun onAuthenticationFailed() {
-                                super.onAuthenticationFailed()
-                            }
-                        })
-
-                    val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                        .setTitle("App Lock")
-                        .setSubtitle("Authenticate to access Pixel Gallery")
-                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                        .build()
-
-                    biometricPrompt.authenticate(promptInfo)
-                } else if (appLockEnabled == false || authSuccessful) {
-                    // Wait one more frame so AppNavigation content is committed before splash exit.
+                    triggerBiometricAppLock()
+                } else {
+                    // Mark session unlocked so enabling App Lock in Settings mid-session arms ON_START lock immediately
+                    authSuccessful = true
                     withFrameNanos { }
                     uiReady = true
                     showAppContent = true
                 }
             }
-            var appTheme by remember { mutableStateOf("System Default") }
-            var dynamicColor by remember { mutableStateOf(true) }
-            var amoledMode by remember { mutableStateOf(false) }
-            var defaultTab by remember { mutableStateOf("Gallery") }
-            var lastUsedTab by remember { mutableStateOf("Gallery") }
-            
-            // Load theme settings
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                lifecycleScope.launch {
-                    settingsDataStore.appThemeFlow.collect { theme ->
-                        appTheme = theme
-                    }
+
+            LaunchedEffect(showAppContent) {
+                if (showAppContent) {
+                    scheduleDeferredStartupWork()
                 }
             }
-            
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                lifecycleScope.launch {
-                    settingsDataStore.dynamicColorFlow.collect { enabled ->
-                        dynamicColor = enabled
-                    }
-                }
-            }
-            
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                lifecycleScope.launch {
-                    settingsDataStore.amoledModeFlow.collect { enabled ->
-                        amoledMode = enabled
-                    }
-                }
-            }
-            
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                lifecycleScope.launch {
-                    settingsDataStore.defaultTabFlow.collect { tab ->
-                        defaultTab = tab
-                    }
-                }
-            }
-            
-            LaunchedEffect(startupReady) {
-                if (!startupReady) return@LaunchedEffect
-                lifecycleScope.launch {
-                    settingsDataStore.lastUsedTabFlow.collect { tab ->
-                        lastUsedTab = tab
-                    }
-                }
-            }
+            val appTheme by settingsDataStore.appThemeFlow.collectAsState(initial = "System Default")
+            val dynamicColor by settingsDataStore.dynamicColorFlow.collectAsState(initial = true)
+            val amoledMode by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
+            val defaultTab by settingsDataStore.defaultTabFlow.collectAsState(initial = "Photos")
+            val lastUsedTab by settingsDataStore.lastUsedTabFlow.collectAsState(initial = "Photos")
             
             // Determine dark theme based on settings
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -284,23 +374,63 @@ class MainActivity : FragmentActivity() {
                 }
             }
             
+            var handledExternalUri by rememberSaveable { mutableStateOf<String?>(null) }
+            LaunchedEffect(launchMode, showAppContent) {
+                if (showAppContent) {
+                    val mode = launchMode
+                    if (mode is LaunchMode.ViewExternal) {
+                        val uriStr = mode.uri.toString()
+                        if (handledExternalUri != uriStr) {
+                            handledExternalUri = uriStr
+                            viewModel.openExternalMedia(this@MainActivity, mode.uri, mode.mimeType)
+                        }
+                    } else {
+                        handledExternalUri = null
+                    }
+                }
+            }
+
             PixelGalleryTheme(
                 darkTheme = darkTheme,
                 dynamicColor = dynamicColor,
                 amoledMode = amoledMode
             ) {
-                if (startupReady) {
-                    AppNavigation(
-                        viewModel = viewModel,
-                        settingsDataStore = settingsDataStore,
-                        defaultTab = defaultTab,
-                        lastUsedTab = lastUsedTab,
-                        onTabChanged = { tab ->
-                            lastUsedTab = tab
-                            lifecycleScope.launch {
-                                settingsDataStore.saveLastUsedTab(tab)
-                            }
+                if (showAppContent) {
+                    when (val mode = launchMode) {
+                        is LaunchMode.Picker -> {
+                            MediaPickerScreen(
+                                viewModel = viewModel,
+                                allowMultiple = mode.allowMultiple,
+                                mimeTypeFilter = mode.mimeTypeFilter,
+                                extraMimeTypes = mode.extraMimeTypes,
+                                onMediaSelected = { uris -> handlePickerResult(uris) },
+                                onCancel = { handlePickerCancel() }
+                            )
                         }
+                        else -> {
+                            AppNavigation(
+                                viewModel = viewModel,
+                                settingsDataStore = settingsDataStore,
+                                defaultTab = defaultTab,
+                                lastUsedTab = lastUsedTab,
+                                onTabChanged = { tab ->
+                                    lifecycleScope.launch {
+                                        settingsDataStore.saveLastUsedTab(tab)
+                                    }
+                                },
+                                onExternalViewDismissed = {
+                                    if (launchMode is LaunchMode.ViewExternal) {
+                                        finish()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
                     )
                 }
             }
@@ -312,6 +442,12 @@ class MainActivity : FragmentActivity() {
         deferredStartupScheduled = true
 
         attachDeferredActivityLaunchers()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(this) &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_MEDIA_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            mediaLocationPermissionLauncher.launch(android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+        }
 
         lifecycleScope.launch(Dispatchers.Default) {
             viewModel.initialize(this@MainActivity)
@@ -326,36 +462,16 @@ class MainActivity : FragmentActivity() {
                 com.prantiux.pixelgallery.ml.ImageLabelScheduler.schedulePeriodicLabeling(this@MainActivity)
             }
         }
-
-        com.prantiux.pixelgallery.ml.ImageLabelScheduler.getLabelingWorkInfo(this).observe(this) { workInfoList ->
-            val workInfo = workInfoList?.firstOrNull()
-            if (workInfo != null) {
-                val isRunning = workInfo.state == androidx.work.WorkInfo.State.RUNNING
-                viewModel.setLabelingInProgress(isRunning)
-
-                if (isRunning) {
-                    val progress = workInfo.progress.getInt(
-                        com.prantiux.pixelgallery.ml.ImageLabelWorker.KEY_PROGRESS,
-                        0
-                    )
-                    val total = workInfo.progress.getInt(
-                        com.prantiux.pixelgallery.ml.ImageLabelWorker.KEY_TOTAL,
-                        0
-                    )
-                    if (total > 0) {
-                        viewModel.updateLabelingProgress(progress, total)
-                    }
-                }
-            }
-        }
     }
 
     private fun attachDeferredActivityLaunchers() {
         viewModel.setTrashRequestLauncher { pendingIntent ->
             try {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                 val intentSenderRequest = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 trashRequestLauncher.launch(intentSenderRequest)
             } catch (e: Exception) {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
                 android.util.Log.e("MainActivity", "Error launching trash request", e)
                 viewModel.onDeleteCancelled()
             }
@@ -363,9 +479,11 @@ class MainActivity : FragmentActivity() {
 
         viewModel.setRestoreRequestLauncher { pendingIntent ->
             try {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                 val intentSenderRequest = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 restoreRequestLauncher.launch(intentSenderRequest)
             } catch (e: Exception) {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
                 android.util.Log.e("MainActivity", "Error launching restore request", e)
                 viewModel.onRestoreCancelled()
             }
@@ -373,13 +491,70 @@ class MainActivity : FragmentActivity() {
 
         viewModel.setPermanentDeleteRequestLauncher { pendingIntent ->
             try {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                 val intentSenderRequest = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 permanentDeleteRequestLauncher.launch(intentSenderRequest)
             } catch (e: Exception) {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
                 android.util.Log.e("MainActivity", "Error launching permanent delete request", e)
                 viewModel.onPermanentDeleteCancelled()
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchMode = parseLaunchMode(intent)
+    }
+
+    private fun parseLaunchMode(intent: Intent?): LaunchMode {
+        if (intent == null) return LaunchMode.Normal
+        val action = intent.action
+        if (action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            if (uri != null) {
+                val mimeType = intent.type ?: try { contentResolver.getType(uri) } catch (e: Exception) { null }
+                return LaunchMode.ViewExternal(uri, mimeType)
+            }
+        } else if (action == Intent.ACTION_GET_CONTENT || action == Intent.ACTION_PICK) {
+            val allowMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+            val mimeType = intent.type
+            val extraMimeTypes = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)
+            return LaunchMode.Picker(
+                allowMultiple = allowMultiple,
+                mimeTypeFilter = mimeType,
+                extraMimeTypes = extraMimeTypes
+            )
+        }
+        return LaunchMode.Normal
+    }
+
+    private fun handlePickerResult(uris: List<Uri>) {
+        if (uris.isEmpty()) {
+            setResult(Activity.RESULT_CANCELED)
+        } else {
+            val resultIntent = Intent().apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                data = uris.first()
+                val clipData = android.content.ClipData.newUri(
+                    contentResolver,
+                    "Pixel Gallery",
+                    uris.first()
+                )
+                for (i in 1 until uris.size) {
+                    clipData.addItem(android.content.ClipData.Item(uris[i]))
+                }
+                setClipData(clipData)
+            }
+            setResult(Activity.RESULT_OK, resultIntent)
+        }
+        finish()
+    }
+
+    private fun handlePickerCancel() {
+        setResult(Activity.RESULT_CANCELED)
+        finish()
+    }
 }
+

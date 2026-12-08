@@ -52,16 +52,21 @@ fun SubPageScaffoldGrid(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
         LazyVerticalGrid(
             flingBehavior = rememberExpressiveFlingBehavior(),
             columns = GridCells.Fixed(columns),
             state = gridState,
             modifier = Modifier.fillMaxSize().then(gridModifier),
             contentPadding = PaddingValues(
-                start = contentPadding.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
-                end = contentPadding.calculateEndPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+                start = contentPadding.calculateStartPadding(layoutDirection),
+                end = contentPadding.calculateEndPadding(layoutDirection),
                 top = 0.dp, // Moved to Spacer for dragToSelect consistency
-                bottom = contentPadding.calculateBottomPadding() + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                bottom = run {
+                    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val callerBottom = contentPadding.calculateBottomPadding()
+                    if (callerBottom >= navBarBottom) callerBottom else (callerBottom + navBarBottom)
+                }
             ),
             horizontalArrangement = horizontalArrangement,
             verticalArrangement = verticalArrangement

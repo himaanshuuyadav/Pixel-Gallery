@@ -35,6 +35,47 @@ fun getLocalPositionInDateGroup(
 }
 
 /**
+ * Binary-search lookup for computing item local index and group size in O(log G) instead of O(G)
+ * inside scrolling LazyVerticalGrid items.
+ */
+class DateGroupIndexLookup(
+    dateGroups: List<com.prantiux.pixelgallery.ui.components.DateGroupInfo>,
+    contentOffsetIndex: Int = 1
+) {
+    private val starts = IntArray(dateGroups.size)
+    private val counts = IntArray(dateGroups.size)
+
+    init {
+        var currentIndex = contentOffsetIndex
+        for (i in dateGroups.indices) {
+            starts[i] = currentIndex + 1
+            val count = dateGroups[i].itemCount
+            counts[i] = count
+            currentIndex += count + 1
+        }
+    }
+
+    fun getLocalPosition(globalIndex: Int): Pair<Int, Int>? {
+        if (starts.isEmpty()) return null
+        var low = 0
+        var high = starts.size - 1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val groupStart = starts[mid]
+            val headerIndex = groupStart - 1
+            val groupEnd = groupStart + counts[mid] - 1
+            when {
+                globalIndex < headerIndex -> high = mid - 1
+                globalIndex == headerIndex -> return null
+                globalIndex <= groupEnd -> return Pair(globalIndex - groupStart, counts[mid])
+                else -> low = mid + 1
+            }
+        }
+        return null
+    }
+}
+
+/**
  * Returns the (accentRadius, defaultRadius) pair based on the grid type.
  * DAY_3: 8/4, DAY_4: 6/3, MONTH_6: 4/2, MONTH_9: 2/1
  */

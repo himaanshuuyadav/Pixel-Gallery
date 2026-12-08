@@ -78,6 +78,7 @@ fun ImageCropper(
     onHandleTouchChange: (Boolean) -> Unit = {},
     onGestureEnd: () -> Unit = {},
     imageRotation: Float = 0f,
+    flipHorizontal: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     colorFilter: ColorFilter? = null
 ) {
@@ -265,6 +266,7 @@ fun ImageCropper(
             transparentColor = transparentColor,
             backgroundModifier = backgroundModifier,
             offsetY = offsetY,
+            flipHorizontal = flipHorizontal,
             colorFilter = colorFilter
         )
     }
@@ -288,6 +290,7 @@ private fun ImageCropper(
     transparentColor: Color,
     backgroundModifier: Modifier,
     offsetY: Int = 0,
+    flipHorizontal: Boolean = false,
     colorFilter: ColorFilter? = null
 ) {
     Box(
@@ -315,6 +318,7 @@ private fun ImageCropper(
                 rectOverlay = overlayRect,
                 transparentColor = transparentColor,
                 offsetY = offsetY,
+                flipHorizontal = flipHorizontal,
                 colorFilter = colorFilter
             )
         }
@@ -337,6 +341,7 @@ private fun ImageCropperImpl(
     transparentColor: Color,
     rectOverlay: Rect,
     offsetY: Int = 0,
+    flipHorizontal: Boolean = false,
     colorFilter: ColorFilter? = null
 ) {
 
@@ -349,6 +354,7 @@ private fun ImageCropperImpl(
             imageWidth = imageWidthPx,
             imageHeight = imageHeightPx,
             offsetY = offsetY,
+            flipHorizontal = flipHorizontal,
             colorFilter = colorFilter
         )
 
@@ -402,28 +408,32 @@ private fun Crop(
 
     LaunchedEffect(crop) {
         if (crop) {
-            flow {
-                emit(
-                    cropAgent.crop(
-                        scaledImageBitmap,
-                        cropRect,
-                        cropOutline,
-                        layoutDirection,
-                        density,
-                        rotation
+            if (onCropRect != null) {
+                onCropStart()
+                onCropRect.invoke(cropRect)
+            } else {
+                flow {
+                    emit(
+                        cropAgent.crop(
+                            scaledImageBitmap,
+                            cropRect,
+                            cropOutline,
+                            layoutDirection,
+                            density,
+                            rotation
+                        )
                     )
-                )
+                }
+                    .flowOn(Dispatchers.Default)
+                    .onStart {
+                        onCropStart()
+                        delay(400)
+                    }
+                    .onEach {
+                        onCropSuccess(it)
+                    }
+                    .launchIn(this)
             }
-                .flowOn(Dispatchers.Default)
-                .onStart {
-                    onCropStart()
-                    onCropRect?.invoke(cropRect)
-                    delay(400)
-                }
-                .onEach {
-                    onCropSuccess(it)
-                }
-                .launchIn(this)
         }
     }
 }

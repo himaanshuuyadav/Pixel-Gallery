@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
 
 /**
  * Normal header for the Photos tab.
@@ -20,7 +21,8 @@ import com.prantiux.pixelgallery.ui.icons.FontIcons
 fun PhotosTabHeader(
     title: String,
     onSettingsClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    setStatusBarEnabled: Boolean = true
 ) {
     val height = 216.dp
     val titleSize = 45.sp
@@ -30,7 +32,7 @@ fun PhotosTabHeader(
     val backgroundColor = MaterialTheme.colorScheme.surface
     
     // Set status bar color
-    SetStatusBarColor(backgroundColor)
+    SetStatusBarColor(backgroundColor, enabled = setStatusBarEnabled)
     
     Surface(
         modifier = modifier.fillMaxWidth(),

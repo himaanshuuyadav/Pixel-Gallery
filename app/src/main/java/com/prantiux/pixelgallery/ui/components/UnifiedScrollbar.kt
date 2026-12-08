@@ -1,28 +1,34 @@
 package com.prantiux.pixelgallery.ui.components
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -34,14 +40,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
-
-/**
- * Conditionally applies a pointerInput modifier.
- */
-fun Modifier.conditionalPointerInput(
-    enabled: Boolean,
-    block: suspend PointerInputScope.() -> Unit
-): Modifier = if (enabled) this.then(Modifier.pointerInput(Unit, block)) else this
 
 /**
  * Scrollbar behavior mode
@@ -125,30 +123,37 @@ fun UnifiedScrollbar(
     var isDraggingScrollbar by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableStateOf(0f) }
     var lastSnappedKey by remember { mutableStateOf("") }
+    var activeOverlayText by remember { mutableStateOf("") }
     
     val view = LocalView.current
+    val updateOverlayText: (String) -> Unit = { text ->
+        activeOverlayText = text
+        onOverlayTextChanged(text)
+    }
     
     // Auto-hide scrollbar when not scrolling or dragging
     LaunchedEffect(gridState.isScrollInProgress, isDraggingScrollbar) {
-        if (gridState.isScrollInProgress && !isDraggingScrollbar) {
+        if (isDraggingScrollbar || gridState.isScrollInProgress) {
             scrollbarVisible = true
             onScrollbarVisibilityChanged(true)
-        } else if (!gridState.isScrollInProgress && !isDraggingScrollbar) {
+        } else {
             delay(1500)
             scrollbarVisible = false
             onScrollbarVisibilityChanged(false)
         }
     }
     
-    // Scrollbar container
+    // Scrollbar container (full width so thumb-tracked date bubble isn't clipped; only thumb captures touch)
     Box(
         modifier = modifier
             .padding(top = topPadding)
+            .fillMaxWidth()
             .fillMaxHeight()
-            .width(60.dp) // Match touch area width
     ) {
         // Calculate scrollbar position
         val firstVisibleItemIndex = gridState.firstVisibleItemIndex
+        val layoutMediaTotal = (gridState.layoutInfo.totalItemsCount - contentOffsetIndex).coerceAtLeast(0)
+        val effectiveTotalItems = if (totalItems > 0) totalItems else layoutMediaTotal
         val scrollPercentage = when (mode) {
             ScrollbarMode.DATE_JUMPING -> {
                 val total = dateGroups.sumOf { it.itemCount + 1 }
@@ -159,28 +164,37 @@ fun UnifiedScrollbar(
                 if (total > 0) firstVisibleItemIndex.toFloat() / total.toFloat() else 0f
             }
             ScrollbarMode.SMOOTH_SCROLLING -> {
-                if (totalItems > 0) firstVisibleItemIndex.toFloat() / totalItems.toFloat() else 0f
+                if (effectiveTotalItems > 0) {
+                    (firstVisibleItemIndex - contentOffsetIndex).coerceAtLeast(0).toFloat() / effectiveTotalItems.toFloat()
+                } else 0f
             }
         }
         
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val scrollableRatio by animateFloatAsState(
-                targetValue = if (isDraggingScrollbar) 0.95f else 0.7f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessLow
-                ),
-                label = "scrollableRatio"
-            )
-            val maxOffsetPx = maxHeight * scrollableRatio
             val density = LocalDensity.current
-            val scrollHeight = with(density) { maxHeight.toPx() * scrollableRatio }
+            val thumbHeight = 60.dp
+            val thumbHeightPx = with(density) { thumbHeight.toPx() }
+            // Consistent travel range so grabbing or releasing never jumps the thumb position
+            val scrollHeight = (with(density) { maxHeight.toPx() } * 0.85f).coerceAtLeast(1f)
             
             val displayOffset = if (isDraggingScrollbar) {
                 dragOffset.coerceIn(0f, scrollHeight)
             } else {
-                with(density) { maxOffsetPx.toPx() } * scrollPercentage
+                (scrollHeight * scrollPercentage).coerceIn(0f, scrollHeight)
             }
+
+            // Fresh state references for the stationary pointerInput track
+            val currentScrollbarVisible by rememberUpdatedState(scrollbarVisible)
+            val currentIsDragging by rememberUpdatedState(isDraggingScrollbar)
+            val currentDisplayOffset by rememberUpdatedState(displayOffset)
+            val currentScrollHeight by rememberUpdatedState(scrollHeight)
+            val currentMode by rememberUpdatedState(mode)
+            val currentDateGroups by rememberUpdatedState(dateGroups)
+            val currentDayLeftGroups by rememberUpdatedState(dayLeftGroups)
+            val currentTotalItems by rememberUpdatedState(effectiveTotalItems)
+            val currentTargetScrollOffset by rememberUpdatedState(targetScrollOffset)
+            val currentContentOffsetIndex by rememberUpdatedState(contentOffsetIndex)
+            val currentGridState by rememberUpdatedState(gridState)
             
             // Animated pill width and visibility
             val animatedPillWidth by animateDpAsState(
@@ -200,6 +214,7 @@ fun UnifiedScrollbar(
                 ),
                 label = "pillAlpha"
             )
+            val currentPillAlpha by rememberUpdatedState(animatedPillAlpha)
             
             // Animated corner radius for smooth transition
             val animatedCornerRadius by animateDpAsState(
@@ -210,149 +225,223 @@ fun UnifiedScrollbar(
                 ),
                 label = "cornerRadius"
             )
+
+            // Reserve full 48dp-wide systemGestureExclusion BEFORE touch down so Android back swipe never steals a held finger
+            val isInteractive = scrollbarVisible || isDraggingScrollbar || animatedPillAlpha > 0.05f
+            if (isInteractive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(y = (with(density) { displayOffset.toDp() } - 24.dp).coerceAtLeast(0.dp))
+                        .width(48.dp)
+                        .height(thumbHeight + 48.dp)
+                        .systemGestureExclusion()
+                )
+            }
+
+            // Stationary full-height edge track so thumb offset/size animations never skew pointer coordinates
+            if (isInteractive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .width(48.dp)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) {
+                            val touchSlopPadPx = with(density) { 24.dp.toPx() }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
+                                if (!currentScrollbarVisible && !currentIsDragging && currentPillAlpha <= 0.05f) {
+                                    return@awaitEachGesture
+                                }
+
+                                val thumbTop = currentDisplayOffset - touchSlopPadPx
+                                val thumbBottom = currentDisplayOffset + thumbHeightPx + touchSlopPadPx
+                                if (down.position.y !in thumbTop..thumbBottom) {
+                                    return@awaitEachGesture
+                                }
+
+                                // Claim touch in Initial pass immediately so grid/edge handlers cannot steal or cancel hold
+                                down.consume()
+
+                                isDraggingScrollbar = true
+                                scrollbarVisible = true
+                                onScrollbarVisibilityChanged(true)
+
+                                val startVisualOffset = currentDisplayOffset.coerceIn(0f, currentScrollHeight)
+                                dragOffset = startVisualOffset
+                                lastSnappedKey = ""
+
+                                val dispatchAtOffset: (Float) -> Unit = { offsetPx ->
+                                    val trackPx = currentScrollHeight.coerceAtLeast(1f)
+                                    val percentage = (offsetPx / trackPx).coerceIn(0f, 1f)
+                                    when (currentMode) {
+                                        ScrollbarMode.DATE_JUMPING -> {
+                                            handleDateJumping(
+                                                newPercentage = percentage,
+                                                dateGroups = currentDateGroups,
+                                                contentOffsetIndex = currentContentOffsetIndex,
+                                                lastSnappedKey = lastSnappedKey,
+                                                onKeyChanged = { lastSnappedKey = it },
+                                                onHaptic = {
+                                                    view.performHapticFeedback(
+                                                        HapticFeedbackConstants.TEXT_HANDLE_MOVE,
+                                                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                                                    )
+                                                },
+                                                onScroll = { index ->
+                                                    coroutineScope.launch {
+                                                        currentGridState.scrollToItem(index, currentTargetScrollOffset)
+                                                    }
+                                                },
+                                                onOverlayTextChanged = updateOverlayText
+                                            )
+                                        }
+                                        ScrollbarMode.DAY_LEFT_JUMPING -> {
+                                            handleDayLeftJumping(
+                                                newPercentage = percentage,
+                                                dayLeftGroups = currentDayLeftGroups,
+                                                contentOffsetIndex = currentContentOffsetIndex,
+                                                lastSnappedKey = lastSnappedKey,
+                                                onKeyChanged = { lastSnappedKey = it },
+                                                onHaptic = {
+                                                    view.performHapticFeedback(
+                                                        HapticFeedbackConstants.TEXT_HANDLE_MOVE,
+                                                        HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
+                                                    )
+                                                },
+                                                onScroll = { index ->
+                                                    coroutineScope.launch {
+                                                        currentGridState.scrollToItem(index, currentTargetScrollOffset)
+                                                    }
+                                                },
+                                                onOverlayTextChanged = updateOverlayText
+                                            )
+                                        }
+                                        ScrollbarMode.SMOOTH_SCROLLING -> {
+                                            handleSmoothScrolling(
+                                                newPercentage = percentage,
+                                                totalItems = currentTotalItems,
+                                                targetScrollOffset = currentTargetScrollOffset,
+                                                contentOffsetIndex = currentContentOffsetIndex,
+                                                coroutineScope = coroutineScope,
+                                                gridState = currentGridState
+                                            )
+                                        }
+                                    }
+                                }
+
+                                try {
+                                    dispatchAtOffset(dragOffset)
+                                    val downY = down.position.y
+
+                                    // Stay active as long as the pointer remains pressed, even when held stationary
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null) {
+                                            if (event.changes.none { it.pressed }) break
+                                            continue
+                                        }
+                                        if (!change.pressed || change.changedToUpIgnoreConsumed()) {
+                                            break
+                                        }
+                                        val deltaFromStart = change.position.y - downY
+                                        val updatedOffset = (startVisualOffset + deltaFromStart).coerceIn(0f, currentScrollHeight)
+                                        val moved = change.positionChange() != androidx.compose.ui.geometry.Offset.Zero
+                                        change.consume()
+                                        if (moved) {
+                                            dragOffset = updatedOffset
+                                            dispatchAtOffset(updatedOffset)
+                                        }
+                                    }
+                                } finally {
+                                    isDraggingScrollbar = false
+                                    // Leave scrollbarVisible true so LaunchedEffect runs normal 1500ms fade-out
+                                    scrollbarVisible = true
+                                    onScrollbarVisibilityChanged(true)
+                                    updateOverlayText("")
+                                }
+                            }
+                        }
+                )
+            }
             
-            // Scrollbar thumb with larger touch area
+            // Visual scrollbar thumb
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .offset(y = with(density) { displayOffset.toDp() })
-                    .width(36.dp) // Large touch area
-                    .height(60.dp) // Increased touch height
-                    .conditionalPointerInput(scrollbarVisible || isDraggingScrollbar) {
-                        awaitEachGesture {
-                            // Instant detection on touch down
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            
-                            // Immediately change appearance on touch
-                            isDraggingScrollbar = true
-                            scrollbarVisible = true
-                            onScrollbarVisibilityChanged(true)
-                            
-                            val currentVisualOffset = with(density) { maxOffsetPx.toPx() } * scrollPercentage
-                            if (dragOffset == 0f) {
-                                dragOffset = currentVisualOffset
-                            }
-                            lastSnappedKey = ""
-                            onOverlayTextChanged("") // Clear any overlay text
-                            
-                            // Handle drag
-                            drag(down.id) { change ->
-                                val dragAmount = change.positionChange()
-                                change.consume()
-                                dragOffset = (dragOffset + dragAmount.y).coerceIn(0f, scrollHeight)
-                                val newPercentage = dragOffset / scrollHeight
-                            
-                            when (mode) {
-                                ScrollbarMode.DATE_JUMPING -> {
-                                    handleDateJumping(
-                                        newPercentage = newPercentage,
-                                        dateGroups = dateGroups,
-                                        contentOffsetIndex = contentOffsetIndex,
-                                        lastSnappedKey = lastSnappedKey,
-                                        onKeyChanged = { lastSnappedKey = it },
-                                        onHaptic = { 
-                                            view.performHapticFeedback(
-                                                HapticFeedbackConstants.TEXT_HANDLE_MOVE,
-                                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-                                            )
-                                        },
-                                        onScroll = { index ->
-                                            coroutineScope.launch {
-                                                gridState.scrollToItem(index, targetScrollOffset)
-                                            }
-                                        },
-                                        onOverlayTextChanged = onOverlayTextChanged
-                                    )
-                                }
-                                ScrollbarMode.DAY_LEFT_JUMPING -> {
-                                    handleDayLeftJumping(
-                                        newPercentage = newPercentage,
-                                        dayLeftGroups = dayLeftGroups,
-                                        contentOffsetIndex = contentOffsetIndex,
-                                        lastSnappedKey = lastSnappedKey,
-                                        onKeyChanged = { lastSnappedKey = it },
-                                        onHaptic = {
-                                            view.performHapticFeedback(
-                                                HapticFeedbackConstants.TEXT_HANDLE_MOVE,
-                                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
-                                            )
-                                        },
-                                        onScroll = { index ->
-                                            coroutineScope.launch {
-                                                gridState.scrollToItem(index, targetScrollOffset)
-                                            }
-                                        },
-                                        onOverlayTextChanged = onOverlayTextChanged
-                                    )
-                                }
-                                ScrollbarMode.SMOOTH_SCROLLING -> {
-                                    handleSmoothScrolling(
-                                        newPercentage = newPercentage,
-                                        totalItems = totalItems,
-                                        targetScrollOffset = targetScrollOffset,
-                                        contentOffsetIndex = contentOffsetIndex,
-                                        coroutineScope = coroutineScope,
-                                        gridState = gridState
-                                    )
-                                }
-                            }
-                        }
-                        
-                        // Reset state when touch is released
-                        isDraggingScrollbar = false
-                        scrollbarVisible = false
-                        onScrollbarVisibilityChanged(false)
-                        onOverlayTextChanged("") // Clear overlay text
+                    .width(animatedPillWidth)
+                    .height(thumbHeight)
+                    .alpha(animatedPillAlpha)
+                    .background(
+                        MaterialTheme.colorScheme.primary,
+                        RoundedCornerShape(
+                            topStart = animatedCornerRadius,
+                            bottomStart = animatedCornerRadius,
+                            topEnd = 0.dp,
+                            bottomEnd = 0.dp
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isDraggingScrollbar) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        com.prantiux.pixelgallery.ui.icons.FontIcon(
+                            unicode = com.prantiux.pixelgallery.ui.icons.FontIcons.ArrowDropUp,
+                            contentDescription = "Scroll up",
+                            size = 28.sp,
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                        com.prantiux.pixelgallery.ui.icons.FontIcon(
+                            unicode = com.prantiux.pixelgallery.ui.icons.FontIcons.ArrowDropDown,
+                            contentDescription = "Scroll down",
+                            size = 28.sp,
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
                     }
                 }
+            }
+
+            // Thumb-tracked split date pill (fully rounded outer left corners, subtle inner split right corners)
+            AnimatedVisibility(
+                visible = isDraggingScrollbar && activeOverlayText.isNotEmpty(),
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(y = with(density) { displayOffset.toDp() })
+                    .padding(end = 42.dp)
+                    .height(thumbHeight)
             ) {
-                // Visual scrollbar pill with smooth animations
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .width(animatedPillWidth) // Smooth animated width
-                        .height(60.dp)
-                        .alpha(animatedPillAlpha) // Smooth animated visibility
-                        .background(
-                            MaterialTheme.colorScheme.primary, // No alpha - full opacity
-                            // Rounded corners only on left side with smooth animation
-                            RoundedCornerShape(
-                                topStart = animatedCornerRadius,
-                                bottomStart = animatedCornerRadius,
-                                topEnd = 0.dp,
-                                bottomEnd = 0.dp
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.fillMaxHeight(),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    // Arrow icons - only visible when dragging, fully centered
-                    if (isDraggingScrollbar) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .alpha(animatedPillAlpha),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                // Up arrow - no padding
-                                com.prantiux.pixelgallery.ui.icons.FontIcon(
-                                    unicode = "\ue5c7",
-                                    contentDescription = "Scroll up",
-                                    size = 28.sp,
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                                // Down arrow - placed immediately after with no space
-                                com.prantiux.pixelgallery.ui.icons.FontIcon(
-                                    unicode = "\ue5c5",
-                                    contentDescription = "Scroll down",
-                                    size = 28.sp,
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 24.dp,
+                            bottomStart = 24.dp,
+                            topEnd = 6.dp,
+                            bottomEnd = 6.dp
+                        ),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shadowElevation = 6.dp
+                    ) {
+                        Text(
+                            text = activeOverlayText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
                     }
                 }
             }

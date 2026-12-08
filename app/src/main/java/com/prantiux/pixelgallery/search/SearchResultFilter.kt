@@ -83,7 +83,7 @@ object SearchResultFilter {
             if (parts.size == 2) {
                 val label = parts[0].trim()
                 val confidence = parts[1].toFloatOrNull()
-                if (confidence != null) {
+                if (label.isNotEmpty() && confidence != null) {
                     LabelWithConfidence(label, confidence)
                 } else null
             } else null
@@ -209,9 +209,15 @@ object SearchResultFilter {
             val mediaItem = mediaMap[labelEntity.mediaId] ?: return@mapNotNull null
             val parsedLabels = parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
             
-            // Find the matched label and its confidence
-            val matchedLabel = parsedLabels.find { it.label.contains(lowerQuery) || lowerQuery.contains(it.label) }
-                ?: return@mapNotNull null
+            // Find the matched label and its confidence using whole-word / exact matching
+            val queryRegex = Regex("\\b${Regex.escape(lowerQuery)}\\b")
+            val queryWords = lowerQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val matchedLabel = parsedLabels.find { labelEntry ->
+                val lowerLabel = labelEntry.label.lowercase()
+                lowerLabel == lowerQuery ||
+                    queryRegex.containsMatchIn(lowerLabel) ||
+                    queryWords.any { word -> lowerLabel == word }
+            } ?: return@mapNotNull null
             
             // Apply confidence threshold
             if (matchedLabel.confidence < minConfidence) {

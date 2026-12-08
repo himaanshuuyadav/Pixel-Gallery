@@ -23,7 +23,7 @@ object SmartAlbumGenerator {
     const val MIN_ITEMS_THRESHOLD = 5
     
     // Smart album ID prefix to distinguish from regular albums
-    private const val SMART_PREFIX = "smart_"
+    internal const val SMART_PREFIX = "smart_"
     
     /**
      * Smart album definition
@@ -161,13 +161,20 @@ object SmartAlbumGenerator {
      * Generate all smart albums with item counts
      * Only returns albums that meet the minimum threshold, sorted by item count (descending)
      */
-    suspend fun generateSmartAlbums(context: Context): List<Album> = withContext(Dispatchers.IO) {
+    suspend fun generateSmartAlbums(
+        context: Context,
+        hiddenAlbumIds: Set<String> = emptySet()
+    ): List<Album> = withContext(Dispatchers.IO) {
         val database = AppDatabase.getDatabase(context)
         val labelDao = database.mediaLabelDao()
         
-        // Get all labeled media
+        // Get all labeled media excluding hidden albums
         val allLabels = try {
-            labelDao.getAllLabels()
+            if (hiddenAlbumIds.isEmpty()) {
+                labelDao.getAllLabels()
+            } else {
+                labelDao.getAllLabelsExcludingBuckets(hiddenAlbumIds.toList())
+            }
         } catch (e: Exception) {
             emptyList()
         }
@@ -177,50 +184,72 @@ object SmartAlbumGenerator {
         }
         
         // Generate albums dynamically from library
-        val generatedAlbums = CATEGORY_LIBRARY.mapNotNull { category ->
+        val topCoverIdsByCategory = mutableMapOf<SmartAlbumCategory, Pair<Int, Long?>>()
+        CATEGORY_LIBRARY.forEach { category ->
             val matchingLabels = findMatchingLabels(allLabels, category)
-            
             if (matchingLabels.size >= MIN_ITEMS_THRESHOLD) {
-                // Find the highest confidence item for cover image
                 val topItem = matchingLabels.maxByOrNull { labelEntity ->
                     val parsedLabels = SearchResultFilter.parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
                     parsedLabels.filter { it.label in category.positiveLabels }
                         .maxOfOrNull { it.confidence } ?: 0f
                 }
-                val coverUriString = topItem?.mediaId?.let { database.mediaDao().getMediaByIdOnce(it)?.uri }
-                
-                Album(
-                    id = category.id,
-                    name = category.displayName,
-                    coverUri = coverUriString?.let { android.net.Uri.parse(it) },
-                    itemCount = matchingLabels.size,
-                    bucketDisplayName = category.displayName,
-                    isMainAlbum = false,
-                    topMediaUris = emptyList(),
-                    topMediaItems = emptyList()
-                )
-            } else null
+                topCoverIdsByCategory[category] = matchingLabels.size to topItem?.mediaId
+            }
+        }
+
+        val coverIds = topCoverIdsByCategory.values.mapNotNull { it.second }.distinct()
+        val coverEntityMap = if (coverIds.isNotEmpty()) {
+            coverIds.chunked(900).flatMap { chunk ->
+                database.mediaDao().getMediaByIds(chunk)
+            }.associateBy { it.id }
+        } else {
+            emptyMap()
+        }
+
+        val generatedAlbums = topCoverIdsByCategory.map { (category, pair) ->
+            val (count, topId) = pair
+            val coverUriString = topId?.let { coverEntityMap[it]?.uri }
+            Album(
+                id = category.id,
+                name = category.displayName,
+                coverUri = coverUriString?.let { android.net.Uri.parse(it) },
+                itemCount = count,
+                bucketDisplayName = category.displayName,
+                isMainAlbum = false,
+                topMediaUris = emptyList(),
+                topMediaItems = emptyList()
+            )
         }
         
         // Sort the albums so the most populated categories appear first
         generatedAlbums.sortedByDescending { it.itemCount }
     }
     
-    suspend fun getCoverUriForSmartAlbum(context: Context, category: SmartAlbumCategory): android.net.Uri? = withContext(Dispatchers.IO) {
+    suspend fun getCoverUriForSmartAlbum(
+        context: Context,
+        category: SmartAlbumCategory,
+        hiddenAlbumIds: Set<String> = emptySet()
+    ): android.net.Uri? = withContext(Dispatchers.IO) {
         val database = AppDatabase.getDatabase(context)
         val labelDao = database.mediaLabelDao()
+        val hiddenList = hiddenAlbumIds.toList()
         
         val matchingLabels = try {
             category.positiveLabels.flatMap { label ->
-                labelDao.searchByLabel(label.lowercase())
+                if (hiddenList.isEmpty()) {
+                    labelDao.searchByLabel(label.lowercase())
+                } else {
+                    labelDao.searchByLabelExcludingBuckets(label.lowercase(), hiddenList)
+                }
             }.distinctBy { it.mediaId }
         } catch (e: Exception) {
             emptyList()
         }
         
-        if (matchingLabels.isEmpty()) return@withContext null
-        
-        val topItem = matchingLabels.maxByOrNull { labelEntity ->
+        val validLabels = findMatchingLabels(matchingLabels, category)
+        if (validLabels.isEmpty()) return@withContext null
+
+        val topItem = validLabels.maxByOrNull { labelEntity ->
             val parsedLabels = SearchResultFilter.parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
             parsedLabels.filter { it.label in category.positiveLabels }
                 .maxOfOrNull { it.confidence } ?: 0f
@@ -236,16 +265,22 @@ object SmartAlbumGenerator {
      */
     suspend fun getMediaForSmartAlbum(
         context: Context,
-        smartAlbumId: String
+        smartAlbumId: String,
+        hiddenAlbumIds: Set<String> = emptySet()
     ): List<MediaItem> = withContext(Dispatchers.IO) {
         val category = fromId(smartAlbumId) ?: return@withContext emptyList()
         val database = AppDatabase.getDatabase(context)
         val labelDao = database.mediaLabelDao()
+        val hiddenList = hiddenAlbumIds.toList()
         
-        // Query for matching labels
+        // Query for matching labels excluding hidden albums
         val matchingLabels = try {
             category.positiveLabels.flatMap { label ->
-                labelDao.searchByLabel(label.lowercase())
+                if (hiddenList.isEmpty()) {
+                    labelDao.searchByLabel(label.lowercase())
+                } else {
+                    labelDao.searchByLabelExcludingBuckets(label.lowercase(), hiddenList)
+                }
             }.distinctBy { it.mediaId }
         } catch (e: Exception) {
             emptyList()
@@ -266,7 +301,9 @@ object SmartAlbumGenerator {
         
         if (validMediaIds.isEmpty()) return@withContext emptyList()
         
-        val entities = database.mediaDao().getMediaByIds(validMediaIds)
+        val entities = validMediaIds.chunked(900).flatMap { chunk ->
+            database.mediaDao().getMediaByIds(chunk)
+        }.filter { it.bucketId == null || it.bucketId !in hiddenAlbumIds }
         val filteredResults = entities.map { it.toMediaItem(favIds.contains(it.id)) }
         
         // Apply data-driven negative signal filtering if the category has negative labels
@@ -286,7 +323,7 @@ object SmartAlbumGenerator {
     /**
      * Check for strong negative signals that indicate false positives, based on the category's negative labels
      */
-    private fun hasStrongNegativeSignal(
+    internal fun hasStrongNegativeSignal(
         labels: List<SearchResultFilter.LabelWithConfidence>,
         category: SmartAlbumCategory
     ): Boolean {
@@ -301,7 +338,7 @@ object SmartAlbumGenerator {
     /**
      * Find matching labels for a smart album type
      */
-    private fun findMatchingLabels(
+    internal fun findMatchingLabels(
         allLabels: List<MediaLabelEntity>,
         category: SmartAlbumCategory
     ): List<MediaLabelEntity> {

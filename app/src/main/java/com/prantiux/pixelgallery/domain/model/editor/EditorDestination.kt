@@ -23,6 +23,4 @@ sealed class EditorDestination {
     data class AdjustDetail(val adjustment: VariableFilterTypes) : EditorDestination()
     @Serializable
     data object MarkupDraw : EditorDestination()
-    @Serializable
-    data object CropDetail : EditorDestination()
 }

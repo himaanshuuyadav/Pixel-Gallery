@@ -7,10 +7,22 @@ import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.prantiux.pixelgallery.data.SecureMediaRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class PixelGalleryApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        // Scrub any leftover decrypted share/playback cache files from prior sessions
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            SecureMediaRepository(this@PixelGalleryApplication).apply {
+                clearShareCache()
+                clearTempPlaybackCache()
+            }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -23,7 +35,7 @@ class PixelGalleryApplication : Application(), ImageLoaderFactory {
             .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.15)
                     .strongReferencesEnabled(true)
                     .build()
             }

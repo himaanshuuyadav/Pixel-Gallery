@@ -218,9 +218,9 @@ suspend fun PointerInputScope.detectPointerTransformGestures(
         do {
             val event = awaitPointerEvent()
 
-            val downPointerCount = event.changes.map {
+            val downPointerCount = event.changes.count {
                 it.pressed
-            }.size
+            }
 
             val requirementFulfilled = when (requisite) {
                 PointerRequisite.LessThan -> {

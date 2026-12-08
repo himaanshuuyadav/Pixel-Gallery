@@ -44,15 +44,17 @@ fun MoveToAlbumDialog(
     // UNFILTERED: Use allAlbumsFlow (not affected by Photos View Settings filter)
     // Move dialog must show ALL albums regardless of Photos tab selection
     val cachedAlbums by viewModel.allAlbumsFlow.collectAsState(initial = emptyList())
+    val hiddenAlbums by viewModel.hiddenAlbumsFlow.collectAsState(initial = emptySet())
     val isLoading by viewModel.isLoading.collectAsState()
     
     // Debug log for album loading
     if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("DIALOG_DEBUG", "Albums loaded in MoveToAlbumDialog: ${cachedAlbums.size}")
     
-    // Filter out albums in restricted directories (Android/)
-    val albums = remember(cachedAlbums) {
+    // Filter out hidden albums and albums in restricted directories (Android/)
+    val albums = remember(cachedAlbums, hiddenAlbums) {
         val restrictedAlbums = mutableListOf<String>()
         cachedAlbums.filter { album ->
+                if (album.id in hiddenAlbums) return@filter false
                 // Check if album has media items with paths
                 if (album.topMediaItems.isNotEmpty()) {
                     val samplePath = album.topMediaItems.first().path
@@ -160,9 +162,14 @@ fun MoveToAlbumDialog(
                                             isMoving = true
                                             val success = viewModel.moveToAlbum(context, album)
                                             isMoving = false
-                                            if (success) {
-                                                onDismiss()
+                                            if (!success) {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "Couldn't move selected items to ${album.name}",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
                                             }
+                                            onDismiss()
                                         }
                                     }
                                 )
@@ -190,9 +197,14 @@ fun MoveToAlbumDialog(
                                             isMoving = true
                                             val success = viewModel.moveToAlbum(context, album)
                                             isMoving = false
-                                            if (success) {
-                                                onDismiss()
+                                            if (!success) {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "Couldn't move selected items to ${album.name}",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
                                             }
+                                            onDismiss()
                                         }
                                     }
                                 )

@@ -36,10 +36,10 @@ import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.components.SelectionCountBar
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
+import com.prantiux.pixelgallery.ui.utils.calculateSubPageNavBarPadding
 import com.prantiux.pixelgallery.ui.icons.FontIcons
-import com.prantiux.pixelgallery.ui.dialogs.CopyToAlbumDialog
-import com.prantiux.pixelgallery.ui.dialogs.MoveToAlbumDialog
 import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
+import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -64,14 +64,29 @@ fun SmartAlbumViewScreen(
     // ROOM-FIRST: Use unfiltered media flow for smart albums (independent of Photos View filters)
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
-    val showCustomTrashDialog by viewModel.showCustomTrashDialog.collectAsState()
+    val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
+    val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
+    val gridType by viewModel.gridType.collectAsState()
+    val columnCount = when (gridType) {
+        com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> 3
+        com.prantiux.pixelgallery.viewmodel.GridType.DAY_4 -> 4
+        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6 -> 6
+        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> 9
+    }
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
     val view = LocalView.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
+
+    // Hero top scrim is dark gradient, so use light status bar icons
+    SetStatusBarColor(Color.Black)
     
     // Add BackHandler to exit selection mode on back press
     BackHandler(enabled = isSelectionMode) {
@@ -81,40 +96,53 @@ fun SmartAlbumViewScreen(
     // ROOM-FIRST: Album media from Paged Flow
     val pagedAlbumMediaFlow = remember(albumId) { viewModel.pagedAlbumMediaFlow(context, albumId) }
     val pagedAlbumMedia = pagedAlbumMediaFlow.collectAsLazyPagingItems()
+    val favoriteIds by viewModel.favoriteIdsSetFlow.collectAsState()
     
     val navBarHeight = calculateNavBarPadding()
+    val subPageNavBarHeight = calculateSubPageNavBarPadding()
+    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
     
     // Get smart album name
     val albumType = SmartAlbumGenerator.fromId(albumId)
     val albumName = albumType?.displayName ?: "Smart Album"
 
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
+        gridState = gridState,
+        isSelectionMode = isSelectionMode,
+        autoPlayEnabled = autoPlayGridVideos,
+        itemCount = pagedAlbumMedia.itemCount + 1,
+        getItemIsVideo = { index ->
+            val mediaIndex = index - 1
+            if (mediaIndex in 0 until pagedAlbumMedia.itemCount) {
+                val gridItem = pagedAlbumMedia.peek(mediaIndex)
+                gridItem is com.prantiux.pixelgallery.model.MediaGridItem.Media && gridItem.mediaItem.isVideo
+            } else false
+        },
+        getItemId = { index ->
+            val mediaIndex = index - 1
+            if (mediaIndex in 0 until pagedAlbumMedia.itemCount) {
+                (pagedAlbumMedia.peek(mediaIndex) as? com.prantiux.pixelgallery.model.MediaGridItem.Media)?.mediaItem?.id
+            } else null
+        }
+    )
 
+    val hiddenAlbumIds by viewModel.hiddenAlbumsFlow.collectAsState()
     var headerImageUri by remember { mutableStateOf<android.net.Uri?>(viewModel.smartAlbumThumbnailCache[albumId]) }
-    LaunchedEffect(albumType) {
-        if (headerImageUri == null && albumType != null) {
-            val uri = SmartAlbumGenerator.getCoverUriForSmartAlbum(context, albumType)
+    LaunchedEffect(albumType, hiddenAlbumIds) {
+        if (albumType != null) {
+            val uri = SmartAlbumGenerator.getCoverUriForSmartAlbum(context, albumType, hiddenAlbumIds)
             if (uri != null) {
                 headerImageUri = uri
-                // Cache it for future use as well
                 viewModel.smartAlbumThumbnailCache[albumId] = uri
             }
         }
     }
 
-    if (showCustomTrashDialog) {
-        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
-            itemCount = selectedItems.size,
-            isPermanent = false,
-            onConfirm = { viewModel.confirmCustomTrash(context) },
-            onDismiss = { viewModel.cancelCustomTrash() },
-            view = view
-        )
-    }
-
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(Unit) {
+        LaunchedEffect(isSelectionMode) {
+            if (!isSelectionMode) return@LaunchedEffect
             while (isActive) {
                 if (autoScrollSpeed.floatValue != 0f) {
                     gridState.scrollBy(autoScrollSpeed.floatValue)
@@ -125,8 +153,8 @@ fun SmartAlbumViewScreen(
         androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
             flingBehavior = rememberExpressiveFlingBehavior(),
             state = gridState,
-            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
-            contentPadding = PaddingValues(bottom = 16.dp), // Minimal spacing around grid edges, 0 top to touch edges
+            columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(columnCount),
+            contentPadding = PaddingValues(bottom = if (isSelectionMode) navBarHeight + 16.dp else subPageNavBarHeight),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
@@ -139,10 +167,8 @@ fun SmartAlbumViewScreen(
                     onSelectionChange = { newSelection -> viewModel.setSelectedItems(newSelection) },
                     getItemIdAtLayoutIndex = { layoutIndex ->
                         val pagingIndex = layoutIndex - 1 // offset for top header image
-                        android.util.Log.e("DragToSelect", "SmartAlbumViewScreen: layoutIndex=$layoutIndex, pagingIndex=$pagingIndex, itemCount=${pagedAlbumMedia.itemCount}")
                         if (pagingIndex >= 0 && pagingIndex < pagedAlbumMedia.itemCount) {
                             val item = pagedAlbumMedia.peek(pagingIndex)
-                            android.util.Log.e("DragToSelect", "SmartAlbumViewScreen: item=$item")
                             if (item is com.prantiux.pixelgallery.model.MediaGridItem.Media) item.mediaItem.id else null
                         } else null
                     },
@@ -194,12 +220,24 @@ fun SmartAlbumViewScreen(
                 }
             }
             
-            if (pagedAlbumMedia.itemCount == 0 && pagedAlbumMedia.loadState.refresh !is androidx.paging.LoadState.Loading) {
+            if (pagedAlbumMedia.itemCount == 0 && pagedAlbumMedia.loadState.refresh is androidx.paging.LoadState.Loading) {
+                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 64.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator()
+                    }
+                }
+            } else if (pagedAlbumMedia.itemCount == 0 && pagedAlbumMedia.loadState.refresh !is androidx.paging.LoadState.Loading) {
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                     com.prantiux.pixelgallery.ui.components.PremiumEmptyState(
                         icon = FontIcons.Image,
                         title = "No items in this album",
                         subtitle = "Photos or videos you add to this album will appear here.",
+                        variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.ALBUM_DETAIL,
                         modifier = Modifier.padding(vertical = 64.dp)
                     )
                 }
@@ -210,7 +248,6 @@ fun SmartAlbumViewScreen(
                         when (item) {
                             is com.prantiux.pixelgallery.model.MediaGridItem.Header -> "header_${item.dateGroupKey}"
                             is com.prantiux.pixelgallery.model.MediaGridItem.Media -> item.mediaItem.id
-                            else -> "unknown"
                         }
                     },
                     span = { index ->
@@ -243,16 +280,21 @@ fun SmartAlbumViewScreen(
                         }
                         is com.prantiux.pixelgallery.model.MediaGridItem.Media -> {
                             val mediaItem = item.mediaItem
+                            val resolvedItem = if ((mediaItem.id in favoriteIds) != mediaItem.isFavorite) {
+                                mediaItem.copy(isFavorite = mediaItem.id in favoriteIds)
+                            } else {
+                                mediaItem
+                            }
                             val gridShape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
                                 index = index,
                                 totalItems = pagedAlbumMedia.itemCount,
-                                columns = 3,
+                                columns = columnCount,
                                 cornerType = cornerType
                             )
                             
                             SelectableMediaItem(
                                 modifier = Modifier.animateItem(),
-                                item = mediaItem,
+                                item = resolvedItem,
                                 isSelectionMode = isSelectionMode,
                                 selectedItems = selectedItems,
                                 viewModel = viewModel,
@@ -261,7 +303,14 @@ fun SmartAlbumViewScreen(
                                 mediaType = "smartalbum",
                                 albumId = albumId,
                                 index = index,
-                                showFavorite = true)
+                                showFavorite = true,
+                                badgeType = badgeType,
+                                badgeEnabled = badgeEnabled,
+                                thumbnailQuality = thumbnailQuality,
+                                isPlaying = (autoPlayState.playingMediaId == mediaItem.id),
+                                onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(mediaItem.id) },
+                                enableLongPress = false
+                            )
                         }
                         null -> {
                             Box(modifier = Modifier
@@ -296,14 +345,8 @@ fun SmartAlbumViewScreen(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(start = 16.dp, top = 16.dp)
-                .size(40.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                .padding(start = 12.dp, top = 12.dp)
+                .size(48.dp)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -311,45 +354,58 @@ fun SmartAlbumViewScreen(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            FontIcon(
-                unicode = FontIcons.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                size = 20.sp
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                FontIcon(
+                    unicode = FontIcons.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    size = 20.sp
+                )
+            }
         }
+
+        // Smooth scrollbar
+        com.prantiux.pixelgallery.ui.components.UnifiedScrollbar(
+            modifier = Modifier.align(Alignment.TopEnd),
+            gridState = gridState,
+            mode = com.prantiux.pixelgallery.ui.components.ScrollbarMode.SMOOTH_SCROLLING,
+            contentOffsetIndex = 1,
+            topPadding = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            totalItems = pagedAlbumMedia.itemCount,
+            dateGroups = emptyList(),
+            coroutineScope = coroutineScope,
+            isDarkTheme = isDarkTheme,
+            onScrollbarVisibilityChanged = { visible ->
+                viewModel.setScrollbarVisible(visible)
+            },
+            onOverlayTextChanged = { }
+        )
         
         // Selection Count Bar - overlay above navigation bar
+        val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
+        val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
+        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-            isVisible = isSelectionMode,
+            isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
             onSelectAll = { viewModel.selectAllSmartAlbumMedia(albumId, context) },
+            successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = navBarHeight) // Connects directly to nav bar
-        )
-        
-    }
-    // Copy to Album Dialog
-    val showCopyDialog by viewModel.showCopyToAlbumDialog.collectAsState()
-    if (showCopyDialog) {
-        CopyToAlbumDialog(
-            viewModel = viewModel,
-            albumRepository = com.prantiux.pixelgallery.data.AlbumRepository(context),
-            onDismiss = { viewModel.hideCopyToAlbumDialog() }
-        )
-    }
-    
-    // Move to Album Dialog
-    val showMoveDialog by viewModel.showMoveToAlbumDialog.collectAsState()
-    if (showMoveDialog) {
-        MoveToAlbumDialog(
-            viewModel = viewModel,
-            albumRepository = com.prantiux.pixelgallery.data.AlbumRepository(context),
-            onDismiss = { viewModel.hideMoveToAlbumDialog() }
+                .padding(bottom = effectiveSelectionPadding) // Connects directly to nav bar
         )
     }
 }

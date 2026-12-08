@@ -1,0 +1,451 @@
+package com.prantiux.pixelgallery.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.prantiux.pixelgallery.ui.icons.FontIcon
+import com.prantiux.pixelgallery.ui.icons.FontIcons
+import com.prantiux.pixelgallery.viewmodel.MediaViewModel
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Floating Material 3 Expressive vector-animated feedback card shown when an album
+ * is hidden or unhidden, clearly indicating where the album moved and letting the user undo.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AlbumVisibilityFeedbackHost(
+    feedback: MediaViewModel.AlbumVisibilityFeedback?,
+    bottomPadding: Dp,
+    canOpenHiddenAlbums: Boolean,
+    onOpenHiddenAlbums: () -> Unit,
+    onUndo: (MediaViewModel.AlbumVisibilityFeedback) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LaunchedEffect(feedback?.eventId) {
+        if (feedback != null) {
+            delay(3800)
+            onDismiss()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        AnimatedVisibility(
+            visible = feedback != null,
+            enter = slideInVertically(
+                initialOffsetY = { it / 2 },
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(tween(220)) + scaleIn(
+                initialScale = 0.92f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+            exit = slideOutVertically(
+                targetOffsetY = { it / 2 },
+                animationSpec = tween(200)
+            ) + fadeOut(tween(180)) + scaleOut(targetScale = 0.94f, animationSpec = tween(180))
+        ) {
+            val current = feedback ?: return@AnimatedVisibility
+            val canNavigate = current.isHidden && canOpenHiddenAlbums
+            val containerShape = RoundedCornerShape(26.dp)
+
+            Surface(
+                shape = containerShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                ),
+                modifier = Modifier
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .clickable(enabled = canNavigate) {
+                        onDismiss()
+                        onOpenHiddenAlbums()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AlbumVisibilityVectorBadge(
+                        isHidden = current.isHidden,
+                        eventId = current.eventId
+                    )
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (current.isHidden) {
+                                "${current.albumName} hidden"
+                            } else {
+                                "${current.albumName} unhidden"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            FontIcon(
+                                unicode = if (current.isHidden) FontIcons.VisibilityOff else FontIcons.Visibility,
+                                contentDescription = null,
+                                size = 14.sp,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (current.isHidden) {
+                                    "In Settings › Hidden Albums"
+                                } else {
+                                    "Restored to Albums & Photos"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    FilledTonalButton(
+                        onClick = { onUndo(current) },
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Text(
+                            text = "Undo",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AlbumVisibilityVectorBadge(
+    isHidden: Boolean,
+    eventId: Long
+) {
+    val reducedMotion = rememberReducedMotion()
+    val progress = remember(eventId) { Animatable(if (reducedMotion) 1f else 0f) }
+
+    LaunchedEffect(eventId, reducedMotion) {
+        if (!reducedMotion) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val p = progress.value
+    val primary = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    val surfaceColor = MaterialTheme.colorScheme.surface
+
+    val badgeColor = if (isHidden) primaryContainer else secondaryContainer
+    val backdropRotation = if (isHidden) -12f * p else 14f * p
+
+    Box(
+        modifier = Modifier.size(54.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(50.dp)
+                .graphicsLayer {
+                    rotationZ = backdropRotation
+                    val popScale = if (p < 0.5f) 0.9f + 0.16f * (p / 0.5f) else 1.06f - 0.06f * ((p - 0.5f) / 0.5f)
+                    scaleX = popScale
+                    scaleY = popScale
+                },
+            shape = MaterialShapes.Cookie6Sided.toShape(),
+            color = badgeColor
+        ) {}
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+
+            if (isHidden) {
+                // Phase 1: Mini album card slides down behind a pocket veil
+                val tuckProgress = (p / 0.7f).coerceIn(0f, 1f)
+                val slashProgress = ((p - 0.25f) / 0.65f).coerceIn(0f, 1f)
+                val pocketTop = cy + 3.dp.toPx()
+
+                clipRect(top = 0f, bottom = pocketTop + 6.dp.toPx()) {
+                    val cardScale = 1f - 0.16f * tuckProgress
+                    val cardW = 24.dp.toPx() * cardScale
+                    val cardH = 19.dp.toPx() * cardScale
+                    val cardTop = (cy - 13.dp.toPx()) + 12.dp.toPx() * tuckProgress
+                    val cardLeft = cx - cardW / 2f
+
+                    drawRoundRect(
+                        color = surfaceColor.copy(alpha = 1f - 0.35f * tuckProgress),
+                        topLeft = Offset(cardLeft, cardTop),
+                        size = Size(cardW, cardH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = primary.copy(alpha = 0.85f * (1f - 0.35f * tuckProgress)),
+                        topLeft = Offset(cardLeft, cardTop),
+                        size = Size(cardW, cardH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+
+                    // Mini mountain inside album card
+                    val mountain = Path().apply {
+                        moveTo(cardLeft + 3.dp.toPx(), cardTop + cardH - 3.dp.toPx())
+                        lineTo(cardLeft + cardW * 0.42f, cardTop + cardH * 0.46f)
+                        lineTo(cardLeft + cardW * 0.68f, cardTop + cardH * 0.7f)
+                        lineTo(cardLeft + cardW - 3.dp.toPx(), cardTop + cardH - 3.dp.toPx())
+                        close()
+                    }
+                    drawPath(path = mountain, color = primary.copy(alpha = 0.45f * (1f - 0.3f * tuckProgress)))
+                }
+
+                // Pocket lip
+                drawLine(
+                    color = primary.copy(alpha = 0.65f),
+                    start = Offset(cx - 14.dp.toPx(), pocketTop + 3.dp.toPx()),
+                    end = Offset(cx + 14.dp.toPx(), pocketTop + 3.dp.toPx()),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+
+                // Eye + animated slash overlay
+                val eyeCy = cy + 1.dp.toPx()
+                val eyeW = 20.dp.toPx()
+                val lidDrop = 2.dp.toPx() * slashProgress
+                val eyePath = Path().apply {
+                    moveTo(cx - eyeW / 2f, eyeCy)
+                    quadraticTo(cx, eyeCy - 8.5.dp.toPx() + lidDrop, cx + eyeW / 2f, eyeCy)
+                    quadraticTo(cx, eyeCy + 8.5.dp.toPx() - lidDrop, cx - eyeW / 2f, eyeCy)
+                }
+                drawPath(
+                    path = eyePath,
+                    color = primary,
+                    style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round)
+                )
+                drawCircle(
+                    color = primary,
+                    radius = (2.6.dp.toPx()) * (1f - 0.35f * slashProgress),
+                    center = Offset(cx, eyeCy)
+                )
+
+                if (slashProgress > 0.02f) {
+                    val sStart = Offset(cx - 9.dp.toPx(), eyeCy - 9.dp.toPx())
+                    val sEnd = Offset(
+                        sStart.x + 18.dp.toPx() * slashProgress,
+                        sStart.y + 18.dp.toPx() * slashProgress
+                    )
+                    drawLine(
+                        color = primaryContainer,
+                        start = Offset(sStart.x - 1.dp.toPx(), sStart.y + 1.dp.toPx()),
+                        end = Offset(sEnd.x - 1.dp.toPx(), sEnd.y + 1.dp.toPx()),
+                        strokeWidth = 4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = primary,
+                        start = sStart,
+                        end = sEnd,
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Accent sparkle dots once tucked
+                if (p > 0.55f) {
+                    val sparkleAlpha = ((p - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                    val burst = (1f - sparkleAlpha) * 3.dp.toPx()
+                    drawCircle(
+                        color = tertiary.copy(alpha = sparkleAlpha),
+                        radius = 2.dp.toPx(),
+                        center = Offset(cx - 15.dp.toPx() + burst, cy - 11.dp.toPx())
+                    )
+                    drawCircle(
+                        color = primary.copy(alpha = sparkleAlpha * 0.85f),
+                        radius = 1.6.dp.toPx(),
+                        center = Offset(cx + 15.dp.toPx() - burst, cy - 10.dp.toPx())
+                    )
+                }
+            } else {
+                // UNHIDE animation: Slash clears, eye opens, album card springs forward
+                val openProgress = (p / 0.85f).coerceIn(0f, 1f)
+                val riseProgress = ((p - 0.1f) / 0.8f).coerceIn(0f, 1f)
+
+                val cardScale = 0.78f + 0.22f * riseProgress
+                val cardW = 24.dp.toPx() * cardScale
+                val cardH = 19.dp.toPx() * cardScale
+                val cardTop = (cy - 4.dp.toPx()) - 7.dp.toPx() * riseProgress
+                val cardLeft = cx - cardW / 2f
+
+                rotate(degrees = -4f * (1f - riseProgress), pivot = Offset(cx, cy)) {
+                    drawRoundRect(
+                        color = surfaceColor,
+                        topLeft = Offset(cardLeft, cardTop),
+                        size = Size(cardW, cardH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = primary,
+                        topLeft = Offset(cardLeft, cardTop),
+                        size = Size(cardW, cardH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                        style = Stroke(width = 1.8.dp.toPx())
+                    )
+                    val mountain = Path().apply {
+                        moveTo(cardLeft + 3.dp.toPx(), cardTop + cardH - 3.dp.toPx())
+                        lineTo(cardLeft + cardW * 0.4f, cardTop + cardH * 0.45f)
+                        lineTo(cardLeft + cardW * 0.68f, cardTop + cardH * 0.7f)
+                        lineTo(cardLeft + cardW - 3.dp.toPx(), cardTop + cardH - 3.dp.toPx())
+                        close()
+                    }
+                    drawPath(path = mountain, color = primary.copy(alpha = 0.55f))
+                }
+
+                // Opening eye badge in bottom-right of icon
+                val eyeCx = cx + 6.dp.toPx()
+                val eyeCy = cy + 8.dp.toPx()
+                drawCircle(
+                    color = primary,
+                    radius = 7.5.dp.toPx(),
+                    center = Offset(eyeCx, eyeCy)
+                )
+                val eyeOpenAmp = (1.5.dp.toPx() + 3.dp.toPx() * openProgress)
+                val miniEye = Path().apply {
+                    moveTo(eyeCx - 5.dp.toPx(), eyeCy)
+                    quadraticTo(eyeCx, eyeCy - eyeOpenAmp, eyeCx + 5.dp.toPx(), eyeCy)
+                    quadraticTo(eyeCx, eyeCy + eyeOpenAmp, eyeCx - 5.dp.toPx(), eyeCy)
+                }
+                drawPath(
+                    path = miniEye,
+                    color = onPrimary,
+                    style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round)
+                )
+                drawCircle(
+                    color = onPrimary,
+                    radius = 1.4.dp.toPx() * openProgress.coerceAtLeast(0.4f),
+                    center = Offset(eyeCx, eyeCy)
+                )
+
+                // Celebratory burst rays when restored
+                if (p > 0.35f) {
+                    val rayProgress = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                    val rayAlpha = (1f - rayProgress * 0.35f).coerceIn(0f, 1f)
+                    listOf(-120.0, -90.0, -60.0).forEach { deg ->
+                        val rad = deg * PI / 180.0
+                        val r0 = (14.dp.toPx() + 3.dp.toPx() * rayProgress)
+                        val r1 = r0 + 4.dp.toPx()
+                        drawLine(
+                            color = tertiary.copy(alpha = rayAlpha),
+                            start = Offset(cx + (cos(rad) * r0).toFloat(), cy + (sin(rad) * r0).toFloat()),
+                            end = Offset(cx + (cos(rad) * r1).toFloat(), cy + (sin(rad) * r1).toFloat()),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

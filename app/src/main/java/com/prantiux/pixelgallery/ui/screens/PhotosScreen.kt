@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.prantiux.pixelgallery.R
+import androidx.compose.ui.res.stringResource
 import com.prantiux.pixelgallery.BuildConfig
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
@@ -59,7 +60,6 @@ import com.prantiux.pixelgallery.viewmodel.SortMode
 import com.prantiux.pixelgallery.ui.components.SelectionCountBar
 import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
-import com.prantiux.pixelgallery.ui.components.ConsistentHeader
 import com.prantiux.pixelgallery.ui.components.PermissionRequestScreen
 import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
@@ -75,36 +75,30 @@ import com.prantiux.pixelgallery.ui.utils.dragToSelect
 @Composable
 fun PhotosScreen(
     viewModel: MediaViewModel,
-    onNavigateToSettings: () -> Unit = {}
+    onNavigateToSettings: () -> Unit = {},
+    isActiveTab: Boolean = true
 ) {
     val context = LocalContext.current
     // ROOM-FIRST: Observe pagedMediaFlow
     val pagedMedia = viewModel.pagedMediaFlow.collectAsLazyPagingItems()
     val isLoading by viewModel.isLoading.collectAsState()
-    val sortMode by viewModel.sortMode.collectAsState()
     
     val settingsDataStore = remember(context) { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
     val stickyDateHeaders by settingsDataStore.stickyDateHeadersFlow.collectAsState(initial = true)
-    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
 
-    val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        listOf(
-            Manifest.permission.READ_MEDIA_IMAGES,
-            Manifest.permission.READ_MEDIA_VIDEO
-        )
-    } else {
-        listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
+    val permissions = remember { com.prantiux.pixelgallery.ui.utils.PermissionUtils.getRequiredMediaPermissions() }
+
 
     val permissionsState = rememberMultiplePermissionsState(permissions)
+    val isPermissionGranted = com.prantiux.pixelgallery.ui.utils.PermissionUtils.isMediaPermissionGranted(permissionsState)
+    val hasPartialAccess = com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasPartialMediaAccess(permissionsState)
 
-
-
-    LaunchedEffect(permissionsState.allPermissionsGranted) {
-        viewModel.setMediaPermissionsGranted(permissionsState.allPermissionsGranted)
+    LaunchedEffect(isPermissionGranted) {
+        viewModel.setMediaPermissionsGranted(isPermissionGranted, context)
     }
 
     LaunchedEffect(Unit) {
@@ -113,27 +107,21 @@ fun PhotosScreen(
         // ContentObserver will trigger MediaStore sync automatically when media changes
     }
 
-    if (permissionsState.allPermissionsGranted) {
+    if (isPermissionGranted) {
         PhotosContent(
             pagedMedia = pagedMedia,
             isLoading = isLoading,
-            sortMode = sortMode,
-            onSortModeChanged = { viewModel.setSortMode(it) },
             viewModel = viewModel,
             navBarStyle = navBarStyle,
-            onNavigateToSettings = onNavigateToSettings
+            hasPartialAccess = hasPartialAccess,
+            onManagePartialAccess = { permissionsState.launchMultiplePermissionRequest() },
+            onNavigateToSettings = onNavigateToSettings,
+            isActiveTab = isActiveTab
         )
     } else {
         PermissionRequestScreen(
-            onRequestPermission = { 
+            onRequestPermission = {
                 permissionsState.launchMultiplePermissionRequest()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (!MediaStore.canManageMedia(context)) {
-                        val intent = Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA)
-                        intent.data = Uri.parse("package:${context.packageName}")
-                        context.startActivity(intent)
-                    }
-                }
             }
         )
     }
@@ -144,41 +132,34 @@ fun PhotosScreen(
 fun PhotosContent(
     pagedMedia: androidx.paging.compose.LazyPagingItems<MediaGridItem>,
     isLoading: Boolean,
-    sortMode: SortMode,
-    onSortModeChanged: (SortMode) -> Unit,
     viewModel: MediaViewModel,
     navBarStyle: com.prantiux.pixelgallery.data.NavBarStyle,
-    onNavigateToSettings: () -> Unit = {}
+    hasPartialAccess: Boolean = false,
+    onManagePartialAccess: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
+    isActiveTab: Boolean = true
 ) {
     val context = LocalContext.current
     val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
-    val showCustomTrashDialog by viewModel.showCustomTrashDialog.collectAsState()
+    val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
     val scrollbarVisible by viewModel.scrollbarVisible.collectAsState()
     val scrollbarMonth by viewModel.scrollbarMonth.collectAsState()
     val gridType by viewModel.gridType.collectAsState()
+    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
     val pinchGestureEnabled by viewModel.pinchGestureEnabled.collectAsState()
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
-    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val stickyDateHeaders by settingsDataStore.stickyDateHeadersFlow.collectAsState(initial = true)
-    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
     val fullySelectedDateGroups by viewModel.fullySelectedDateGroups.collectAsState()
-    val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    val favoriteIds by viewModel.favoriteIdsSetFlow.collectAsState()
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val coroutineScope = rememberCoroutineScope()
     val view = LocalView.current
-
-    if (showCustomTrashDialog) {
-        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
-            itemCount = selectedItems.size,
-            isPermanent = false,
-            onConfirm = { viewModel.confirmCustomTrash(context) },
-            onDismiss = { viewModel.cancelCustomTrash() },
-            view = view
-        )
-    }
 
 
     val gridState = rememberLazyGridState()
@@ -282,8 +263,9 @@ fun PhotosContent(
         previousIsLoading = isLoading
     }
     
-    // Show loading when: loading AND (never loaded before OR list is empty)
-    val showLoading = isLoading && pagedMedia.itemCount == 0
+    // Show loading when refreshing/syncing/initializing selection AND grid is empty
+    val awaitingInitialSelection = selectedAlbums == null && pagedMedia.itemCount == 0
+    val showLoading = (isLoading || awaitingInitialSelection || pagedMedia.loadState.refresh is androidx.paging.LoadState.Loading) && pagedMedia.itemCount == 0
     
     // Create index map for O(1) lookups instead of O(n) indexOf()
     // Note: With paging, a simple map is not sufficient without full list observation,
@@ -303,7 +285,7 @@ fun PhotosContent(
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
         isSelectionMode = isSelectionMode,
-        autoPlayEnabled = autoPlayGridVideos,
+        autoPlayEnabled = autoPlayGridVideos && isActiveTab,
         itemCount = pagedMedia.itemCount,
         getItemIsVideo = { index ->
             val pagingIndex = index - 1
@@ -320,9 +302,6 @@ fun PhotosContent(
         }
     )
     val playingMediaId = autoPlayState.playingMediaId
-    
-    // Track last selected item during drag-to-select
-    var lastSelectedKey by remember { mutableStateOf<Any?>(null) }
     
     // Calculate Sticky Header State
     val topInsetPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }.toInt()
@@ -343,7 +322,8 @@ fun PhotosContent(
             var activeHeader: MediaGridItem.Header? = null
             var activeHeaderIndex = -1
             var i = topItem.index
-            while (i > 0) {
+            val minScanIndex = (topItem.index - 2000).coerceAtLeast(1)
+            while (i >= minScanIndex) {
                 val pagedIndex = i - 1
                 val item = if (pagedIndex < pagedMedia.itemCount) pagedMedia.peek(pagedIndex) else null
                 if (item is MediaGridItem.Header) {
@@ -412,10 +392,9 @@ fun PhotosContent(
     // (view is already declared at the top of the composable)    
     // Prepare date group info for scrollbar
     val dateGroupsForScrollbar by viewModel.photosDateGroups.collectAsState()
-    
-    // Don't auto-show scrollbar on scroll - only when dragging
-    // Remove the auto-hide LaunchedEffect
-    val isScrollbarDragging by viewModel.isScrollbarDragging.collectAsState()
+    val dateGroupLookup = remember(dateGroupsForScrollbar) {
+        com.prantiux.pixelgallery.ui.utils.DateGroupIndexLookup(dateGroupsForScrollbar, contentOffsetIndex = 0)
+    }
     
     // Add BackHandler to exit selection mode on back press
     BackHandler(enabled = isSelectionMode) {
@@ -439,17 +418,69 @@ fun PhotosContent(
             // Never show on subsequent navigations to prevent UI jank
             // Show loading FIRST, only show "no media" after loading completes
             if (showLoading) {
-                com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator(
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                                        .changes
+                                        .forEach { it.consume() }
+                                }
+                            }
+                        }
+                ) {
+                    com.prantiux.pixelgallery.ui.components.PhotosTabHeader(
+                        title = stringResource(R.string.photos),
+                        onSettingsClick = onNavigateToSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                        setStatusBarEnabled = isActiveTab
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator()
+                    }
+                }
             } else if (pagedMedia.itemCount == 0) {
-                // Only show "no media" after loading is complete (when not loading)
-                PremiumEmptyState(
-                    icon = FontIcons.Image,
-                    title = "No media found",
-                    subtitle = "Your photos and videos\nwill appear here.",
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                // Keep Settings icon accessible and block clicks from bleeding through to background tabs
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+                                        .changes
+                                        .forEach { it.consume() }
+                                }
+                            }
+                        }
+                ) {
+                    com.prantiux.pixelgallery.ui.components.PhotosTabHeader(
+                        title = stringResource(R.string.photos),
+                        onSettingsClick = onNavigateToSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                        setStatusBarEnabled = isActiveTab
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PremiumEmptyState(
+                            icon = FontIcons.Image,
+                            title = stringResource(R.string.empty_photos_title),
+                            subtitle = stringResource(R.string.empty_photos_subtitle),
+                            variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.PHOTOS
+                        )
+                    }
+                }
             } else {
                 LazyVerticalGrid(
     flingBehavior = rememberExpressiveFlingBehavior(),
@@ -463,7 +494,8 @@ fun PhotosContent(
                             )
                             .let {
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
-                                LaunchedEffect(Unit) {
+                                LaunchedEffect(isSelectionMode) {
+                                    if (!isSelectionMode) return@LaunchedEffect
                                     while (isActive) {
                                         if (autoScrollSpeed.floatValue != 0f) {
                                             gridState.scrollBy(autoScrollSpeed.floatValue)
@@ -501,11 +533,44 @@ fun PhotosContent(
                     ) {
                         
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            com.prantiux.pixelgallery.ui.components.PhotosTabHeader(
-                                title = "Photos",
-                                onSettingsClick = onNavigateToSettings,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                com.prantiux.pixelgallery.ui.components.PhotosTabHeader(
+                                    title = stringResource(R.string.photos),
+                                    onSettingsClick = onNavigateToSettings,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    setStatusBarEnabled = isActiveTab
+                                )
+                                if (hasPartialAccess) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(com.prantiux.pixelgallery.R.string.permission_denied_notice),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = onManagePartialAccess) {
+                                                Text(
+                                                    text = "Manage",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         items(
@@ -517,7 +582,7 @@ fun PhotosContent(
                                 }
                             },
                             span = { index ->
-                                val item = pagedMedia[index]
+                                val item = pagedMedia.peek(index)
                                 if (item is MediaGridItem.Header) {
                                     GridItemSpan(columnCount)
                                 } else {
@@ -590,11 +655,7 @@ fun PhotosContent(
                                     is MediaGridItem.Media -> {
                                         val mediaItem = item.mediaItem
                                         val isSelected = selectedItems.contains(mediaItem.id)
-                                        val localPos = com.prantiux.pixelgallery.ui.utils.getLocalPositionInDateGroup(
-                                            globalIndex = index,
-                                            dateGroups = dateGroupsForScrollbar,
-                                            contentOffsetIndex = 0
-                                        )
+                                        val localPos = dateGroupLookup.getLocalPosition(index)
                                         val (accentR, defaultR) = com.prantiux.pixelgallery.ui.utils.cornerRadiiForGridType(gridType)
                                         val gridShape = if (localPos != null) {
                                             com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
@@ -616,7 +677,11 @@ fun PhotosContent(
                                             )
                                         }
                                         MediaThumbnail(
-                                            item = mediaItem,
+                                            item = if ((mediaItem.id in favoriteIds) != mediaItem.isFavorite) {
+                                                mediaItem.copy(isFavorite = mediaItem.id in favoriteIds)
+                                            } else {
+                                                mediaItem
+                                            },
                                             isSelected = isSelected,
                                             isSelectionMode = isSelectionMode,
                                             shape = gridShape,
@@ -635,7 +700,11 @@ fun PhotosContent(
                                                     viewModel.showMediaOverlayWithItem(
                                                         mediaType = "photos",
                                                         albumId = "all",
-                                                        item = mediaItem
+                                                        item = if ((mediaItem.id in favoriteIds) != mediaItem.isFavorite) {
+                                                            mediaItem.copy(isFavorite = mediaItem.id in favoriteIds)
+                                                        } else {
+                                                            mediaItem
+                                                        }
                                                     )
                                                 }
                                             },
@@ -663,11 +732,20 @@ fun PhotosContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .offset { androidx.compose.ui.unit.IntOffset(0, totalOffsetY) }
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (isSelectionMode) {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                viewModel.selectAllInDateGroup(header.dateGroupKey, gridType.isDay)
+                            }
+                        }
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 10.dp, top = 32.dp, bottom = 8.dp, end = 10.dp),
+                            .padding(start = 8.dp, top = 32.dp, bottom = 8.dp, end = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -685,13 +763,7 @@ fun PhotosContent(
                             if (isSelectionMode) {
                                 val isFullySelected = fullySelectedDateGroups.contains(header.dateGroupKey)
                                 com.prantiux.pixelgallery.ui.components.SelectionCheckmark(
-                                    isSelected = isFullySelected,
-                                    modifier = Modifier
-                                        .clickable {
-                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                            val isDay = gridType.isDay
-                                            viewModel.selectAllInDateGroup(header.dateGroupKey, isDay)
-                                        }
+                                    isSelected = isFullySelected
                                 )
                             }
                         }
@@ -728,7 +800,7 @@ fun PhotosContent(
             val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
             val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
             com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-                isVisible = isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null,
+                isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
                 selectedCount = selectedItems.size,
                 navBarStyle = navBarStyle,
                 onCancelSelection = { viewModel.exitSelectionMode() },
@@ -740,26 +812,5 @@ fun PhotosContent(
                     .padding(bottom = navBarHeight) // No gap - connects directly to nav bar
             )
         }
-    }
-}
-
-
-@Composable
-fun SortMenuItem(text: String, selected: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(text, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
-        onClick = onClick
-    )
-}
-
-// Helper function to format video duration
-private fun formatDuration(durationMs: Long): String {
-    val seconds = (durationMs / 1000) % 60
-    val minutes = (durationMs / (1000 * 60)) % 60
-    val hours = durationMs / (1000 * 60 * 60)
-    
-    return when {
-        hours > 0 -> String.format("%d:%02d:%02d", hours, minutes, seconds)
-        else -> String.format("%d:%02d", minutes, seconds)
     }
 }

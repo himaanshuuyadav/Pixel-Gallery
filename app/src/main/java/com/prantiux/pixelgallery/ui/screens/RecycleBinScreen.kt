@@ -40,10 +40,11 @@ import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
-import com.prantiux.pixelgallery.ui.components.ConsistentHeader
+import com.prantiux.pixelgallery.ui.components.ExpressiveConfirmationDialog
 import com.prantiux.pixelgallery.ui.components.PermissionRequestScreen
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
+import com.prantiux.pixelgallery.ui.utils.calculateSubPageNavBarPadding
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -52,6 +53,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import androidx.compose.ui.res.stringResource
+import com.prantiux.pixelgallery.R
 import com.prantiux.pixelgallery.navigation.NavItem
 
 data class TrashedGroup(
@@ -77,7 +80,7 @@ fun RecycleBinScreen(
     val selectedItems by viewModel.selectedTrashItems.collectAsState()
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
-    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
     val gridType by settingsDataStore.gridTypeFlow.collectAsState(initial = com.prantiux.pixelgallery.viewmodel.GridType.DAY_4)
 
@@ -94,42 +97,53 @@ fun RecycleBinScreen(
         else -> 4
     }
 
-    val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        listOf(
-            Manifest.permission.READ_MEDIA_IMAGES,
-            Manifest.permission.READ_MEDIA_VIDEO
-        )
-    } else {
-        listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
+    val permissions = remember { com.prantiux.pixelgallery.ui.utils.PermissionUtils.getRequiredMediaPermissions() }
+
 
     val permissionsState = rememberMultiplePermissionsState(permissions)
+    val isPermissionGranted = com.prantiux.pixelgallery.ui.utils.PermissionUtils.isMediaPermissionGranted(permissionsState)
 
-    LaunchedEffect(permissionsState.allPermissionsGranted) {
-        if (permissionsState.allPermissionsGranted) {
+    LaunchedEffect(isPermissionGranted) {
+        if (isPermissionGranted) {
             viewModel.loadTrashedItems(context)
         }
     }
 
-    if (showCustomDeleteDialog) {
-        val view = androidx.compose.ui.platform.LocalView.current
-        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
-            itemCount = viewModel.pendingItemsForCustomDelete.size,
-            isPermanent = true,
+    if (showCustomDeleteDialog && !isSelectionMode) {
+        val pendingCount = viewModel.pendingItemsForCustomDelete.size
+        com.prantiux.pixelgallery.ui.components.ExpressiveConfirmationDialog(
+            visible = true,
+            title = if (pendingCount <= 1) {
+                stringResource(R.string.delete_forever_title)
+            } else {
+                "Delete $pendingCount items permanently?"
+            },
+            subtitle = stringResource(R.string.delete_forever_subtitle),
+            confirmText = stringResource(R.string.permanently_delete),
+            confirmButtonColor = MaterialTheme.colorScheme.error,
+            confirmTextColor = MaterialTheme.colorScheme.onError,
+            iconUnicode = FontIcons.DeleteForever,
+            iconTint = MaterialTheme.colorScheme.error,
             onConfirm = { viewModel.confirmCustomDelete(context) },
-            onDismiss = { viewModel.cancelCustomDelete() },
-            view = view
+            onDismiss = { viewModel.cancelCustomDelete() }
         )
     }
     
-    if (showCustomRestoreDialog) {
-        val view = androidx.compose.ui.platform.LocalView.current
-        com.prantiux.pixelgallery.ui.components.DeleteConfirmationDialog(
-            itemCount = viewModel.pendingItemsForCustomRestore.size,
-            isRestore = true,
+    if (showCustomRestoreDialog && !isSelectionMode) {
+        val pendingCount = viewModel.pendingItemsForCustomRestore.size
+        com.prantiux.pixelgallery.ui.components.ExpressiveConfirmationDialog(
+            visible = true,
+            title = if (pendingCount <= 1) {
+                stringResource(R.string.restore_single_confirm)
+            } else {
+                stringResource(R.string.restore_items_confirm, pendingCount)
+            },
+            subtitle = stringResource(R.string.restore_items_subtitle),
+            confirmText = stringResource(R.string.restore),
+            iconUnicode = FontIcons.Refresh,
+            iconTint = MaterialTheme.colorScheme.primary,
             onConfirm = { viewModel.confirmCustomRestore(context) },
-            onDismiss = { viewModel.cancelCustomRestore() },
-            view = view
+            onDismiss = { viewModel.cancelCustomRestore() }
         )
     }
     
@@ -138,7 +152,7 @@ fun RecycleBinScreen(
         viewModel.exitTrashSelectionMode()
     }
 
-    if (permissionsState.allPermissionsGranted) {
+    if (isPermissionGranted) {
         RecycleBinContent(
             trashedItems = trashedItems,
             isLoading = isLoading,
@@ -183,12 +197,17 @@ fun RecycleBinContent(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val navBarHeight = calculateNavBarPadding()
+    val subPageNavBarHeight = calculateSubPageNavBarPadding()
+    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
+    var showEmptyBinDialog by remember { mutableStateOf(false) }
     val view = LocalView.current
-    val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val density = LocalDensity.current
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
+    val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
+    val isRestoreConfirmationActive by viewModel.isRestoreConfirmationActive.collectAsState()
     var contentTopPx by remember { mutableStateOf<Float?>(null) }
     var firstHeaderTopPx by remember { mutableStateOf<Float?>(null) }
     
@@ -230,7 +249,7 @@ fun RecycleBinContent(
         list
     }
     
-    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
@@ -292,8 +311,15 @@ fun RecycleBinContent(
                 } else if (trashedItems.isEmpty()) {
                     com.prantiux.pixelgallery.ui.components.PremiumEmptyState(
                         icon = FontIcons.Delete,
-                        title = "Recycle Bin is Empty",
-                        subtitle = "Deleted items will appear here\nThey'll be removed after 30 days",
+                        title = stringResource(R.string.empty_recycle_bin_title),
+                        subtitle = stringResource(
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                R.string.empty_recycle_bin_subtitle
+                            } else {
+                                R.string.recycle_bin_unsupported_subtitle
+                            }
+                        ),
+                        variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.RECYCLE_BIN,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 } else {
@@ -305,7 +331,8 @@ fun RecycleBinContent(
                             .fillMaxSize()
                             .let {
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
-                                LaunchedEffect(Unit) {
+                                LaunchedEffect(isSelectionMode) {
+                                    if (!isSelectionMode) return@LaunchedEffect
                                     while (isActive) {
                                         if (autoScrollSpeed.floatValue != 0f) {
                                             gridState.scrollBy(autoScrollSpeed.floatValue)
@@ -332,7 +359,7 @@ fun RecycleBinContent(
                                 )
                             },
                         contentPadding = PaddingValues(
-                            bottom = navBarHeight + 2.dp,
+                            bottom = if (isSelectionMode) navBarHeight + 2.dp else subPageNavBarHeight,
                             start = 2.dp,
                             end = 2.dp,
                             top = 0.dp
@@ -351,7 +378,38 @@ fun RecycleBinContent(
                         val capturedColumnCount = columnCount
                         
                         item(span = { GridItemSpan(capturedColumnCount) }) {
-                            Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.Info,
+                                                contentDescription = null,
+                                                size = 18.sp,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.recycle_bin_days_notice),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         
                         groupedItems.forEachIndexed { index, group ->
@@ -408,38 +466,16 @@ fun RecycleBinContent(
                                         // Show checkbox only in selection mode
                                         if (capturedIsSelectionMode) {
                                             val allSelected = group.items.all { capturedSelectedItems.contains(it.id) }
-                                            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("RecycleBinScreen", "Selection mode - checkbox for ${group.daysLeftRange}: allSelected=$allSelected")
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(24.dp)
-                                                    .clip(CircleShape)
-                                                    .border(
-                                                        width = 2.dp,
-                                                        color = if (allSelected) Color.Transparent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        shape = CircleShape
-                                                    )
-                                                    .background(
-                                                        if (allSelected) MaterialTheme.colorScheme.primary.copy(alpha = 1.0f) else Color.Transparent,
-                                                        CircleShape
-                                                    ),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (allSelected) {
-                                                    FontIcon(
-                                                        unicode = FontIcons.Done,
-                                                        contentDescription = "Selected",
-                                                        size = 16.sp,
-                                                        tint = MaterialTheme.colorScheme.onPrimary
-                                                    )
-                                                }
-                                            }
+                                            com.prantiux.pixelgallery.ui.components.SelectionCheckmark(
+                                                isSelected = allSelected
+                                            )
                                         }
                                     }
                                 }
                             }
                             
                             // Media items
-                            items(group.items.size) { index ->
+                            items(group.items.size, key = { group.items[it].id }) { index ->
                                 val item = group.items[index]
                                 val isSelected = capturedSelectedItems.contains(item.id)
                                 val (accentR, defaultR) = com.prantiux.pixelgallery.ui.utils.cornerRadiiForGridType(capturedEffectiveGridType)
@@ -466,10 +502,12 @@ fun RecycleBinContent(
                                     },
                                     onClick = {
                                         if (isSelectionMode) {
+                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                                             viewModel.toggleTrashSelection(item)
                                         } else {
                                             viewModel.showTrashMediaOverlay(
-                                                selectedIndex = trashedItems.indexOf(item)
+                                                selectedIndex = trashedItems.indexOf(item),
+                                                selectedItemId = item.id
                                             )
                                         }
                                     },
@@ -487,6 +525,7 @@ fun RecycleBinContent(
         com.prantiux.pixelgallery.ui.components.UnifiedScrollbar(
             modifier = Modifier.align(Alignment.TopEnd),
             gridState = gridState,
+            contentOffsetIndex = 1,
             mode = com.prantiux.pixelgallery.ui.components.ScrollbarMode.DAY_LEFT_JUMPING,
             topPadding = if (contentTopPx != null && firstHeaderTopPx != null) {
                 with(density) { (firstHeaderTopPx!! - contentTopPx!!).coerceAtLeast(0f).toDp() }
@@ -496,7 +535,9 @@ fun RecycleBinContent(
             dayLeftGroups = dayLeftGroupsForScrollbar,
             coroutineScope = coroutineScope,
             isDarkTheme = isDarkTheme,
-            onScrollbarVisibilityChanged = { /* No ViewModel state needed */ },
+            onScrollbarVisibilityChanged = { visible ->
+                viewModel.setScrollbarVisible(visible)
+            },
             onOverlayTextChanged = { text ->
                 scrollbarOverlayText = text
                 showScrollbarOverlay = text.isNotEmpty()
@@ -507,7 +548,7 @@ fun RecycleBinContent(
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         val restoreSuccessMessage by viewModel.restoreSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-            isVisible = isSelectionMode || deleteSuccessMessage != null || restoreSuccessMessage != null,
+            isVisible = (isSelectionMode || deleteSuccessMessage != null || restoreSuccessMessage != null) && !isDeleteConfirmationActive && !isRestoreConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitTrashSelectionMode() },
@@ -517,15 +558,44 @@ fun RecycleBinContent(
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = navBarHeight) // No gap - connects directly to nav bar
+                .padding(bottom = effectiveSelectionPadding) // No gap - connects directly to nav bar
         )
         
-        
         com.prantiux.pixelgallery.ui.components.ExpressiveSubHeader(
-            title = "Recycle Bin",
+            title = stringResource(R.string.recycle_bin),
             subtitle = if (trashedItems.isNotEmpty()) "${trashedItems.size} ${if (trashedItems.size == 1) "item" else "items"}" else null,
             onNavigateBack = onNavigateBack,
-            modifier = Modifier.align(Alignment.TopCenter)
+            modifier = Modifier.align(Alignment.TopCenter),
+            actions = {
+                if (trashedItems.isNotEmpty() && !isSelectionMode) {
+                    IconButton(
+                        onClick = { showEmptyBinDialog = true }
+                    ) {
+                        FontIcon(
+                            unicode = FontIcons.DeleteForever,
+                            contentDescription = stringResource(R.string.empty_bin),
+                            tint = MaterialTheme.colorScheme.error,
+                            size = 24.sp
+                        )
+                    }
+                }
+            }
+        )
+
+        ExpressiveConfirmationDialog(
+            visible = showEmptyBinDialog,
+            title = stringResource(R.string.empty_bin_dialog_title),
+            subtitle = stringResource(R.string.empty_bin_dialog_message),
+            confirmText = stringResource(R.string.empty_bin_confirm),
+            confirmButtonColor = MaterialTheme.colorScheme.error,
+            confirmTextColor = MaterialTheme.colorScheme.onError,
+            iconUnicode = FontIcons.DeleteForever,
+            iconTint = MaterialTheme.colorScheme.error,
+            onConfirm = {
+                showEmptyBinDialog = false
+                viewModel.emptyRecycleBin(context, skipConfirmation = true)
+            },
+            onDismiss = { showEmptyBinDialog = false }
         )
     }
 }

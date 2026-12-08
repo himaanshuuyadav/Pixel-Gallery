@@ -83,20 +83,23 @@ import com.prantiux.pixelgallery.ui.components.UnifiedScrollbar
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
+import androidx.compose.ui.res.stringResource
+import com.prantiux.pixelgallery.R
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.absoluteValue
-
-data class AlbumInfo(val name: String, val count: Int, val thumbnailUri: android.net.Uri)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     viewModel: MediaViewModel, 
     navController: androidx.navigation.NavController,
-    settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore
+    settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
+    isActiveTab: Boolean = true
 ) {
+    SetStatusBarColor(MaterialTheme.colorScheme.surface, enabled = isActiveTab)
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -118,13 +121,19 @@ fun SearchScreen(
     val isSearchEmpty = searchState is com.prantiux.pixelgallery.viewmodel.SearchState.Empty
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
-    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Standard")
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
-    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = true)
+    val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
+    val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
+    val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
+    val allAlbums by viewModel.allAlbumsFlow.collectAsState()
+    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
     
     // SearchBar active state
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
+    val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
     val view = LocalView.current
     
     BackHandler(enabled = isSelectionMode) {
@@ -138,21 +147,48 @@ fun SearchScreen(
     var selectedFilter by remember { mutableStateOf("All") }
     val filterOptions = listOf("All", "Albums", "Images and Videos", "Images", "Videos")
     var albumActionsSheet by remember { mutableStateOf<Album?>(null) }
+
+    val filteredMedia = remember(searchResults.matchedMedia, selectedFilter) {
+        when (selectedFilter) {
+            "All", "Images and Videos" -> searchResults.matchedMedia
+            "Images" -> searchResults.matchedMedia.filter { !it.isVideo }
+            "Videos" -> searchResults.matchedMedia.filter { it.isVideo }
+            else -> emptyList()
+        }
+    }
     
     // Get real recent searches from DataStore
     val recentSearches by viewModel.recentSearches.collectAsState()
     
-    // Smart albums state
+    // Smart albums & ML indexing state
     var smartAlbums by remember { mutableStateOf<List<Album>>(emptyList()) }
+    var smartAlbumsLoaded by remember { mutableStateOf(false) }
     val smartAlbumThumbnailCache = viewModel.smartAlbumThumbnailCache
-    
-    // Load smart albums when sync finishes or on launch
-    LaunchedEffect(isLoading) {
+    val isLabelingInProgress by viewModel.isLabelingInProgress.collectAsState()
+    val labelingProgress by viewModel.labelingProgress.collectAsState()
+    val indexingStatus by viewModel.indexingStatus.collectAsState()
+
+    val indexingProcessed = maxOf(labelingProgress?.first ?: 0, indexingStatus.first)
+    val indexingTotal = maxOf(labelingProgress?.second ?: 0, indexingStatus.second)
+    val isIndexingActive = isLabelingInProgress || (indexingTotal > 0 && indexingProcessed < indexingTotal)
+    val isHalfOrDone = !isIndexingActive || indexingTotal == 0 || (indexingProcessed * 2 >= indexingTotal)
+
+    LaunchedEffect(isActiveTab, isLoading, isLabelingInProgress, indexingProcessed / 25) {
+        if (isActiveTab) {
+            viewModel.refreshIndexingStatus()
+        }
+    }
+
+    // Hold Smart Albums until indexing reaches at least 50% or completes
+    LaunchedEffect(isLoading, isHalfOrDone, isIndexingActive, hiddenAlbums) {
         if (!isLoading) {
-            coroutineScope.launch {
-                val albums = SmartAlbumGenerator.generateSmartAlbums(context)
-                smartAlbums = albums
+            if (isHalfOrDone) {
+                smartAlbums = SmartAlbumGenerator.generateSmartAlbums(context, hiddenAlbums)
+            } else {
+                smartAlbums = emptyList()
             }
+            smartAlbumsLoaded = true
+            viewModel.loadTopMlLabels()
         }
     }
     
@@ -166,14 +202,11 @@ fun SearchScreen(
     val topMlLabels by viewModel.topMlLabels.collectAsState()
     
     val quickFilters = remember(topMlLabels) { 
-        val dates = SearchEngine.getDateShortcuts().take(3).map { it.label }
-        val types = SearchEngine.getQuickFilters().map { it.label }
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
+        val types = listOf("Videos", "Screenshots", "Favourites", "Selfies")
+        val dates = listOf("Today", "This Month", "Last Month", currentYear)
         val ml = topMlLabels.map { label -> label.replaceFirstChar { it.uppercase() } }
-        (dates + types + ml).distinct()
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.loadTopMlLabels()
+        (types + dates + ml).distinct()
     }
 
     val navBarHeight = calculateNavBarPadding()
@@ -188,16 +221,7 @@ fun SearchScreen(
     )
     
     Box(modifier = Modifier.fillMaxSize()) {
-        val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
-        LaunchedEffect(Unit) {
-            while (isActive) {
-                if (autoScrollSpeed.floatValue != 0f) {
-                    // Assuming gridState is in scope, wait it's not here, it's inside `else ->`!
-                    // To do dragToSelect, we need a gridState that exists up here.
-                }
-                delay(10)
-            }
-        }
+
         // Gradient background layer - covers search bar area
         Box(
             modifier = Modifier
@@ -233,6 +257,9 @@ fun SearchScreen(
                         query = searchQuery,
                         onQueryChange = { viewModel.setSearchQuery(it) },
                         onSearch = {
+                            if (searchQuery.isNotBlank()) {
+                                viewModel.addRecentSearch(searchQuery.trim())
+                            }
                             viewModel.setSearchBarActive(false)
                             keyboardController?.hide()
                             focusManager.clearFocus()
@@ -246,6 +273,7 @@ fun SearchScreen(
                                     // Clear search and close search bar
                                     if (searchQuery.isNotEmpty()) {
                                         viewModel.clearSearchQuery()
+                                        selectedFilter = "All"
                                     }
                                     viewModel.setSearchBarActive(false)
                                     focusManager.clearFocus()
@@ -265,7 +293,10 @@ fun SearchScreen(
                         },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.clearSearchQuery() }) {
+                                IconButton(onClick = {
+                                    viewModel.clearSearchQuery()
+                                    selectedFilter = "All"
+                                }) {
                                     FontIcon(unicode = FontIcons.Clear, contentDescription = "Clear")
                                 }
                             }
@@ -338,12 +369,13 @@ fun SearchScreen(
                                 }
                             }
                             item {
+                                val recentSlice = remember(recentSearches) { recentSearches.take(10) }
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    items(recentSearches.take(10).size) { index ->
-                                        val search = recentSearches.take(10)[index]
+                                    items(recentSlice.size, key = { recentSlice[it] }) { index ->
+                                        val search = recentSlice[index]
                                         RecentSearchPill(
                                             text = search,
                                             onClick = {
@@ -484,7 +516,7 @@ fun SearchScreen(
                                     ) {
                                         if (isSelected) {
                                             FontIcon(
-                                                unicode = "\ue86c",
+                                                unicode = FontIcons.CheckCircle,
                                                 contentDescription = null,
                                                 size = 16.sp,
                                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
@@ -525,7 +557,17 @@ fun SearchScreen(
                         }
                     }
                     
-                    val isLoadingSmartAlbums = isLoading
+                    val isLoadingSmartAlbums = isLoading || !smartAlbumsLoaded
+                    val quickBrowseSlice = remember(quickFilters) { quickFilters.take(8) }
+                    val applyQuickBrowseFilter: (String) -> Unit = remember {
+                        { filterText ->
+                            viewModel.setSearchQuery(filterText.lowercase())
+                            viewModel.addRecentSearch(filterText)
+                            viewModel.setSearchBarActive(false)
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    }
 
                     LazyColumn(
     flingBehavior = rememberExpressiveFlingBehavior(),
@@ -533,12 +575,28 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 16.dp, bottom = navBarHeight + 16.dp)
                     ) {
+                        // Keep "Browse right now" accessible even after Smart Albums load
+                        if (!isLoadingSmartAlbums && smartAlbums.isNotEmpty() && quickBrowseSlice.isNotEmpty()) {
+                            item {
+                                SectionLabel("Browse right now")
+                            }
+                            item {
+                                com.prantiux.pixelgallery.ui.components.QuickBrowseStrip(
+                                    filters = quickBrowseSlice,
+                                    onQuickBrowseClick = applyQuickBrowseFilter,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                            }
+                        }
+
                         // Smart Albums section - Horizontal Hero Layout
-                        item {
-                            SectionLabel("Suggested")
+                        if (isLoadingSmartAlbums || smartAlbums.isNotEmpty()) {
+                            item {
+                                SectionLabel("Suggested")
+                            }
                         }
                         
-                        // Show loading state or actual albums in centered carousel
+                        // Show loading state, expressive indexing/empty hero, or actual albums
                         item {
                             if (isLoadingSmartAlbums) {
                                 Column(
@@ -577,6 +635,12 @@ fun SearchScreen(
                                         }
                                     }
                                 }
+                            } else if (smartAlbums.isEmpty()) {
+                                com.prantiux.pixelgallery.ui.components.SearchIndexingHero(
+                                    isIndexingActive = isIndexingActive,
+                                    quickBrowseFilters = quickBrowseSlice,
+                                    onQuickBrowseClick = applyQuickBrowseFilter
+                                )
                             } else if (smartAlbums.isNotEmpty()) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -689,8 +753,8 @@ unicode = FontIcons.KeyboardArrowDown,
                         
                     }
                 }
-                // Material 3 Expressive: Skeletal Shimmer Loader
-                showLoadingIndicator && searchQuery.isNotBlank() -> {
+                // Material 3 Expressive: Skeletal Shimmer Loader (only when no existing results are rendered)
+                showLoadingIndicator && searchQuery.isNotBlank() && searchResults.matchedMedia.isEmpty() && searchResults.matchedAlbums.isEmpty() -> {
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                         columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
                         contentPadding = PaddingValues(top = 16.dp, bottom = navBarHeight + 16.dp, start = 8.dp, end = 8.dp),
@@ -712,33 +776,43 @@ unicode = FontIcons.KeyboardArrowDown,
                 searchQuery.isNotBlank() && isSearchEmpty -> {
                     PremiumEmptyState(
                         icon = FontIcons.SearchOff,
-                        title = "No results found",
-                        subtitle = "Try a different search term or filter"
+                        title = stringResource(R.string.empty_search_title),
+                        subtitle = stringResource(R.string.empty_search_subtitle),
+                        variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.SEARCH_NO_RESULTS,
+                        actionLabel = "Clear search",
+                        onActionClick = {
+                            viewModel.clearSearchQuery()
+                            selectedFilter = "All"
+                        }
                     )
                 }
                 else -> {
                     // Show search results with filter applied
                     val gridState = rememberLazyGridState()
                     val coroutineScope = rememberCoroutineScope()
-                    val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+                    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
                     val density = LocalDensity.current
                     var contentTopPx by remember { mutableStateOf<Float?>(null) }
                     var albumsHeaderTopPx by remember { mutableStateOf<Float?>(null) }
                     var mediaHeaderTopPx by remember { mutableStateOf<Float?>(null) }
-                    
+
                     // Apply filter logic
                     val showAlbums = when (selectedFilter) {
                         "All", "Albums" -> true
                         else -> false
                     }
                     
-                    val filteredMedia = when (selectedFilter) {
-                        "All", "Images and Videos" -> searchResults.matchedMedia
-                        "Images" -> searchResults.matchedMedia.filter { !it.isVideo }
-                        "Videos" -> searchResults.matchedMedia.filter { it.isVideo }
-                        else -> emptyList()
-                    }
-                    
+                    val hasFilteredResults = filteredMedia.isNotEmpty() || (showAlbums && searchResults.matchedAlbums.isNotEmpty())
+                    if (!hasFilteredResults && !showLoadingIndicator) {
+                        PremiumEmptyState(
+                            icon = FontIcons.SearchOff,
+                            title = "No matching $selectedFilter",
+                            subtitle = "Try switching filter chips or refining your search query.",
+                            variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.SEARCH_NO_RESULTS,
+                            actionLabel = "Show all",
+                            onActionClick = { selectedFilter = "All" }
+                        )
+                    } else {
                     val categoryHeading = when (selectedFilter) {
                         "Images" -> "Images (${filteredMedia.size})"
                         "Videos" -> "Videos (${filteredMedia.size})"
@@ -754,8 +828,8 @@ unicode = FontIcons.KeyboardArrowDown,
                     
                     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
                         gridState = gridState,
-                        isSelectionMode = false,
-                        autoPlayEnabled = autoPlayGridVideos,
+                        isSelectionMode = isSelectionMode,
+                        autoPlayEnabled = autoPlayGridVideos && isActiveTab,
                         itemCount = headerItemsCount + filteredMedia.size,
                         getItemIsVideo = { index ->
                             val mediaIndex = index - headerItemsCount
@@ -770,6 +844,13 @@ unicode = FontIcons.KeyboardArrowDown,
                             } else null
                         }
                     )
+
+                    // Save search query only when scrolling results after search input closes
+                    LaunchedEffect(gridState.isScrollInProgress) {
+                        if (gridState.isScrollInProgress && !isSearchBarActive && searchQuery.isNotBlank()) {
+                            viewModel.addRecentSearch(searchQuery.trim())
+                        }
+                    }
                     
                     Box(
                         modifier = Modifier
@@ -780,12 +861,15 @@ unicode = FontIcons.KeyboardArrowDown,
                                 }
                             }
                     ) {
-                        LaunchedEffect(Unit) {
-                            while (isActive) {
-                                if (autoScrollSpeed.floatValue != 0f) {
-                                    gridState.scrollBy(autoScrollSpeed.floatValue)
+                        val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
+                        LaunchedEffect(isSelectionMode) {
+                            if (isSelectionMode) {
+                                while (isActive) {
+                                    if (autoScrollSpeed.floatValue != 0f) {
+                                        gridState.scrollBy(autoScrollSpeed.floatValue)
+                                    }
+                                    delay(10)
                                 }
-                                delay(10)
                             }
                         }
                         LazyVerticalGrid(
@@ -864,16 +948,27 @@ unicode = FontIcons.KeyboardArrowDown,
                                     }
                                     val isMostlyVisible = visibleFraction > 0.5f
                                     val bucketId = albumMatch.items.firstOrNull()?.bucketId
+                                    val resolvedAlbum = remember(bucketId, albumMatch.albumName, allAlbums) {
+                                        bucketId?.let { id -> allAlbums.firstOrNull { it.id == id } }
+                                            ?: allAlbums.firstOrNull { it.name.equals(albumMatch.albumName, ignoreCase = true) }
+                                    }
+                                    val actionAlbum = resolvedAlbum ?: Album(
+                                        id = bucketId ?: albumMatch.albumName,
+                                        name = albumMatch.albumName,
+                                        coverUri = albumMatch.items.firstOrNull()?.uri,
+                                        itemCount = albumMatch.items.size
+                                    )
 
                                     OtherAlbumPillButton(
                                         album = Album(
-                                            id = bucketId ?: albumMatch.albumName,
+                                            id = actionAlbum.id,
                                             name = albumMatch.albumName,
-                                            coverUri = albumMatch.items.firstOrNull()?.uri,
+                                            coverUri = albumMatch.items.firstOrNull()?.uri ?: actionAlbum.coverUri,
                                             itemCount = albumMatch.items.size
                                         ),
                                         onClick = {
                                             if (bucketId != null) {
+                                                if (isSelectionMode) viewModel.exitSelectionMode()
                                                 // Save search to recent searches first
                                                 viewModel.addRecentSearch(searchQuery)
                                                 navController.navigate(com.prantiux.pixelgallery.navigation.Screen.AlbumDetail.createRoute(bucketId))
@@ -881,14 +976,11 @@ unicode = FontIcons.KeyboardArrowDown,
                                         },
                                         onLongPress = null,
                                         onMenuClick = {
-                                            albumActionsSheet = Album(
-                                                id = bucketId ?: albumMatch.albumName,
-                                                name = albumMatch.albumName,
-                                                coverUri = albumMatch.items.firstOrNull()?.uri,
-                                                itemCount = albumMatch.items.size
-                                            )
+                                            albumActionsSheet = actionAlbum
                                         },
                                         showTitle = isMostlyVisible,
+                                        isFavorite = actionAlbum.id in favoriteAlbums,
+                                        isExiting = actionAlbum.id in exitingIds,
                                         modifier = Modifier
                                             .width(160.dp)
                                             .height(170.dp)
@@ -925,7 +1017,7 @@ unicode = FontIcons.KeyboardArrowDown,
                             }
                             
                             // Grid of media items
-                            items(filteredMedia.size) { index ->
+                            items(filteredMedia.size, key = { filteredMedia[it].id }) { index ->
                                 val item = filteredMedia[index]
                                 SelectableMediaItem(
                                     item = item,
@@ -942,7 +1034,15 @@ unicode = FontIcons.KeyboardArrowDown,
                                     mediaType = "search",
                                     albumId = "search_results",
                                     index = index,
-                                    showFavorite = true
+                                    showFavorite = true,
+                                    badgeType = badgeType,
+                                    badgeEnabled = badgeEnabled,
+                                    thumbnailQuality = thumbnailQuality,
+                                    isPlaying = (autoPlayState.playingMediaId == item.id),
+                                    onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(item.id) },
+                                    searchQuery = searchQuery,
+                                    searchFilter = selectedFilter,
+                                    enableLongPress = false
                                 )
                             }
                         }
@@ -968,25 +1068,53 @@ unicode = FontIcons.KeyboardArrowDown,
                             isDarkTheme = isDarkTheme
                         )
                     }
+                    }
                 }
             }
         }
             albumActionsSheet?.let { album ->
                 AlbumActionsBottomSheet(
                     album = album,
-                    onDismiss = { albumActionsSheet = null }
+                    onDismiss = { albumActionsSheet = null },
+                    isFavorite = album.id in favoriteAlbums,
+                    isHidden = album.id in hiddenAlbums,
+                    isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                    onAddToFavourite = {
+                        viewModel.toggleFavoriteAlbum(album.id)
+                    },
+                    onHideAlbum = {
+                        viewModel.hideAlbum(album.id, album.name)
+                    },
+                    onToggleShowInPhotosTab = {
+                        viewModel.toggleShowInPhotosTab(album.id)
+                    },
+                    onLoadDetails = {
+                        viewModel.getAlbumDetails(album.id)
+                    },
+                    onDeleteAlbum = {
+                        viewModel.deleteAlbum(context, album.id, skipConfirmation = true)
+                    }
                 )
-        } // End of let
+            } // End of let
     } // End of Column
 
+    val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
+    val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
+    val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     SelectionCountBar(
-        isVisible = isSelectionMode,
+        isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
         selectedCount = selectedItems.size,
         navBarStyle = navBarStyle,
         onCancelSelection = { viewModel.exitSelectionMode() },
-        onSelectAll = { 
-            viewModel.setSelectedItems(searchResults.matchedMedia.map { it.id }.toSet()) 
+        onSelectAll = {
+            val filteredIds = filteredMedia.map { it.id }.toSet()
+            if (filteredIds.isNotEmpty() && selectedItems.containsAll(filteredIds)) {
+                viewModel.exitSelectionMode()
+            } else if (filteredIds.isNotEmpty()) {
+                viewModel.setSelectedItems(filteredIds)
+            }
         },
+        successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
         view = view,
         modifier = Modifier
             .align(Alignment.BottomCenter)
@@ -1047,199 +1175,6 @@ fun RecentSearchPill(text: String, onClick: () -> Unit, onDelete: () -> Unit) {
     }
 }
 
-@Composable
-fun SearchSuggestionItem(text: String, iconUnicode: String, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
-    Surface(
-        onClick = onClick,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FontIcon(
-                unicode = iconUnicode,
-                contentDescription = null,
-                size = 20.sp,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            // Delete button for recent searches
-            if (onDelete != null) {
-                IconButton(
-                    onClick = { onDelete() },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    FontIcon(
-                        unicode = FontIcons.Close,
-                        contentDescription = "Remove",
-                        size = 18.sp,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QuickFilterChip(label: String, iconUnicode: String, onClick: () -> Unit) {
-    FilterChip(
-        selected = false,
-        onClick = onClick,
-        label = { Text(label) },
-        leadingIcon = {
-            FontIcon(
-                unicode = iconUnicode,
-                contentDescription = null,
-                size = 18.sp
-            )
-        },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconColor = MaterialTheme.colorScheme.primary
-        )
-    )
-}
-
-@Composable
-fun DateShortcutItem(label: String, iconUnicode: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    FontIcon(
-                        unicode = iconUnicode,
-                        contentDescription = null,
-                        size = 24.sp,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-fun AlbumQuickAccessItem(name: String, count: Int, thumbnailUri: android.net.Uri, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.size(56.dp)
-            ) {
-                AsyncImage(
-                    model = thumbnailUri,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "$count ${if (count == 1) "item" else "items"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun AlbumResultItem(name: String, count: Int, thumbnailUri: android.net.Uri, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.size(64.dp)
-            ) {
-                AsyncImage(
-                    model = thumbnailUri,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "$count ${if (count == 1) "item" else "items"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            FontIcon(
-                unicode = FontIcons.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
 /**
  * Smart Album Vertical Card - Editorial-style vertical layout with pastel backgrounds and centered elements
  */
@@ -1290,10 +1225,11 @@ fun SmartAlbumHeroCard(
                         .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.1f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        strokeWidth = 2.dp
+                    FontIcon(
+                        unicode = FontIcons.Folder,
+                        contentDescription = null,
+                        size = 32.sp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     )
                 }
             }
@@ -1349,18 +1285,6 @@ fun SmartAlbumHeroCard(
             }
         }
     }
-}
-
-/**
- * Compute perceived brightness of a color using standard luminance formula
- * Range: 0-255 where >127 is considered "light"
- */
-private fun computePerceivedBrightness(color: Color): Int {
-    val r = color.red * 255
-    val g = color.green * 255
-    val b = color.blue * 255
-    // WCAG relative luminance formula
-    return (0.299 * r + 0.587 * g + 0.114 * b).toInt()
 }
 
 @Composable

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 object ImageLabelScheduler {
     
     private const val LABEL_WORK_TAG = "image_labeling"
+    private const val PERIODIC_WORK_TAG = "periodic_image_labeling"
     private const val PERIODIC_WORK_NAME = "periodic_image_labeling"
     
     /**
@@ -35,7 +36,7 @@ object ImageLabelScheduler {
             repeatIntervalTimeUnit = TimeUnit.HOURS
         )
             .setConstraints(constraints)
-            .addTag(LABEL_WORK_TAG)
+            .addTag(PERIODIC_WORK_TAG)
             .build()
         
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -68,18 +69,28 @@ object ImageLabelScheduler {
     }
     
     /**
-     * Schedule deferred one-time labeling (only if needed)
-     * Uses KEEP policy to prevent duplicate workers
+     * Schedule deferred one-time labeling (only when charging & battery not low)
+     * Uses KEEP policy to avoid duplicating or racing with active workers.
      */
-    fun scheduleDeferredLabeling(context: Context) {
+    fun scheduleDeferredLabeling(
+        context: Context,
+        delaySeconds: Long = 120L,
+        appendChain: Boolean = false
+    ) {
+        val constraints = Constraints.Builder()
+            .setRequiresCharging(true)
+            .setRequiresBatteryNotLow(true)
+            .build()
+
         val oneTimeWork = OneTimeWorkRequestBuilder<ImageLabelWorker>()
-            .setInitialDelay(120, java.util.concurrent.TimeUnit.SECONDS) // Delay by 120 seconds to prioritize UI startup
+            .setConstraints(constraints)
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .addTag(LABEL_WORK_TAG)
             .build()
-        
+
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "image_labeling",
-            ExistingWorkPolicy.KEEP,
+            LABEL_WORK_TAG,
+            if (appendChain) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             oneTimeWork
         )
     }

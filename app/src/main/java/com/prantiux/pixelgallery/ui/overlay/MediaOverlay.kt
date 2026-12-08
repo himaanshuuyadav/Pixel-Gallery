@@ -4,17 +4,21 @@ package com.prantiux.pixelgallery.ui.overlay
 
 import com.prantiux.pixelgallery.ui.components.util.swipe
 import net.engawapg.lib.zoomable.rememberZoomState
+import net.engawapg.lib.zoomable.toggleScale
 import net.engawapg.lib.zoomable.zoomable
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -49,7 +53,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -92,8 +98,11 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.prantiux.pixelgallery.ui.icons.FontIcon
+import com.prantiux.pixelgallery.ui.icons.MenuToCloseIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.components.DetailsBottomSheetContent
+import com.prantiux.pixelgallery.ui.components.ExpressiveQuickActionTiles
+import com.prantiux.pixelgallery.ui.components.QuickActionTileItem
 
 
 // Gesture direction locking
@@ -159,36 +168,37 @@ class MorphPolygonShape(
 object OverlayConstants {
     const val MIN_ZOOM_SCALE = 1f
     const val MAX_ZOOM_SCALE = 5f
-    const val TAP_SLOP_PX = 10f
     const val VERTICAL_CLOSE_THRESHOLD_PX = 150f
 }
 
-private fun clampOffset(
-    offsetX: Float,
-    offsetY: Float,
-    scale: Float,
-    containerWidth: Float,
-    containerHeight: Float,
-    imageWidth: Float,
-    imageHeight: Float
-): Pair<Float, Float> {
-    val scaledWidth = imageWidth * scale
-    val scaledHeight = imageHeight * scale
-
-    val maxOffsetX = kotlin.math.max(0f, (scaledWidth - containerWidth) / 2f)
-    val maxOffsetY = kotlin.math.max(0f, (scaledHeight - containerHeight) / 2f)
-
-    val clampedX = offsetX.coerceIn(-maxOffsetX, maxOffsetX)
-    val clampedY = offsetY.coerceIn(-maxOffsetY, maxOffsetY)
-    return clampedX to clampedY
-}
-
-private fun calculateScale(current: Float, zoom: Float): Float {
-    return (current * zoom).coerceIn(OverlayConstants.MIN_ZOOM_SCALE, OverlayConstants.MAX_ZOOM_SCALE)
-}
-
-private fun isTap(down: Offset, up: Offset): Boolean {
-    return (up - down).getDistance() < OverlayConstants.TAP_SLOP_PX
+private fun buildOverlayImageRequest(
+    context: Context,
+    item: MediaItem,
+    size: coil.size.Size,
+    useThumbPlaceholder: Boolean = false,
+    crossfade: Boolean = false
+): ImageRequest {
+    val isSecure = item.uri.scheme == "secure"
+    return ImageRequest.Builder(context)
+        .data(item.uri)
+        .size(size)
+        .apply {
+            if (isSecure) {
+                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                networkCachePolicy(coil.request.CachePolicy.DISABLED)
+            } else {
+                memoryCacheKey("${item.uri}_${item.size}_full")
+                diskCacheKey("${item.uri}_${item.size}_full")
+                if (useThumbPlaceholder) {
+                    placeholderMemoryCacheKey("${item.uri}_${item.size}_thumb")
+                }
+            }
+            if (crossfade) {
+                crossfade(true)
+            }
+        }
+        .build()
 }
 
 @androidx.compose.material3.ExperimentalMaterial3Api
@@ -254,17 +264,19 @@ private fun MediaOverlayImpl(
     val swipeDownToClose by settingsDataStore.swipeDownToCloseFlow.collectAsState(initial = true)
     val swipeUpToDetails by settingsDataStore.swipeUpToDetailsFlow.collectAsState(initial = true)
     val doubleTapToZoom by settingsDataStore.doubleTapToZoomFlow.collectAsState(initial = true)
-    val doubleTapZoomLevel by settingsDataStore.doubleTapZoomLevelFlow.collectAsState(initial = "Fit")
+    val doubleTapZoomLevel by settingsDataStore.doubleTapZoomLevelFlow.collectAsState(initial = "2x")
     
     // Collect playback settings
     val autoPlayVideos by settingsDataStore.autoPlayVideosFlow.collectAsState(initial = true)
     val resumePlayback by settingsDataStore.resumePlaybackFlow.collectAsState(initial = true)
     val loopVideos by settingsDataStore.loopVideosFlow.collectAsState(initial = false)
     val keepScreenOn by settingsDataStore.keepScreenOnFlow.collectAsState(initial = true)
-    val muteByDefault by settingsDataStore.muteByDefaultFlow.collectAsState(initial = false)
+    val muteByDefault by settingsDataStore.muteByDefaultFlow.collectAsState(initial = true)
     
-    // Check if this is trash mode
+    // Check if this is trash, secure, or external mode
     val isTrashMode = overlayState.mediaType == "trash"
+    val isSecureMode = overlayState.mediaType == "secure"
+    val isExternalMode = overlayState.mediaType == "external"
     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val barColor = if (isDarkTheme) Color.Black else Color.White
 
@@ -282,21 +294,90 @@ private fun MediaOverlayImpl(
     }
     
     val lastSavedUri by com.prantiux.pixelgallery.model.MediaEventBus.lastSavedUri.collectAsState()
+    val editCompletion by com.prantiux.pixelgallery.model.MediaEventBus.editCompletion.collectAsState()
+    var pendingEditTargetId by remember { mutableStateOf<Long?>(null) }
+
+    // Notification pill state (favorites, save as copy, replace)
+    var showNotificationPill by remember { mutableStateOf(false) }
+    var notificationMessage by remember { mutableStateOf("") }
+    var notificationIcon by remember { mutableStateOf(FontIcons.Favorite) }
+    var notificationIconFilled by remember { mutableStateOf(true) }
+
+    // Auto-hide notification message after 2 seconds
+    LaunchedEffect(showNotificationPill) {
+        if (showNotificationPill) {
+            kotlinx.coroutines.delay(2000)
+            showNotificationPill = false
+        }
+    }
+
+    val showPillNotification: (message: String, icon: String, filled: Boolean) -> Unit = { msg, icon, filled ->
+        notificationMessage = msg
+        notificationIcon = icon
+        notificationIconFilled = filled
+        showNotificationPill = true
+    }
+
+    val editLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val action = data?.getStringExtra("edit_action")
+            val savedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra("saved_uri", Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data?.getParcelableExtra("saved_uri")
+            }
+            val savedId = data?.getLongExtra("saved_id", -1L) ?: -1L
+            if (action == "save_copy") {
+                if (savedId != -1L) {
+                    pendingEditTargetId = savedId
+                } else if (savedUri != null) {
+                    com.prantiux.pixelgallery.model.MediaEventBus.lastSavedUri.value = savedUri
+                }
+                showPillNotification("Image saved as copy", FontIcons.Check, false)
+            } else if (action == "replace") {
+                if (savedId != -1L) {
+                    currentlyViewedId = savedId
+                }
+                showPillNotification("Image replaced successfully", FontIcons.Check, false)
+            }
+        }
+    }
 
     // When mediaItems updates (e.g. after frame export or edit), adjust currentIndex to keep looking at the same item,
     // OR jump to the newly saved item if it exists.
-    LaunchedEffect(mediaItems, lastSavedUri) {
-        if (lastSavedUri != null && mediaItems.isNotEmpty()) {
-            val newIdx = mediaItems.indexOfFirst { it.uri == lastSavedUri }
+    LaunchedEffect(mediaItems, lastSavedUri, editCompletion, pendingEditTargetId) {
+        val targetId = pendingEditTargetId ?: editCompletion?.id
+        val targetUri = editCompletion?.uri ?: lastSavedUri
+        val isSaveCopy = editCompletion?.action == "save_copy" || (lastSavedUri != null && editCompletion == null) || pendingEditTargetId != null
+
+        if (isSaveCopy && mediaItems.isNotEmpty() && (targetId != null || targetUri != null)) {
+            val newIdx = mediaItems.indexOfFirst { 
+                (targetId != null && it.id == targetId) || (targetUri != null && it.uri == targetUri) 
+            }
             if (newIdx >= 0) {
                 currentIndex = newIdx
                 currentlyViewedId = mediaItems[newIdx].id
+                pendingEditTargetId = null
                 com.prantiux.pixelgallery.model.MediaEventBus.lastSavedUri.value = null
+                com.prantiux.pixelgallery.model.MediaEventBus.editCompletion.value = null
+                if (!showNotificationPill) {
+                    showPillNotification("Image saved as copy", FontIcons.Check, false)
+                }
             }
         } else if (hasResolvedInitialIndex && currentlyViewedId != null) {
             val newIdx = mediaItems.indexOfFirst { it.id == currentlyViewedId }
             if (newIdx >= 0 && newIdx != currentIndex) {
                 currentIndex = newIdx
+            }
+            if (editCompletion?.action == "replace") {
+                com.prantiux.pixelgallery.model.MediaEventBus.editCompletion.value = null
+                if (!showNotificationPill) {
+                    showPillNotification("Image replaced successfully", FontIcons.Check, false)
+                }
             }
         }
     }
@@ -338,6 +419,13 @@ private fun MediaOverlayImpl(
     
     // Delete confirmation dialog
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var isRestoreConfirmation by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentIndex) {
+        showDeleteConfirmation = false
+        isRestoreConfirmation = false
+    }
 
     // Gesture state - PERSISTENT ANIMATABLE OFFSETS
     var gestureMode by remember { mutableStateOf(GestureMode.NONE) }
@@ -361,7 +449,7 @@ private fun MediaOverlayImpl(
     val animatedOpeningProgress by animateFloatAsState(
         targetValue = openingProgress,
         animationSpec = tween(
-            durationMillis = 0,
+            durationMillis = 220,
             delayMillis = 0,
             easing = FastOutSlowInEasing
         ),
@@ -369,7 +457,7 @@ private fun MediaOverlayImpl(
     )
     var isVideoFullscreen by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val isDetailsOpen = detailsPanelProgress.value > 0.5f
+    val isDetailsOpen by remember { derivedStateOf { detailsPanelProgress.value > 0.5f } }
 
     val windowInsetsController = remember(view) {
         WindowInsetsControllerCompat(
@@ -436,67 +524,12 @@ private fun MediaOverlayImpl(
         val clampedScreenWidthPx = screenWidthPx.coerceIn(720, 3000)
         val clampedScreenHeightPx = screenHeightPx.coerceIn(1280, 5000)
 
-        val targetWidth = (clampedScreenWidthPx * 2).coerceAtMost(4096)
-        val targetHeight = (clampedScreenHeightPx * 2).coerceAtMost(4096)
+        val targetWidth = (clampedScreenWidthPx * 1.5f).roundToInt().coerceAtMost(2560)
+        val targetHeight = (clampedScreenHeightPx * 1.5f).roundToInt().coerceAtMost(2560)
 
         Size(targetWidth, targetHeight)
     }
 
-    val horizontalMoveDeltas = remember { Channel<Float>(capacity = Channel.UNLIMITED) }
-    val verticalUpMoveDeltas = remember { Channel<Float>(capacity = Channel.UNLIMITED) }
-    val verticalDownMoveDeltas = remember { Channel<Float>(capacity = Channel.UNLIMITED) }
-
-    LaunchedEffect(Unit) {
-        for (dx in horizontalMoveDeltas) {
-            if (isNavigating) {
-                continue
-            }
-            val clampedOffset = (horizontalOffset.value + dx).coerceIn(-maxHorizontalOffset, maxHorizontalOffset)
-            horizontalOffset.snapTo(clampedOffset)
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        for (dy in verticalUpMoveDeltas) {
-            verticalOffset.snapTo(verticalOffset.value + dy)
-
-            val rawProgress = abs(verticalOffset.value) / (screenHeight * 0.5f)
-            val clampedRaw = rawProgress.coerceIn(0f, 1f)
-
-            // Ease-in curve: slow start, increasing resistance toward end
-            val easedProgress = Math.pow(clampedRaw.toDouble(), 1.6).toFloat()
-                .coerceIn(0f, 1f)
-
-            detailsPanelProgress.snapTo(easedProgress)
-
-            showControls = detailsPanelProgress.value < 0.1f
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        for (dy in verticalDownMoveDeltas) {
-            if (detailsPanelProgress.value > 0f) {
-                // Mirror open tracking in reverse: downward drag reduces panel progress in real-time.
-                val deltaProgress = dy / (screenHeight * 0.5f)
-                val newProgress = (detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f)
-                detailsPanelProgress.snapTo(newProgress)
-                verticalOffset.snapTo(0f)
-                showControls = detailsPanelProgress.value < 0.1f
-            } else if (swipeDownToClose) {
-                // Preserve overlay swipe-down-to-close tracking when details are not open.
-                verticalOffset.snapTo(verticalOffset.value + dy)
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            horizontalMoveDeltas.close()
-            verticalUpMoveDeltas.close()
-            verticalDownMoveDeltas.close()
-        }
-    }
-    
     // Favorite states - track which items are favorited
     val favoriteStates = remember { mutableStateMapOf<Long, Boolean>().apply {
         mediaItems.forEach { item -> 
@@ -509,48 +542,67 @@ private fun MediaOverlayImpl(
             favoriteStates.getOrPut(item.id) { item.isFavorite }
         }
     }
-    
-    // Favorite message pill state
-    var showFavoritePill by remember { mutableStateOf(false) }
-    var favoriteMessage by remember { mutableStateOf("") }
-    
-    // Auto-hide favorite message after 2 seconds
-    LaunchedEffect(showFavoritePill) {
-        if (showFavoritePill) {
-            kotlinx.coroutines.delay(2000)
-            showFavoritePill = false
-        }
-    }
+
     
     var videoIntrinsicSize by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
     var isHoldingFor2x by remember { mutableStateOf(false) }
-    var holdJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var isZoomed by remember { mutableStateOf(false) }
+    var resetZoomTrigger by remember { mutableIntStateOf(0) }
+    var lastLoadedVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var lastLoadedVideoIsSecure by remember { mutableStateOf(false) }
     var seekIndicatorState by remember { mutableStateOf<SeekIndicatorState?>(null) }
     var seekAmount by remember { mutableIntStateOf(0) }
     var seekJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     
+    val secureRepository = remember(context) {
+        com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+    }
+
     // ExoPlayer lifecycle management
     DisposableEffect(context) {
-        val player = ExoPlayer.Builder(context).build().apply {
-            setSeekParameters(SeekParameters.EXACT)
-            // Set repeat mode based on loop setting
-            repeatMode = if (loopVideos) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            // Set volume based on mute setting
-            volume = if (muteByDefault) 0f else 1f
-            
-            addListener(object : androidx.media3.common.Player.Listener {
-                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                    videoIntrinsicSize = androidx.compose.ui.geometry.Size(
-                        videoSize.width.toFloat(), 
-                        videoSize.height.toFloat()
-                    )
-                }
-            })
-        }
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(3000, 12000, 1000, 2000)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val player = ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                setSeekParameters(SeekParameters.EXACT)
+                // Set repeat mode based on loop setting
+                repeatMode = if (loopVideos) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                // Set volume based on mute setting
+                volume = if (muteByDefault) 0f else 1f
+                
+                addListener(object : androidx.media3.common.Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        videoIntrinsicSize = androidx.compose.ui.geometry.Size(
+                            videoSize.width.toFloat(),
+                            videoSize.height.toFloat()
+                        )
+                    }
+
+                    override fun onIsPlayingChanged(playing: Boolean) {
+                        isPlaying = playing
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == androidx.media3.common.Player.STATE_ENDED) {
+                            isPlaying = false
+                        }
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        isPlaying = false
+                        android.util.Log.e("MediaOverlay", "ExoPlayer playback error: ${error.errorCodeName}", error)
+                    }
+                })
+            }
         exoPlayer = player
         onDispose {
             player.release()
             exoPlayer = null
+            secureRepository.clearTempPlaybackCache()
         }
     }
     
@@ -580,27 +632,61 @@ private fun MediaOverlayImpl(
     
     // Update video playback when current item changes
     LaunchedEffect(currentlyViewedId, autoPlayVideos, resumePlayback) {
+        videoIntrinsicSize = androidx.compose.ui.geometry.Size.Zero
+        seekJob?.cancel()
+        seekJob = null
+        seekIndicatorState = null
+        seekAmount = 0
+        if (isHoldingFor2x) {
+            exoPlayer?.setPlaybackSpeed(1f)
+            isHoldingFor2x = false
+        }
         exoPlayer?.let { player ->
-            // Save position of previous video before switching using ExoPlayer's current media
-            val currentUri = player.currentMediaItem?.localConfiguration?.uri
-            if (currentUri != null && resumePlayback) {
+            // Save position of previous non-secure video before switching
+            val previousUri = lastLoadedVideoUri
+            if (previousUri != null && !lastLoadedVideoIsSecure && resumePlayback) {
                 val position = player.currentPosition
                 val duration = player.duration
                 if (position > 2000 && duration > 0 && position < duration - 3000) {
-                    videoPositionDataStore.savePosition(currentUri.toString(), position)
+                    videoPositionDataStore.savePosition(previousUri.toString(), position)
                 } else if (position >= duration - 3000 && duration > 0) {
-                    videoPositionDataStore.clearPosition(currentUri.toString())
+                    videoPositionDataStore.clearPosition(previousUri.toString())
                 }
             }
             
             val currentItem = mediaItems.find { it.id == currentlyViewedId }
             if (currentItem?.isVideo == true) {
-                val mediaItem = ExoMediaItem.fromUri(currentItem.uri)
+                val isCurrentSecure = currentItem.uri.scheme == "secure"
+                val playbackUri = if (isCurrentSecure) {
+                    val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                    val tempFile = try {
+                        secureRepository.decryptToTempPlaybackFile(currentItem, pin)
+                    } finally {
+                        com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+                    }
+                    tempFile?.let { android.net.Uri.fromFile(it) }
+                } else {
+                    currentItem.uri
+                }
+
+                if (playbackUri == null) {
+                    lastLoadedVideoUri = null
+                    lastLoadedVideoIsSecure = false
+                    player.pause()
+                    player.clearMediaItems()
+                    isPlaying = false
+                    Toast.makeText(context, "Unable to decrypt secure video", Toast.LENGTH_SHORT).show()
+                    return@LaunchedEffect
+                }
+
+                lastLoadedVideoUri = currentItem.uri
+                lastLoadedVideoIsSecure = isCurrentSecure
+                val mediaItem = ExoMediaItem.fromUri(playbackUri)
                 player.setMediaItem(mediaItem)
                 player.prepare()
                 
-                // Restore saved position if resume playback is enabled
-                if (resumePlayback) {
+                // Restore saved position if resume playback is enabled (exclude secure videos)
+                if (resumePlayback && !isCurrentSecure) {
                     val savedPosition = videoPositionDataStore.getPosition(currentItem.uri.toString())
                     if (savedPosition > 0) {
                         player.seekTo(savedPosition)
@@ -611,6 +697,8 @@ private fun MediaOverlayImpl(
                 player.playWhenReady = autoPlayVideos
                 isPlaying = autoPlayVideos
             } else {
+                lastLoadedVideoUri = null
+                lastLoadedVideoIsSecure = false
                 player.pause()
                 player.clearMediaItems()
                 isPlaying = false
@@ -622,7 +710,7 @@ private fun MediaOverlayImpl(
     LaunchedEffect(currentlyViewedId, resumePlayback) {
         while (isActive && resumePlayback) {
             val currentItem = mediaItems.find { it.id == currentlyViewedId }
-            if (currentItem?.isVideo == true && isPlaying) {
+            if (currentItem?.isVideo == true && currentItem.uri.scheme != "secure" && isPlaying) {
                 exoPlayer?.let { player ->
                     val position = player.currentPosition
                     val duration = player.duration
@@ -654,8 +742,14 @@ private fun MediaOverlayImpl(
 
     val isSheetOpen by remember { derivedStateOf { detailsPanelProgress.value > 0.01f } }
 
+    // When delete confirmation is open, back gesture cancels confirmation only
+    BackHandler(enabled = overlayState.isVisible && showDeleteConfirmation) {
+        showDeleteConfirmation = false
+        isRestoreConfirmation = false
+    }
+
     // When sheet is open, back gesture closes sheet only
-    BackHandler(enabled = overlayState.isVisible && isSheetOpen) {
+    BackHandler(enabled = overlayState.isVisible && isSheetOpen && !showDeleteConfirmation) {
         scope.launch {
             detailsPanelProgress.animateTo(
                 targetValue = 0f,
@@ -668,8 +762,12 @@ private fun MediaOverlayImpl(
         }
     }
 
+    BackHandler(enabled = overlayState.isVisible && menuExpanded && !showDeleteConfirmation) {
+        menuExpanded = false
+    }
+
     // When sheet is closed, back gesture closes overlay with predictive back
-    PredictiveBackHandler(enabled = overlayState.isVisible && !isSheetOpen) { progressFlow ->
+    PredictiveBackHandler(enabled = overlayState.isVisible && !isSheetOpen && !showDeleteConfirmation && !menuExpanded) { progressFlow ->
         val wasPlaying = exoPlayer?.isPlaying == true
         try {
             exoPlayer?.pause() // Pause video during back gesture
@@ -677,10 +775,12 @@ private fun MediaOverlayImpl(
                 predictiveBackProgress = backEvent.progress
             }
             // Swipe committed
-            if (scale > OverlayConstants.MIN_ZOOM_SCALE) {
+            if (scale > OverlayConstants.MIN_ZOOM_SCALE || isZoomed) {
                 scale = OverlayConstants.MIN_ZOOM_SCALE
                 offsetX = 0f
                 offsetY = 0f
+                isZoomed = false
+                resetZoomTrigger++
                 predictiveBackProgress = 0f
             } else {
                 isDismissing = true
@@ -697,13 +797,7 @@ private fun MediaOverlayImpl(
     val requestImageForIndex: (Int) -> Unit = { index ->
         mediaItems.getOrNull(index)?.takeIf { !it.isVideo }?.let { media ->
             val imageLoader = coil.Coil.imageLoader(context)
-            val request = ImageRequest.Builder(context)
-                .data(media.uri)
-                .size(targetDecodeSize)
-                .memoryCacheKey(media.uri.toString())
-                .diskCacheKey(media.uri.toString())
-                .build()
-            imageLoader.enqueue(request)
+            imageLoader.enqueue(buildOverlayImageRequest(context, media, targetDecodeSize))
         }
     }
 
@@ -716,23 +810,11 @@ private fun MediaOverlayImpl(
 
         val imageLoader = coil.Coil.imageLoader(context)
         mediaItems.getOrNull(prevIndex)?.takeIf { !it.isVideo }?.let { prev ->
-            val request = ImageRequest.Builder(context)
-                .data(prev.uri)
-                .size(targetDecodeSize)
-                .memoryCacheKey(prev.uri.toString())
-                .diskCacheKey(prev.uri.toString())
-                .build()
-            imageLoader.enqueue(request)
+            imageLoader.enqueue(buildOverlayImageRequest(context, prev, targetDecodeSize))
         }
 
         mediaItems.getOrNull(nextIndex)?.takeIf { !it.isVideo }?.let { next ->
-            val request = ImageRequest.Builder(context)
-                .data(next.uri)
-                .size(targetDecodeSize)
-                .memoryCacheKey(next.uri.toString())
-                .diskCacheKey(next.uri.toString())
-                .build()
-            imageLoader.enqueue(request)
+            imageLoader.enqueue(buildOverlayImageRequest(context, next, targetDecodeSize))
         }
     }
 
@@ -786,57 +868,187 @@ private fun MediaOverlayImpl(
 
     // Current media item (use activeIndex for rendering to prevent blink)
     val currentItem = mediaItems.getOrNull(activeIndex)
+
+    // Wide Color / Ultra HDR window color mode while viewing full-screen media
+    DisposableEffect(Unit) {
+        val window = (context as? Activity)?.window
+        val previousColorMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window != null) {
+            window.colorMode
+        } else 0
+        if (window != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                window.colorMode = ActivityInfo.COLOR_MODE_HDR
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                window.colorMode = ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
+            }
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window != null) {
+                window.colorMode = previousColorMode
+            }
+            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.clearMotionPreviewCache(context)
+        }
+    }
+
+    var currentCapabilities by remember {
+        mutableStateOf<com.prantiux.pixelgallery.media.PhotoCapabilities?>(null)
+    }
+    var isMotionPlaying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentItem?.id, isSecureMode) {
+        isMotionPlaying = false
+        val item = currentItem
+        currentCapabilities = if (item != null && !isSecureMode) {
+            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
+        } else {
+            null
+        }
+    }
     
     // Action handlers (defined after currentItem)
     val shareItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = item.mimeType
-                putExtra(Intent.EXTRA_STREAM, item.uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (overlayState.mediaType == "secure") {
+                val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                viewModel.shareSingleItem(context, item, isSecure = true, pin = pin)
+            } else {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = item.mimeType
+                    putExtra(Intent.EXTRA_STREAM, item.uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
+                context.startActivity(Intent.createChooser(shareIntent, "Share via"))
             }
-            context.startActivity(Intent.createChooser(shareIntent, "Share via"))
         }
     }
     
     var onAnimateToNextPage: (suspend () -> Unit)? by remember { mutableStateOf(null) }
     
+    val confirmRestoreItem: () -> Unit = {
+        mediaItems.getOrNull(currentIndex)?.let { item ->
+            scope.launch {
+                // 1. Smoothly close confirmation popup first
+                showDeleteConfirmation = false
+                isRestoreConfirmation = false
+                kotlinx.coroutines.delay(350)
+
+                // 2. Smoothly shrink image
+                isDeleting = true
+                deletingItemId = item.id
+                kotlinx.coroutines.delay(320)
+
+                // 3. Smoothly swipe to next image
+                if (mediaItems.size > 1) {
+                    onAnimateToNextPage?.invoke()
+                    kotlinx.coroutines.delay(100)
+                }
+
+                // 4. Perform actual restore via ViewModel
+                val onComplete: (Boolean) -> Unit = { success ->
+                    try {
+                        scope.launch {
+                            isDeleting = false
+                            deletingItemId = null
+
+                            if (success && mediaItems.size <= 1) {
+                                onDismiss()
+                            }
+                            viewModel.exitTrashSelectionMode()
+                        }
+                    } catch (e: Throwable) {
+                        android.util.Log.e("MediaOverlay", "Error in onComplete", e)
+                    }
+                }
+
+                viewModel.restoreFromTrash(context, item, skipConfirmation = true, onComplete = onComplete)
+            }
+        }
+    }
+
+    val confirmDeleteItem: () -> Unit = {
+        mediaItems.getOrNull(currentIndex)?.let { item ->
+            scope.launch {
+                // 1. Smoothly close confirmation popup first
+                showDeleteConfirmation = false
+                val wasRestore = isRestoreConfirmation
+                isRestoreConfirmation = false
+                kotlinx.coroutines.delay(250)
+
+                val onComplete: (Boolean) -> Unit = { success ->
+                    try {
+                        scope.launch {
+                            if (success) {
+                                isDeleting = true
+                                deletingItemId = item.id
+                                kotlinx.coroutines.delay(300)
+
+                                if (mediaItems.size > 1) {
+                                    onAnimateToNextPage?.invoke()
+                                    kotlinx.coroutines.delay(100)
+                                }
+
+                                isDeleting = false
+                                deletingItemId = null
+
+                                if (mediaItems.size <= 1) {
+                                    onDismiss()
+                                }
+                            } else {
+                                isDeleting = false
+                                deletingItemId = null
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        android.util.Log.e("MediaOverlay", "Error in onComplete", e)
+                    }
+                }
+
+                when {
+                    isSecureMode -> viewModel.deleteSingleSecureItem(context, item, onComplete = onComplete)
+                    isTrashMode && wasRestore -> viewModel.restoreFromTrash(context, item, skipConfirmation = true, onComplete = onComplete)
+                    isTrashMode -> viewModel.permanentlyDelete(context, item, skipConfirmation = true, onComplete = onComplete)
+                    else -> viewModel.deleteSingleMediaItem(context, item, skipConfirmation = true, onComplete = onComplete)
+                }
+            }
+        }
+    }
+
     val deleteItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
             scope.launch {
                 val onComplete: (Boolean) -> Unit = { success ->
-                    if (success) {
-                        scope.launch {
-                            isDeleting = true
-                            deletingItemId = item.id
-                            
-                            // 1. Shrink animation delay
-                            kotlinx.coroutines.delay(300)
-                            
-                            // 2. Animate to next page
-                            onAnimateToNextPage?.invoke()
-                            
-                            // 3. Unfreeze list
-                            isDeleting = false
-                            deletingItemId = null
-                            
-                            if (mediaItems.size <= 1) {
-                                onDismiss()
+                    try {
+                        if (success) {
+                            scope.launch {
+                                isDeleting = true
+                                deletingItemId = item.id
+                                kotlinx.coroutines.delay(300)
+
+                                if (mediaItems.size > 1) {
+                                    onAnimateToNextPage?.invoke()
+                                }
+
+                                isDeleting = false
+                                deletingItemId = null
+
+                                if (mediaItems.size <= 1) {
+                                    onDismiss()
+                                }
                             }
-                            viewModel.exitSelectionMode()
                         }
-                    } else {
-                        viewModel.exitSelectionMode()
+                    } catch (e: Throwable) {
+                        android.util.Log.e("MediaOverlay", "Error in onComplete", e)
                     }
                 }
-                
-                if (isTrashMode) {
-                    viewModel.permanentlyDelete(context, item, onComplete)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    viewModel.enterSelectionMode(item.id)
-                    viewModel.deleteSelectedItems(context, onComplete)
-                } else {
-                    showDeleteDialog = true
+
+                when {
+                    isSecureMode -> showDeleteConfirmation = true
+                    isTrashMode -> viewModel.permanentlyDelete(context, item, onComplete = onComplete)
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                        viewModel.deleteSingleMediaItem(context, item, skipConfirmation = false, onComplete = onComplete)
+                    }
+                    else -> showDeleteDialog = true
                 }
             }
         }
@@ -865,7 +1077,7 @@ private fun MediaOverlayImpl(
                             }
                         }
                     }
-                    viewModel.restoreFromTrash(context, item, onComplete)
+                    viewModel.restoreFromTrash(context, item, onComplete = onComplete)
                 }
             }
         }
@@ -873,7 +1085,7 @@ private fun MediaOverlayImpl(
     
     val editItem: () -> Unit = {
         val currentItem = mediaItems.getOrNull(currentIndex)
-        if (currentItem != null) {
+        if (currentItem != null && !isSecureMode && currentItem.uri.scheme != "secure") {
             if (!currentItem.isVideo) {
                 val intent = Intent(context, com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java).apply {
                     data = currentItem.uri
@@ -883,7 +1095,8 @@ private fun MediaOverlayImpl(
                     com.prantiux.pixelgallery.R.anim.editor_enter,
                     com.prantiux.pixelgallery.R.anim.gallery_exit
                 )
-                context.startActivity(intent, options.toBundle())
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
+                editLauncher.launch(intent, options)
             } else {
                 showVideoExternalEditors = true
             }
@@ -901,6 +1114,7 @@ private fun MediaOverlayImpl(
                     setDataAndType(item.uri, "image/*")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                 context.startActivity(Intent.createChooser(wallpaperIntent, "Set as"))
             } catch (e: Exception) {
                 Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -922,210 +1136,29 @@ private fun MediaOverlayImpl(
             viewModel.toggleFavorite(item.id, newState)
             
             // Show pill message
-            favoriteMessage = if (newState) "Added to favourites" else "Removed from favourites"
-            showFavoritePill = true
+            showPillNotification(
+                if (newState) "Added to favourites" else "Removed from favourites",
+                if (newState) FontIcons.Favorite else FontIcons.FavoriteBorder,
+                newState
+            )
         }
     }
     
     // Double-tap zoom handler (images only)
-    val handleDoubleTap: (Float) -> Unit = { touchX ->
-        if (currentItem?.isVideo == true) {
-            val screenW = screenWidth
-            if (touchX < screenW * 0.3f) {
-                // Seek back 10s
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                seekJob?.cancel()
-                if (seekIndicatorState != SeekIndicatorState.LEFT) seekAmount = 0
-                seekIndicatorState = SeekIndicatorState.LEFT
-                seekAmount -= 10
-                exoPlayer?.let { player ->
-                    val target = (player.currentPosition - 10000L).coerceAtLeast(0L)
-                    player.seekTo(target)
-                }
-                seekJob = scope.launch {
-                    delay(600)
-                    seekIndicatorState = null
-                    seekAmount = 0
-                }
-            } else if (touchX > screenW * 0.7f) {
-                // Seek forward 10s
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                seekJob?.cancel()
-                if (seekIndicatorState != SeekIndicatorState.RIGHT) seekAmount = 0
-                seekIndicatorState = SeekIndicatorState.RIGHT
-                seekAmount += 10
-                exoPlayer?.let { player ->
-                    val target = (player.currentPosition + 10000L).coerceAtMost(player.duration)
-                    player.seekTo(target)
-                }
-                seekJob = scope.launch {
-                    delay(600)
-                    seekIndicatorState = null
-                    seekAmount = 0
-                }
-            } else {
-                // Zoom to Fit for Video
-                scope.launch {
-                    if (scale == 1f) {
-                        val rawWidth = if (videoIntrinsicSize.width > 0f) videoIntrinsicSize.width else screenWidth
-                        val rawHeight = if (videoIntrinsicSize.height > 0f) videoIntrinsicSize.height else screenHeight
-                        val fitScale = kotlin.math.min(screenWidth / rawWidth, screenHeight / rawHeight)
-                        val fillScale = kotlin.math.max(screenWidth / rawWidth, screenHeight / rawHeight)
-                        val targetScale = (fillScale / fitScale).coerceAtLeast(1f)
-                        animate(
-                            initialValue = scale,
-                            targetValue = targetScale,
-                            animationSpec = tween(200, easing = FastOutSlowInEasing)
-                        ) { value, _ ->
-                            scale = value
-                            offsetX = 0f
-                            offsetY = 0f
-                        }
-                    } else {
-                        animate(
-                            initialValue = scale,
-                            targetValue = 1f,
-                            animationSpec = tween(200, easing = FastOutSlowInEasing)
-                        ) { value, _ ->
-                            scale = value
-                            offsetX = 0f
-                            offsetY = 0f
-                        }
-                    }
-                }
-            }
-        } else if (doubleTapToZoom) {
-            scope.launch {
-                // Calculate target scale based on zoom level setting
-                val targetScale = if (scale > OverlayConstants.MIN_ZOOM_SCALE) {
-                    OverlayConstants.MIN_ZOOM_SCALE  // Zoom out to fit
-                } else {
-                    when (doubleTapZoomLevel) {
-                        "2x" -> 2f
-                        "3x" -> 3f
-                        "4x" -> 4f
-                        else -> 2f
-                    }
-                }
-                val targetOffsetX = if (targetScale == OverlayConstants.MIN_ZOOM_SCALE) 0f else offsetX
-                val targetOffsetY = if (targetScale == OverlayConstants.MIN_ZOOM_SCALE) 0f else offsetY
-                
-                animate(
-                    initialValue = scale,
-                    targetValue = targetScale,
-                    animationSpec = tween(200, easing = FastOutSlowInEasing)
-                ) { value, _ ->
-                    scale = value
-                    offsetX = targetOffsetX * (value - 1f)
-                    offsetY = targetOffsetY * (value - 1f)
-                }
-            }
-        }
-    }
-
-    val resetZoomStateForPageChange: (Int) -> Unit = { _ ->
-        scale = OverlayConstants.MIN_ZOOM_SCALE
-        offsetX = 0f
-        offsetY = 0f
-    }
-
-    val settleDurationForVelocity: (Float) -> Int = { velocity ->
-        when {
-            abs(velocity) > 8000f -> 60
-            abs(velocity) > 4000f -> 100
-            else -> 160
-        }
-    }
-
-    val navigateNextPage: (Float) -> Unit = navigateNext@{ velocityX ->
-        if (isNavigating || currentIndex >= mediaItems.size - 1) {
-            return@navigateNext
-        }
-        isNavigating = true
-        scope.launch {
-            while (true) {
-                horizontalMoveDeltas.tryReceive().getOrNull() ?: break
-            }
-            horizontalOffset.stop()
-
-            val oldIndex = currentIndex
-            val targetIndex = oldIndex + 1
-            requestImageForIndex(targetIndex)
-
-            val safeVelocity = velocityX.coerceIn(-15000f, 15000f)
-            val duration = settleDurationForVelocity(safeVelocity)
-            horizontalOffset.animateTo(
-                targetValue = -pageWidthPx,
-                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing),
-                initialVelocity = safeVelocity
-            )
-
-            currentIndex = targetIndex
-            resetZoomStateForPageChange(currentIndex)
-            viewModel.updateOverlayIndex(currentIndex)
-            preloadNeighbors(currentIndex)
-            horizontalOffset.snapTo(0f)
-            isNavigating = false
-        }
-    }
-
-    val navigatePreviousPage: (Float) -> Unit = navigatePrev@{ velocityX ->
-        if (isNavigating || currentIndex <= 0) {
-            return@navigatePrev
-        }
-        isNavigating = true
-        scope.launch {
-            while (true) {
-                horizontalMoveDeltas.tryReceive().getOrNull() ?: break
-            }
-            horizontalOffset.stop()
-
-            val oldIndex = currentIndex
-            val targetIndex = oldIndex - 1
-            requestImageForIndex(targetIndex)
-
-            val safeVelocity = velocityX.coerceIn(-15000f, 15000f)
-            val duration = settleDurationForVelocity(safeVelocity)
-            horizontalOffset.animateTo(
-                targetValue = pageWidthPx,
-                animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing),
-                initialVelocity = safeVelocity
-            )
-
-            currentIndex = targetIndex
-            resetZoomStateForPageChange(currentIndex)
-            viewModel.updateOverlayIndex(currentIndex)
-            preloadNeighbors(currentIndex)
-            horizontalOffset.snapTo(0f)
-            isNavigating = false
-        }
-    }
-
     // Thumbnail bounds are captured in window coordinates, so we use them directly
     // without inset adjustment (they're already positioned relative to the window)
 
-    // Read verticalOffset.value unconditionally so snapshot subscription
-    // is always active — this ensures recomposition fires every frame
-    // during the gesture regardless of current gestureMode
-    val currentVerticalOffset = verticalOffset.value
-    val rawCloseProgress = (abs(currentVerticalOffset) /
-        OverlayConstants.VERTICAL_CLOSE_THRESHOLD_PX).coerceIn(0f, 1f)
-
-    // Background scrim alpha - based on gesture state only
-    val backgroundAlpha = when {
-        isDismissing -> 0f
-        predictiveBackProgress > 0f -> 1f - predictiveBackProgress
-        gestureMode == GestureMode.VERTICAL_DOWN ->
-            1f - rawCloseProgress
-        else -> animatedOpeningProgress
+    val isNotSwipingDown by remember {
+        derivedStateOf { verticalOffset.value <= 0f }
     }
 
     // In light theme, scrim transitions between surface color (controls visible)
     // and black (controls hidden) — matching Google Photos cinema mode behaviour.
     // In dark theme, scrim is always black.
+    val isCurrentItemVideo = mediaItems.getOrNull(currentIndex)?.isVideo == true
     val scrimColor by animateColorAsState(
         targetValue = when {
-            isDarkTheme -> Color.Black
+            isDarkTheme || isCurrentItemVideo -> Color.Black
             showBars -> Color.White
             else -> Color.Black
         },
@@ -1135,7 +1168,6 @@ private fun MediaOverlayImpl(
 
     // Controls visibility based on gesture
     // Hide bars when zoomed in
-    val isZoomed = scale > OverlayConstants.MIN_ZOOM_SCALE
     LaunchedEffect(isZoomed) {
         if (isZoomed) {
             showBars = false
@@ -1233,6 +1265,13 @@ private fun MediaOverlayImpl(
             }
         }
 
+        // Keep pagerState synchronized when currentIndex changes programmatically (e.g. edit completion, external navigation)
+        LaunchedEffect(currentIndex, mediaItems.size) {
+            if (currentIndex in 0 until mediaItems.size && pagerState.currentPage != currentIndex) {
+                pagerState.scrollToPage(currentIndex)
+            }
+        }
+
         // Keep currentIndex synchronized with pagerState
         LaunchedEffect(pagerState.currentPage) {
             currentIndex = pagerState.currentPage
@@ -1242,24 +1281,31 @@ private fun MediaOverlayImpl(
             
         }
 
-        // Background scrim
-        val scrimAlpha = if (isDismissing) 0f else backgroundAlpha
+        // Background scrim (drawn without triggering composition per drag frame)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scrimColor.copy(alpha = scrimAlpha))
+                .drawBehind {
+                    val alpha = when {
+                        isDismissing -> 0f
+                        predictiveBackProgress > 0f -> 1f - predictiveBackProgress
+                        gestureMode == GestureMode.VERTICAL_DOWN ->
+                            1f - (abs(verticalOffset.value) / OverlayConstants.VERTICAL_CLOSE_THRESHOLD_PX).coerceIn(0f, 1f)
+                        else -> animatedOpeningProgress
+                    }.coerceIn(0f, 1f)
+                    drawRect(scrimColor.copy(alpha = alpha))
+                }
         )
-
-        var isZoomed by remember { mutableStateOf(false) }
 
         androidx.compose.foundation.pager.HorizontalPager(
             state = pagerState,
             key = { index -> mediaItems.getOrNull(index)?.id ?: index },
+            userScrollEnabled = !showDeleteConfirmation,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(imageZIndex.value)
                 .swipe(
-                    enabled = !isZoomed,
+                    enabled = !isZoomed && !showDeleteConfirmation,
                     onDragStart = {
                         scope.launch {
                             detailsPanelProgress.stop()
@@ -1276,9 +1322,9 @@ private fun MediaOverlayImpl(
                                 showControls = detailsPanelProgress.value < 0.1f
                             } else if (verticalOffset.value > 0f) {
                                 // If already swiping down, all drag amounts affect verticalOffset
+                                gestureMode = GestureMode.VERTICAL_DOWN
                                 val newOffset = (verticalOffset.value + dragAmount).coerceAtLeast(0f)
                                 verticalOffset.snapTo(newOffset)
-                                predictiveBackProgress = (newOffset / 200f).coerceIn(0f, 1f)
                             } else if (dragAmount < 0 && swipeUpToDetails) {
                                 // Start swiping up to details
                                 val deltaProgress = dragAmount / (screenHeight * 0.5f)
@@ -1286,10 +1332,10 @@ private fun MediaOverlayImpl(
                                 showControls = detailsPanelProgress.value < 0.1f
                             } else {
                                 // Start swiping down to close
-                                if (dragAmount > 0) {
+                                if (dragAmount > 0 && swipeDownToClose) {
+                                    gestureMode = GestureMode.VERTICAL_DOWN
                                     val newOffset = (verticalOffset.value + dragAmount).coerceAtLeast(0f)
                                     verticalOffset.snapTo(newOffset)
-                                    predictiveBackProgress = (newOffset / 200f).coerceIn(0f, 1f)
                                 }
                             }
                         }
@@ -1313,11 +1359,15 @@ private fun MediaOverlayImpl(
                                     isDismissing = true
                                     onDismiss()
                                 } else {
-                                    // Launch animation concurrently so we can reset predictive back instantly
-                                    launch { verticalOffset.animateTo(0f, androidx.compose.animation.core.spring()) }
-                                    predictiveBackProgress = 0f
+                                    // Launch animation concurrently so we can reset gestureMode cleanly
+                                    launch {
+                                        verticalOffset.animateTo(0f, androidx.compose.animation.core.spring())
+                                        gestureMode = GestureMode.NONE
+                                    }
                                     if (wasPlayingBeforeDrag) exoPlayer?.play()
                                 }
+                            } else {
+                                gestureMode = GestureMode.NONE
                             }
                         }
                     }
@@ -1329,104 +1379,160 @@ private fun MediaOverlayImpl(
             
             val deleteScale by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (pageItem.id == deletingItemId) 0f else 1f,
-                animationSpec = androidx.compose.animation.core.tween(300)
+                animationSpec = androidx.compose.animation.core.tween(300, easing = androidx.compose.animation.core.FastOutSlowInEasing)
             )
             val deleteAlpha by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (pageItem.id == deletingItemId) 0f else 1f,
-                animationSpec = androidx.compose.animation.core.tween(200)
+                animationSpec = androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutLinearInEasing)
             )
             
             if (pageItem.isVideo) {
                 if (page == pagerState.currentPage) {
                     exoPlayer?.let { player ->
                         val videoZoomState = rememberZoomState()
+                        val activeVideoSize = player.videoSize
+                        val activeFormat = player.videoFormat
+                        val (resolvedVideoWidth, resolvedVideoHeight) = when {
+                            videoIntrinsicSize.width > 0f && videoIntrinsicSize.height > 0f -> {
+                                videoIntrinsicSize.width to videoIntrinsicSize.height
+                            }
+                            activeVideoSize.width > 0 && activeVideoSize.height > 0 -> {
+                                (activeVideoSize.width * activeVideoSize.pixelWidthHeightRatio) to activeVideoSize.height.toFloat()
+                            }
+                            activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0 -> {
+                                val swap = (activeFormat.rotationDegrees % 180) != 0
+                                val w = (if (swap) activeFormat.height else activeFormat.width).toFloat()
+                                val h = (if (swap) activeFormat.width else activeFormat.height).toFloat()
+                                w to h
+                            }
+                            pageItem.width > 0 && pageItem.height > 0 -> {
+                                pageItem.width.toFloat() to pageItem.height.toFloat()
+                            }
+                            else -> screenWidth to screenHeight
+                        }
+                        LaunchedEffect(resolvedVideoWidth, resolvedVideoHeight) {
+                            if (resolvedVideoWidth > 0f && resolvedVideoHeight > 0f) {
+                                videoZoomState.setContentSize(androidx.compose.ui.geometry.Size(resolvedVideoWidth, resolvedVideoHeight))
+                            }
+                        }
                         
-                        LaunchedEffect(videoZoomState.scale) {
+                        LaunchedEffect(pagerState.currentPage, videoZoomState.scale) {
                             if (page == pagerState.currentPage) {
                                 isZoomed = videoZoomState.scale > 1.0f
                             }
                         }
+                        LaunchedEffect(resetZoomTrigger) {
+                            if (resetZoomTrigger > 0 && page == pagerState.currentPage && videoZoomState.scale > 1.0f) {
+                                videoZoomState.reset()
+                            }
+                        }
 
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                    val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
-                                    
-                                    val rawImageWidth = player.videoFormat?.width?.toFloat() ?: screenWidth
-                                    val rawImageHeight = player.videoFormat?.height?.toFloat() ?: screenHeight
-                                    val fitScale = kotlin.math.min(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
-                                    val fillScale = kotlin.math.max(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
-                                    val detailsZoomTarget = (fillScale / fitScale).coerceAtLeast(1f)
-                                    val detailsScale = 1f + (detailsZoomTarget - 1f) * detailsProgress
-
-                                    if (page == pagerState.currentPage && detailsProgress > 0.01f) {
-                                        val imageOffset = screenHeight * 0.25f * detailsProgress
-                                        this.translationY = -imageOffset
-                                        this.scaleX = detailsScale
-                                        this.scaleY = detailsScale
-                                    } else {
-                                        this.translationY = verticalOffset.value
-                                        if (verticalOffset.value > 0f) {
-                                            val closeProgress = (verticalOffset.value / 400f).coerceIn(0f, 1f)
-                                            this.scaleX = 1f - 0.25f * closeProgress
-                                            this.scaleY = 1f - 0.25f * closeProgress
-                                        }
-                                        if (predictiveBackProgress > 0f) {
-                                            val predScale = 1f - (predictiveBackProgress * 0.1f)
-                                            this.scaleX *= predScale
-                                            this.scaleY *= predScale
-                                            this.shape = androidx.compose.foundation.shape.RoundedCornerShape((predictiveBackProgress * 32f).dp)
-                                            this.clip = true
-                                        }
-                                    }
-                                    
-                                    this.scaleX *= deleteScale
-                                    this.scaleY *= deleteScale
-                                    this.alpha *= deleteAlpha
-                                }
-                                .zoomable(videoZoomState, onTap = { 
-                                    if (!isDetailsOpen) {
-                                        showBars = !showBars
-                                        if (showBars) {
-                                            lastInteractionTime = System.currentTimeMillis()
-                                        }
-                                        showControls = showBars
-                                    }
-                                })
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            // Render thumbnail behind the video so it can gracefully scale/fade out during dismissal 
-                            // (since AndroidView with SurfaceView doesn't crossfade well in Compose)
-                            coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(LocalContext.current)
-                                    .data(pageItem.uri)
-                                    .size(coil.size.Size.ORIGINAL)
-                                    .build(),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                            )
-                            
-                            AndroidView(
-                                factory = { ctx ->
-                                    androidx.media3.ui.PlayerView(ctx).apply {
-                                        this.player = player
-                                        useController = false
-                                        controllerAutoShow = false
-                                    }
-                                },
-                                update = { view ->
-                                    if (view.player != player) {
-                                        view.player = player
-                                    }
-                                    view.useController = false
-                                    view.controllerAutoShow = false
-                                },
+                            val rawVideoWidth = resolvedVideoWidth
+                            val rawVideoHeight = resolvedVideoHeight
+                            val fitScale = kotlin.math.min(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
+                            val fittedWidthPx = rawVideoWidth * fitScale
+                            val fittedHeightPx = rawVideoHeight * fitScale
+                            val density = LocalDensity.current
+                            val fittedWidthDp = with(density) { fittedWidthPx.toDp() }
+                            val fittedHeightDp = with(density) { fittedHeightPx.toDp() }
+
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(if (isDismissing) 0f else 1f)
-                            )
+                                    .size(fittedWidthDp, fittedHeightDp)
+                                    .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
+                                        
+                                        val fillScale = kotlin.math.max(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
+                                        val detailsZoomTarget = (fillScale / fitScale).coerceAtLeast(1f)
+                                        val detailsScale = 1f + (detailsZoomTarget - 1f) * detailsProgress
+
+                                        if (page == pagerState.currentPage && detailsProgress > 0.01f) {
+                                            val imageOffset = screenHeight * 0.25f * detailsProgress
+                                            this.translationY = -imageOffset
+                                            this.scaleX = detailsScale
+                                            this.scaleY = detailsScale
+                                        } else {
+                                            this.translationY = verticalOffset.value
+                                            if (verticalOffset.value > 0f) {
+                                                val closeProgress = (verticalOffset.value / 400f).coerceIn(0f, 1f)
+                                                this.scaleX = 1f - 0.25f * closeProgress
+                                                this.scaleY = 1f - 0.25f * closeProgress
+                                            }
+                                            if (predictiveBackProgress > 0f) {
+                                                val predScale = 1f - (predictiveBackProgress * 0.1f)
+                                                this.scaleX *= predScale
+                                                this.scaleY *= predScale
+                                                this.shape = androidx.compose.foundation.shape.RoundedCornerShape((predictiveBackProgress * 32f).dp)
+                                                this.clip = true
+                                            }
+                                        }
+                                        
+                                        this.scaleX *= deleteScale
+                                        this.scaleY *= deleteScale
+                                        this.alpha *= deleteAlpha
+                                    }
+                                    .zoomable(
+                                        zoomState = videoZoomState,
+                                        onTap = {
+                                            if (!isDetailsOpen) {
+                                                showBars = !showBars
+                                                if (showBars) {
+                                                    lastInteractionTime = System.currentTimeMillis()
+                                                }
+                                                showControls = showBars
+                                            }
+                                        },
+                                        onDoubleTap = { position ->
+                                            if (doubleTapToZoom) {
+                                                val targetScale = when (doubleTapZoomLevel) {
+                                                    "3x" -> 3f
+                                                    "4x" -> 4f
+                                                    "Fit" -> {
+                                                        val fillScale = kotlin.math.max(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
+                                                        (fillScale / fitScale).coerceAtLeast(2f)
+                                                    }
+                                                    else -> 2f
+                                                }
+                                                videoZoomState.toggleScale(targetScale = targetScale, position = position)
+                                            }
+                                        }
+                                    )
+                            ) {
+                                // Render thumbnail behind the video so it can gracefully scale/fade out during dismissal 
+                                // (since AndroidView with SurfaceView doesn't crossfade well in Compose)
+                                coil.compose.AsyncImage(
+                                    model = buildOverlayImageRequest(LocalContext.current, pageItem, coil.size.Size(720, 720)),
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                                )
+                                
+                                AndroidView(
+                                    factory = { ctx ->
+                                        androidx.media3.ui.PlayerView(ctx).apply {
+                                            this.player = player
+                                            useController = false
+                                            controllerAutoShow = false
+                                            clipToOutline = true
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (view.player != player) {
+                                            view.player = player
+                                        }
+                                        view.useController = false
+                                        view.controllerAutoShow = false
+                                        view.clipToOutline = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .alpha(if (isDismissing) 0f else 1f)
+                                )
                             
                             // Left Seek Zone
                             Box(
@@ -1434,9 +1540,13 @@ private fun MediaOverlayImpl(
                                     .fillMaxHeight()
                                     .fillMaxWidth(0.3f)
                                     .align(Alignment.CenterStart)
-                                    .pointerInput(Unit) {
+                                    .pointerInput(isZoomed) {
                                         detectTapGestures(
                                             onDoubleTap = {
+                                                if (isZoomed) {
+                                                    scope.launch { videoZoomState.reset() }
+                                                    return@detectTapGestures
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 seekJob?.cancel()
                                                 if (seekIndicatorState != SeekIndicatorState.LEFT) seekAmount = 0
@@ -1469,15 +1579,20 @@ private fun MediaOverlayImpl(
                                     .fillMaxHeight()
                                     .fillMaxWidth(0.3f)
                                     .align(Alignment.CenterEnd)
-                                    .pointerInput(Unit) {
+                                    .pointerInput(isZoomed) {
                                         detectTapGestures(
                                             onDoubleTap = {
+                                                if (isZoomed) {
+                                                    scope.launch { videoZoomState.reset() }
+                                                    return@detectTapGestures
+                                                }
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 seekJob?.cancel()
                                                 if (seekIndicatorState != SeekIndicatorState.RIGHT) seekAmount = 0
                                                 seekIndicatorState = SeekIndicatorState.RIGHT
                                                 seekAmount += 10
-                                                val target = (player.currentPosition + 10000L).coerceAtMost(player.duration)
+                                                val maxPos = if (player.duration > 0L) player.duration else Long.MAX_VALUE
+                                                val target = (player.currentPosition + 10000L).coerceAtMost(maxPos)
                                                 player.seekTo(target)
                                                 seekJob = scope.launch {
                                                     kotlinx.coroutines.delay(600)
@@ -1506,7 +1621,7 @@ private fun MediaOverlayImpl(
                                     .align(Alignment.Center)
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            awaitFirstDown(requireUnconsumed = false)
                                             if (player.isPlaying) {
                                                 var localHoldingFor2x = false
                                                 val holdJobLocal = scope.launch {
@@ -1515,24 +1630,28 @@ private fun MediaOverlayImpl(
                                                     isHoldingFor2x = true
                                                     player.setPlaybackSpeed(2f)
                                                 }
-                                                var up = false
-                                                while (!up) {
-                                                    val event = awaitPointerEvent()
-                                                    if (event.changes.any { it.positionChange().getDistance() > 10f }) {
-                                                        holdJobLocal.cancel()
-                                                        if (localHoldingFor2x) {
-                                                            player.setPlaybackSpeed(1f)
-                                                            isHoldingFor2x = false
+                                                try {
+                                                    var up = false
+                                                    while (!up) {
+                                                        val event = awaitPointerEvent()
+                                                        if (event.changes.any { it.positionChange().getDistance() > 10f }) {
+                                                            holdJobLocal.cancel()
+                                                            if (localHoldingFor2x) {
+                                                                player.setPlaybackSpeed(1f)
+                                                                isHoldingFor2x = false
+                                                                localHoldingFor2x = false
+                                                            }
+                                                        }
+                                                        if (event.changes.none { it.pressed }) {
+                                                            up = true
                                                         }
                                                     }
-                                                    if (event.changes.none { it.pressed }) {
-                                                        up = true
+                                                } finally {
+                                                    holdJobLocal.cancel()
+                                                    if (localHoldingFor2x || isHoldingFor2x) {
+                                                        player.setPlaybackSpeed(1f)
+                                                        isHoldingFor2x = false
                                                     }
-                                                }
-                                                holdJobLocal.cancel()
-                                                if (localHoldingFor2x) {
-                                                    player.setPlaybackSpeed(1f)
-                                                    isHoldingFor2x = false
                                                 }
                                             }
                                         }
@@ -1636,16 +1755,17 @@ unicode = FontIcons.FastForward,
                             }
                         }
                     }
-                } else {
+                }
+            } else {
                     // Video Thumbnail
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(pageItem.uri)
-                            .size(targetDecodeSize)
-                            .memoryCacheKey("${pageItem.uri}_${pageItem.size}")
-                            .diskCacheKey("${pageItem.uri}_${pageItem.size}")
-                            .placeholderMemoryCacheKey("${pageItem.uri}_${pageItem.size}")
-                            .build(),
+                        model = buildOverlayImageRequest(
+                            context = context,
+                            item = pageItem,
+                            size = targetDecodeSize,
+                            useThumbPlaceholder = true,
+                            crossfade = true
+                        ),
                         contentDescription = pageItem.displayName,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -1654,76 +1774,171 @@ unicode = FontIcons.FastForward,
             } else {
                 // Image Page
                 val zoomState = rememberZoomState()
-                var imageIntrinsicSize by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
+                var imageIntrinsicSize by remember(pageItem.uri, pageItem.size) {
+                    mutableStateOf(
+                        if (pageItem.width > 0 && pageItem.height > 0) {
+                            androidx.compose.ui.geometry.Size(pageItem.width.toFloat(), pageItem.height.toFloat())
+                        } else {
+                            androidx.compose.ui.geometry.Size.Zero
+                        }
+                    )
+                }
                 
                 // Disable pager scrolling when zoomed in
-                LaunchedEffect(zoomState.scale) {
+                LaunchedEffect(pagerState.currentPage, zoomState.scale) {
                     if (page == pagerState.currentPage) {
                         isZoomed = zoomState.scale > 1.0f
                     }
                 }
+                LaunchedEffect(resetZoomTrigger) {
+                    if (resetZoomTrigger > 0 && page == pagerState.currentPage && zoomState.scale > 1.0f) {
+                        zoomState.reset()
+                    }
+                }
                 
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(pageItem.uri)
-                        .size(targetDecodeSize)
-                        .memoryCacheKey("${pageItem.uri}_${pageItem.size}")
-                        .diskCacheKey("${pageItem.uri}_${pageItem.size}")
-                        .placeholderMemoryCacheKey("${pageItem.uri}_${pageItem.size}")
-                        .build(),
-                    contentDescription = pageItem.displayName,
-                    contentScale = ContentScale.Fit,
-                    onSuccess = { state ->
-                        imageIntrinsicSize = state.painter.intrinsicSize
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(0.5f, 0.5f)
-                            val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
-                            
-                            val rawImageWidth = if (imageIntrinsicSize.width > 0f) imageIntrinsicSize.width else screenWidth
-                            val rawImageHeight = if (imageIntrinsicSize.height > 0f) imageIntrinsicSize.height else screenHeight
-                            val fitScale = kotlin.math.min(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
-                            val fillScale = kotlin.math.max(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
-                            val detailsZoomTarget = (fillScale / fitScale).coerceAtLeast(1f)
-                            val detailsScale = 1f + (detailsZoomTarget - 1f) * detailsProgress
+                val rawImageWidth = when {
+                    imageIntrinsicSize.width > 0f -> imageIntrinsicSize.width
+                    pageItem.width > 0 -> pageItem.width.toFloat()
+                    else -> screenWidth
+                }
+                val rawImageHeight = when {
+                    imageIntrinsicSize.height > 0f -> imageIntrinsicSize.height
+                    pageItem.height > 0 -> pageItem.height.toFloat()
+                    else -> screenHeight
+                }
+                val fitScale = kotlin.math.min(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
+                val fittedWidthPx = rawImageWidth * fitScale
+                val fittedHeightPx = rawImageHeight * fitScale
+                val density = LocalDensity.current
+                val fittedWidthDp = with(density) { fittedWidthPx.toDp() }
+                val fittedHeightDp = with(density) { fittedHeightPx.toDp() }
 
-                            if (page == pagerState.currentPage && detailsProgress > 0.01f) {
-                                val imageOffset = screenHeight * 0.25f * detailsProgress
-                                this.translationY = -imageOffset
-                                this.scaleX = detailsScale
-                                this.scaleY = detailsScale
-                            } else {
-                                this.translationY = verticalOffset.value
-                                if (verticalOffset.value > 0f) {
-                                    val closeProgress = (verticalOffset.value / 400f).coerceIn(0f, 1f)
-                                    this.scaleX = 1f - 0.25f * closeProgress
-                                    this.scaleY = 1f - 0.25f * closeProgress
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val activeMotionFile = if (page == pagerState.currentPage && isMotionPlaying) {
+                        currentCapabilities?.motionVideoFile
+                    } else null
+
+                    Box(
+                        modifier = Modifier
+                            .size(fittedWidthDp, fittedHeightDp)
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
+                                
+                                val fillScale = kotlin.math.max(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
+                                val detailsZoomTarget = (fillScale / fitScale).coerceAtLeast(1f)
+                                val detailsScale = 1f + (detailsZoomTarget - 1f) * detailsProgress
+
+                                if (page == pagerState.currentPage && detailsProgress > 0.01f) {
+                                    val imageOffset = screenHeight * 0.25f * detailsProgress
+                                    this.translationY = -imageOffset
+                                    this.scaleX = detailsScale
+                                    this.scaleY = detailsScale
+                                } else {
+                                    this.translationY = verticalOffset.value
+                                    if (verticalOffset.value > 0f) {
+                                        val closeProgress = (verticalOffset.value / 400f).coerceIn(0f, 1f)
+                                        this.scaleX = 1f - 0.25f * closeProgress
+                                        this.scaleY = 1f - 0.25f * closeProgress
+                                    }
+                                    if (predictiveBackProgress > 0f) {
+                                        val predScale = 1f - (predictiveBackProgress * 0.1f)
+                                        this.scaleX *= predScale
+                                        this.scaleY *= predScale
+                                        this.shape = androidx.compose.foundation.shape.RoundedCornerShape((predictiveBackProgress * 32f).dp)
+                                        this.clip = true
+                                    }
                                 }
-                                if (predictiveBackProgress > 0f) {
-                                    val predScale = 1f - (predictiveBackProgress * 0.1f)
-                                    this.scaleX *= predScale
-                                    this.scaleY *= predScale
-                                    this.shape = androidx.compose.foundation.shape.RoundedCornerShape((predictiveBackProgress * 32f).dp)
-                                    this.clip = true
-                                }
+                                
+                                this.scaleX *= deleteScale
+                                this.scaleY *= deleteScale
+                                this.alpha *= deleteAlpha
                             }
-                            
-                            this.scaleX *= deleteScale
-                            this.scaleY *= deleteScale
-                            this.alpha *= deleteAlpha
+                            .zoomable(
+                                zoomState = zoomState,
+                                enableOneFingerZoom = true,
+                                onTap = {
+                                    if (!isDetailsOpen) {
+                                        showBars = !showBars
+                                        if (showBars) {
+                                            lastInteractionTime = System.currentTimeMillis()
+                                        }
+                                        showControls = showBars
+                                    }
+                                },
+                                onDoubleTap = { position ->
+                                    if (doubleTapToZoom) {
+                                        val targetScale = when (doubleTapZoomLevel) {
+                                            "3x" -> 3f
+                                            "4x" -> 4f
+                                            "Fit" -> {
+                                                val fillScale = kotlin.math.max(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
+                                                (fillScale / fitScale).coerceAtLeast(2f)
+                                            }
+                                            else -> 2f
+                                        }
+                                        zoomState.toggleScale(targetScale = targetScale, position = position)
+                                    }
+                                }
+                            )
+                    ) {
+                        AsyncImage(
+                            model = buildOverlayImageRequest(
+                                context = context,
+                                item = pageItem,
+                                size = targetDecodeSize,
+                                useThumbPlaceholder = true,
+                                crossfade = true
+                            ),
+                            contentDescription = pageItem.displayName,
+                            contentScale = ContentScale.Fit,
+                            onSuccess = { state ->
+                                imageIntrinsicSize = state.painter.intrinsicSize
+                                zoomState.setContentSize(state.painter.intrinsicSize)
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        if (activeMotionFile != null && activeMotionFile.exists()) {
+                            val motionPlayer = remember(activeMotionFile.absolutePath) {
+                                val motionLoadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                                    .setBufferDurationsMs(1000, 4000, 300, 600)
+                                    .setTargetBufferBytes(4 * 1024 * 1024)
+                                    .setPrioritizeTimeOverSizeThresholds(false)
+                                    .build()
+                                ExoPlayer.Builder(context)
+                                    .setLoadControl(motionLoadControl)
+                                    .build()
+                                    .apply {
+                                        repeatMode = Player.REPEAT_MODE_ONE
+                                        volume = if (muteByDefault) 0f else 1f
+                                        setMediaItem(ExoMediaItem.fromUri(android.net.Uri.fromFile(activeMotionFile)))
+                                        prepare()
+                                        playWhenReady = true
+                                    }
+                            }
+                            DisposableEffect(motionPlayer) {
+                                onDispose { motionPlayer.release() }
+                            }
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        player = motionPlayer
+                                        useController = false
+                                        controllerAutoShow = false
+                                    }
+                                },
+                                onRelease = { view ->
+                                    view.player = null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
-                        .zoomable(zoomState, onTap = { 
-                            if (!isDetailsOpen) {
-                                showBars = !showBars
-                                if (showBars) {
-                                    lastInteractionTime = System.currentTimeMillis()
-                                }
-                                showControls = showBars
-                            }
-                        })
-                )
+                    }
+                }
             }
         }
         val detailsTopBarLayerVisible = isDetailsOpen && !isAnyVideoFullscreen
@@ -1755,7 +1970,7 @@ unicode = FontIcons.FastForward,
             visible = barsRevealUnlocked && showControls && showBars && !isAnyVideoFullscreen &&
                 !isDetailsOpen && !isDismissing &&
                 gestureMode != GestureMode.VERTICAL_DOWN &&
-                currentVerticalOffset <= 0f && predictiveBackProgress == 0f,
+                isNotSwipingDown && predictiveBackProgress == 0f,
             enter = fadeIn(
                 animationSpec = tween(
                     durationMillis = 200,
@@ -1834,7 +2049,7 @@ unicode = FontIcons.FastForward,
                             )
                         }
 
-                        // Middle: Date/Time stacked
+                        // Middle: Date/Time + capability badges
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -1853,10 +2068,68 @@ unicode = FontIcons.FastForward,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                                 style = MaterialTheme.typography.bodySmall
                             )
+                            val badgeTags = buildList {
+                                val caps = currentCapabilities
+                                if (caps?.isRaw == true) add("RAW")
+                                if (caps?.isUltraHdr == true) add("Ultra HDR")
+                                if (caps?.is4k == true) add("4K")
+                                if (caps?.isBurst == true) add("Burst")
+                            }
+                            if (badgeTags.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    badgeTags.forEach { tag ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+                                        ) {
+                                            Text(
+                                                text = tag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        // Right side: Favorite button (replaces three-dot menu)
-                        if (!isTrashMode) {
+                        // Motion Photo playback toggle (0° -> 360° clockwise to play, 360° -> 0° anticlockwise to pause)
+                        if (currentCapabilities?.motionVideoFile != null && currentItem?.isVideo == false) {
+                            val motionRotation by animateFloatAsState(
+                                targetValue = if (isMotionPlaying) 360f else 0f,
+                                animationSpec = tween(
+                                    durationMillis = 360,
+                                    easing = FastOutSlowInEasing
+                                ),
+                                label = "motionIconRotation"
+                            )
+                            IconButton(
+                                onClick = { isMotionPlaying = !isMotionPlaying },
+                                modifier = Modifier.bounceScale(scaleDown = 0.85f)
+                            ) {
+                                AnimatedContent(
+                                    targetState = isMotionPlaying,
+                                    transitionSpec = {
+                                        fadeIn(animationSpec = tween(200)) togetherWith
+                                            fadeOut(animationSpec = tween(160))
+                                    },
+                                    modifier = Modifier.graphicsLayer { rotationZ = motionRotation },
+                                    label = "motionIconSwitch"
+                                ) { playing ->
+                                    FontIcon(
+                                        unicode = if (playing) FontIcons.MotionPhotosPaused else FontIcons.MotionPhotosPlay,
+                                        contentDescription = if (playing) "Pause motion photo" else "Play motion photo",
+                                        tint = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        // Right side: Favorite button (hidden in trash, secure, and external mode)
+                        if (!isTrashMode && !isSecureMode && !isExternalMode) {
                             val isFavorited = currentItem?.let { favoriteStates[it.id] ?: it.isFavorite } ?: false
 
                             IconButton(
@@ -1877,33 +2150,173 @@ unicode = FontIcons.FastForward,
             }
         }
 
+        val confirmationProgress by animateFloatAsState(
+            targetValue = if (showDeleteConfirmation) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
+            label = "confirmationProgress"
+        )
+
+        val barTopCornerRadius by animateDpAsState(
+            targetValue = if (showDeleteConfirmation) 28.dp else 0.dp,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
+            label = "barTopCornerRadius"
+        )
+
+        LaunchedEffect(showDeleteConfirmation) {
+            if (showDeleteConfirmation) {
+                menuExpanded = false
+            }
+        }
+
+        LaunchedEffect(showControls) {
+            if (!showControls) {
+                menuExpanded = false
+            }
+        }
+
+        LaunchedEffect(pagerState.currentPage) {
+            menuExpanded = false
+        }
+
+        val copyContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+        val copyContentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        val moveContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+        val moveContentColor = MaterialTheme.colorScheme.onTertiaryContainer
+        val detailsContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        val detailsContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        val wallpaperTitle = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.set_as_wallpaper)
+
+        val mediaOverlayMoreActions = remember(currentItem?.id, isSecureMode, isExternalMode, copyContainerColor, copyContentColor, moveContainerColor, moveContentColor, detailsContainerColor, detailsContentColor, wallpaperTitle) {
+            buildList {
+                if (!isSecureMode && !isExternalMode) {
+                    add(
+                        QuickActionTileItem(
+                            id = "copy_to_album",
+                            title = "Copy to album",
+                            iconUnicode = FontIcons.Copy,
+                            containerColor = copyContainerColor,
+                            contentColor = copyContentColor,
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.showCopyToAlbumDialog(listOfNotNull(currentItem?.id))
+                            }
+                        )
+                    )
+                    add(
+                        QuickActionTileItem(
+                            id = "move_to_album",
+                            title = "Move to album",
+                            iconUnicode = FontIcons.Move,
+                            containerColor = moveContainerColor,
+                            contentColor = moveContentColor,
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.showMoveToAlbumDialog(listOfNotNull(currentItem?.id))
+                            }
+                        )
+                    )
+                }
+                if (currentItem?.isVideo == false && !isSecureMode) {
+                    add(
+                        QuickActionTileItem(
+                            id = "wallpaper",
+                            title = wallpaperTitle,
+                            iconUnicode = FontIcons.Wallpaper,
+                            containerColor = moveContainerColor,
+                            contentColor = moveContentColor,
+                            onClick = {
+                                menuExpanded = false
+                                setAsWallpaper()
+                            }
+                        )
+                    )
+                }
+                add(
+                    QuickActionTileItem(
+                        id = "details",
+                        title = "Details",
+                        iconUnicode = FontIcons.Info,
+                        containerColor = detailsContainerColor,
+                        contentColor = detailsContentColor,
+                        onClick = {
+                            menuExpanded = false
+                            showControls = false
+                            scope.launch {
+                                detailsPanelProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.8f,
+                                        stiffness = 380f
+                                    )
+                                )
+                            }
+                        }
+                    )
+                )
+            }
+        }
+
+        val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val tilesContainerModifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = navBarInset + 60.dp + 12.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+
+        ExpressiveQuickActionTiles(
+            visible = menuExpanded && !showDeleteConfirmation && confirmationProgress <= 0.001f && showControls && showBars && !isDetailsOpen && !isDismissing,
+            actions = mediaOverlayMoreActions,
+            onDismiss = { menuExpanded = false },
+            modifier = Modifier.zIndex(95f),
+            containerModifier = tilesContainerModifier,
+            containerColor = barColor,
+            view = view
+        )
+
+        // Slight tint / touch catcher on media outside bottom bar to dismiss when tapping photo
+        if (confirmationProgress > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f * confirmationProgress))
+                    .clickable(
+                        enabled = showDeleteConfirmation,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                            showDeleteConfirmation = false
+                            isRestoreConfirmation = false
+                        }
+                    )
+            )
+        }
+
         // Bottom controls (animated)
         AnimatedVisibility(
-            visible = barsRevealUnlocked && showControls && showBars && !isDetailsOpen &&
+            visible = (barsRevealUnlocked && showControls && showBars && !isDetailsOpen &&
                 !isDismissing && gestureMode != GestureMode.VERTICAL_DOWN &&
-                currentVerticalOffset <= 0f && predictiveBackProgress == 0f,
+                isNotSwipingDown && predictiveBackProgress == 0f) || showDeleteConfirmation || confirmationProgress > 0.001f,
             enter = fadeIn(
                 animationSpec = tween(
-                    durationMillis = 200,
-                    delayMillis = 0,
+                    durationMillis = 160,
                     easing = FastOutSlowInEasing
                 )
             ),
             exit = fadeOut(
                 animationSpec = tween(
                     durationMillis = 120,
-                    delayMillis = 0,
                     easing = FastOutLinearInEasing
                 )
             ) + slideOutVertically(
                 animationSpec = tween(
                     durationMillis = 140,
-                    delayMillis = 0,
                     easing = FastOutLinearInEasing
                 )
             ) { it },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .zIndex(85f)
                 .graphicsLayer {
                     // Fade out and slide down during downward swipe
                     alpha = 1f - closeProgress
@@ -1918,29 +2331,31 @@ unicode = FontIcons.FastForward,
                     modifier = Modifier
                         .fillMaxWidth()
                         .drawBehind {
-                            if (latestIsCurrentItemVideo) {
+                            if (latestIsCurrentItemVideo && !showDeleteConfirmation && confirmationProgress <= 0.001f) {
                                 val vcHeight = latestVideoControlsBounds?.height ?: 0f
                                 if (isZoomed) {
                                     val totalHeight = size.height + vcHeight
-                                    val smoothGradient = listOf(
-                                        Color.Transparent,
-                                        barColor.copy(alpha = barColor.alpha * 0.1f),
-                                        barColor.copy(alpha = barColor.alpha * 0.3f),
-                                        barColor.copy(alpha = barColor.alpha * 0.7f),
-                                        barColor
-                                    )
-                                    val brush = Brush.verticalGradient(
-                                        colors = smoothGradient,
-                                        startY = -vcHeight,
-                                        endY = size.height
-                                    )
-                                    drawRect(
-                                        brush = brush,
-                                        topLeft = androidx.compose.ui.geometry.Offset(0f, -vcHeight),
-                                        size = androidx.compose.ui.geometry.Size(size.width, totalHeight)
-                                    )
+                                    if (totalHeight > 0f && size.width > 0f) {
+                                        val smoothGradient = listOf(
+                                            Color.Transparent,
+                                            barColor.copy(alpha = barColor.alpha * 0.1f),
+                                            barColor.copy(alpha = barColor.alpha * 0.3f),
+                                            barColor.copy(alpha = barColor.alpha * 0.7f),
+                                            barColor
+                                        )
+                                        val brush = Brush.verticalGradient(
+                                            colors = smoothGradient,
+                                            startY = -vcHeight,
+                                            endY = size.height
+                                        )
+                                        drawRect(
+                                            brush = brush,
+                                            topLeft = androidx.compose.ui.geometry.Offset(0f, -vcHeight),
+                                            size = androidx.compose.ui.geometry.Size(size.width, totalHeight)
+                                        )
+                                    }
                                 } else {
-                                    if (vcHeight > 0f) {
+                                    if (vcHeight > 0f && size.width > 0f) {
                                         val smoothGradient = listOf(
                                             Color.Transparent,
                                             barColor.copy(alpha = barColor.alpha * 0.1f),
@@ -1965,24 +2380,42 @@ unicode = FontIcons.FastForward,
                                 if (isZoomed) {
                                     val extraHeight = 48.dp.toPx()
                                     val totalHeight = size.height + extraHeight
-                                    val brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            barColor.copy(alpha = barColor.alpha * 0.1f),
-                                            barColor.copy(alpha = barColor.alpha * 0.3f),
-                                            barColor.copy(alpha = barColor.alpha * 0.7f),
-                                            barColor
-                                        ),
-                                        startY = -extraHeight,
-                                        endY = size.height
-                                    )
-                                    drawRect(
-                                        brush = brush,
-                                        topLeft = androidx.compose.ui.geometry.Offset(0f, -extraHeight),
-                                        size = androidx.compose.ui.geometry.Size(size.width, totalHeight)
-                                    )
+                                    if (totalHeight > 0f && size.width > 0f) {
+                                        val brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                barColor.copy(alpha = barColor.alpha * 0.1f),
+                                                barColor.copy(alpha = barColor.alpha * 0.3f),
+                                                barColor.copy(alpha = barColor.alpha * 0.7f),
+                                                barColor
+                                            ),
+                                            startY = -extraHeight,
+                                            endY = size.height
+                                        )
+                                        drawRect(
+                                            brush = brush,
+                                            topLeft = androidx.compose.ui.geometry.Offset(0f, -extraHeight),
+                                            size = androidx.compose.ui.geometry.Size(size.width, totalHeight)
+                                        )
+                                    }
                                 } else {
-                                    drawRect(color = barColor)
+                                    if (barTopCornerRadius > 0.5.dp) {
+                                        val radiusPx = barTopCornerRadius.toPx()
+                                        val path = androidx.compose.ui.graphics.Path().apply {
+                                            addRoundRect(
+                                                androidx.compose.ui.geometry.RoundRect(
+                                                    rect = androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset.Zero, size),
+                                                    topLeft = androidx.compose.ui.geometry.CornerRadius(radiusPx),
+                                                    topRight = androidx.compose.ui.geometry.CornerRadius(radiusPx),
+                                                    bottomLeft = androidx.compose.ui.geometry.CornerRadius.Zero,
+                                                    bottomRight = androidx.compose.ui.geometry.CornerRadius.Zero
+                                                )
+                                            )
+                                        }
+                                        drawPath(path = path, color = barColor)
+                                    } else {
+                                        drawRect(color = barColor)
+                                    }
                                 }
                             }
                         }
@@ -1991,344 +2424,504 @@ unicode = FontIcons.FastForward,
                         }
                         .navigationBarsPadding()  // Content respects navigation bar inset
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {} // Consume clicks within bottom bar
+                            )
                     ) {
-                        if (isTrashMode) {
-                            // Trash mode: Only Restore and Delete
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 32.dp)
-                                    ) { restoreItem() }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                FontIcon(
-                                    unicode = FontIcons.Refresh,
-                                    contentDescription = "Restore",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Restore",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                        // Extra confirmation content (Icon & Text) that smoothly expands/contracts the bar height
+                        // Height is directly driven by confirmationProgress via Modifier.layout so closing is
+                        // the exact continuous reverse of opening, sliding downwards and fading out.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(constraints)
+                                    val animatedHeight = (placeable.height * confirmationProgress.coerceIn(0f, 1f)).roundToInt()
+                                    layout(placeable.width, animatedHeight) {
+                                        val yOffset = animatedHeight - placeable.height
+                                        placeable.placeRelative(0, yOffset)
+                                    }
+                                }
+                        ) {
+                            if (confirmationProgress > 0.0001f) {
+                                val headerIcon = when {
+                                    isRestoreConfirmation -> FontIcons.Refresh
+                                    isTrashMode || isSecureMode -> FontIcons.DeleteForever
+                                    else -> FontIcons.Delete
+                                }
+                                val headerTitle = when {
+                                    isRestoreConfirmation -> "Restore item?"
+                                    isTrashMode || isSecureMode -> "Permanently delete item?"
+                                    else -> "Move to Recycle Bin?"
+                                }
+                                val headerSubtitle = when {
+                                    isRestoreConfirmation -> "This item will be restored to your gallery."
+                                    isTrashMode || isSecureMode -> "This item will be permanently removed."
+                                    else -> "This item will be moved to the Recycle Bin."
+                                }
 
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 32.dp)
-                                    ) { deleteItem() }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                FontIcon(
-                                    unicode = FontIcons.Delete,
-                                    contentDescription = "Delete permanently",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Delete",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        } else {
-                            // Normal mode: Edit -> Share -> Delete -> Hamburger Menu
-
-                            // Edit
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 32.dp)
-                                    ) { editItem() }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                FontIcon(
-                                    unicode = FontIcons.Edit,
-                                    contentDescription = "Edit",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Edit",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            // Share
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 32.dp)
-                                    ) { shareItem() }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                FontIcon(
-                                    unicode = FontIcons.Share,
-                                    contentDescription = "Share",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Share",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            // Delete
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 32.dp)
-                                    ) { deleteItem() }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                FontIcon(
-                                    unicode = FontIcons.Delete,
-                                    contentDescription = "Delete",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Delete",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            // Hamburger Menu (more options)
-                            Box {
                                 Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
                                     modifier = Modifier
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = ripple(bounded = false, radius = 32.dp)
-                                        ) { menuExpanded = true }
-                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp)
+                                        .padding(top = 18.dp, bottom = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     FontIcon(
-                                        unicode = FontIcons.Menu,
-                                        contentDescription = "More options",
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                        unicode = headerIcon,
+                                        contentDescription = null,
+                                        size = 32.sp,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .padding(bottom = 10.dp)
+                                            .graphicsLayer {
+                                                scaleX = 0.75f + 0.25f * confirmationProgress
+                                                scaleY = 0.75f + 0.25f * confirmationProgress
+                                                alpha = confirmationProgress
+                                                translationY = (1f - confirmationProgress) * 20.dp.toPx()
+                                            }
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
+
                                     Text(
-                                        text = "More",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        text = headerTitle,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = confirmationProgress
+                                                translationY = (1f - confirmationProgress) * 16.dp.toPx()
+                                            }
+                                    )
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    Text(
+                                        text = headerSubtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = confirmationProgress
+                                                translationY = (1f - confirmationProgress) * 12.dp.toPx()
+                                            }
                                     )
                                 }
-                                    // Dropdown menu
-                                    DropdownMenu(
-                                        expanded = menuExpanded,
-                                        onDismissRequest = { menuExpanded = false },
-                                        modifier = Modifier.widthIn(min = 220.dp),
-                                        offset = DpOffset(x = (-8).dp, y = (-8).dp),
-                                        shape = SmoothCornerShape(20.dp, 60),
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                    ) {
-                                    // 1. Set as wallpaper
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    modifier = Modifier.size(40.dp)
+                            }
+                        }
+
+                        // Bottom action row: Icons part smoothly to the left/right while Split Buttons emerge from center
+                        val leftIconsModifier = Modifier.graphicsLayer {
+                            translationX = -confirmationProgress * 90.dp.toPx()
+                            scaleX = 1f - 0.15f * confirmationProgress
+                            scaleY = 1f - 0.15f * confirmationProgress
+                            alpha = (1f - confirmationProgress * 1.8f).coerceIn(0f, 1f)
+                        }
+                        val rightIconsModifier = Modifier.graphicsLayer {
+                            translationX = confirmationProgress * 90.dp.toPx()
+                            scaleX = 1f - 0.15f * confirmationProgress
+                            scaleY = 1f - 0.15f * confirmationProgress
+                            alpha = (1f - confirmationProgress * 1.8f).coerceIn(0f, 1f)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(60.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Layer 1: Normal bottom bar icons (slide 2 left, 2 right)
+                            if (confirmationProgress < 0.999f) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isTrashMode) {
+                                        // Trash mode: Only Restore and Delete
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(leftIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
                                                 ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    ) {
-                                                        FontIcon(
-                                                            unicode = FontIcons.Image,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurface,
-                                                            size = 20.sp
-                                                        )
+                                                    isRestoreConfirmation = true
+                                                    showDeleteConfirmation = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.Refresh,
+                                                contentDescription = "Restore",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Restore",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(rightIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
+                                                ) {
+                                                    isRestoreConfirmation = false
+                                                    showDeleteConfirmation = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.DeleteForever,
+                                                contentDescription = "Delete permanently",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Delete",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    } else if (isSecureMode) {
+                                        // Secure mode: Delete, Move out
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(leftIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
+                                                ) {
+                                                    isRestoreConfirmation = false
+                                                    showDeleteConfirmation = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.DeleteForever,
+                                                contentDescription = "Permanently Delete",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Delete",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                        
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(rightIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
+                                                ) {
+                                                    mediaItems.getOrNull(currentIndex)?.let { item ->
+                                                        viewModel.removeSingleFromSecureFolder(context, item) { success ->
+                                                            if (success) {
+                                                                scope.launch {
+                                                                    isDeleting = true
+                                                                    deletingItemId = item.id
+                                                                    kotlinx.coroutines.delay(300)
+                                                                    if (mediaItems.size > 1) {
+                                                                        onAnimateToNextPage?.invoke()
+                                                                        kotlinx.coroutines.delay(100)
+                                                                    }
+                                                                    isDeleting = false
+                                                                    deletingItemId = null
+                                                                    if (mediaItems.size <= 1) {
+                                                                        onDismiss()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
-                                                Text(
-                                                    "Set as wallpaper",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                                    color = Color.White
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            setAsWallpaper()
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                    // 2. Copy to album
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.Refresh,
+                                                contentDescription = "Move out",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Move out",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    } else {
+                                        // Normal mode: Edit -> Share -> Delete -> Hamburger Menu
+
+                                        // 1. Edit (slide left)
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(leftIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
+                                                ) { editItem() }
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.Edit,
+                                                contentDescription = "Edit",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Edit",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+
+                                        // 2. Share (slide left)
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .then(leftIconsModifier)
+                                                .clickable(
+                                                    enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = ripple(bounded = false, radius = 32.dp)
+                                                ) { shareItem() }
+                                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.Share,
+                                                contentDescription = "Share",
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(1.dp))
+                                            Text(
+                                                text = "Share",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+
+                                        // 3. Delete (slide right; hidden for external non-MediaStore URIs)
+                                        if (!isExternalMode || currentItem?.uri?.authority == "media") {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    modifier = Modifier.size(40.dp)
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.fillMaxSize()
+                                                    .then(rightIconsModifier)
+                                                    .clickable(
+                                                        enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = ripple(bounded = false, radius = 32.dp)
                                                     ) {
-                                                        FontIcon(
-                                                            unicode = FontIcons.Copy,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurface,
-                                                            size = 20.sp
-                                                        )
+                                                        view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                                        showDeleteConfirmation = true
                                                     }
-                                                }
+                                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                            ) {
+                                                FontIcon(
+                                                    unicode = FontIcons.Delete,
+                                                    contentDescription = "Delete",
+                                                    tint = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Spacer(modifier = Modifier.height(1.dp))
                                                 Text(
-                                                    "Copy to album",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                                    color = Color.White
+                                                    text = "Delete",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             }
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            // Show copy to album dialog with current item
-                                            viewModel.showCopyToAlbumDialog(listOfNotNull(currentItem?.id))
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                    // 3. Move to album
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
+                                        }
+
+                                        // 4. Hamburger / Close Menu (slide right, more options)
+                                        Box(
+                                            modifier = Modifier.then(rightIconsModifier)
+                                        ) {
+                                            val moreIconTint by animateColorAsState(
+                                                targetValue = if (menuExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                animationSpec = tween(200),
+                                                label = "overlayMoreIconTint"
+                                            )
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                                    .clickable(
+                                                        enabled = !showDeleteConfirmation && confirmationProgress == 0f,
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = ripple(bounded = false, radius = 32.dp)
+                                                    ) { menuExpanded = !menuExpanded }
+                                                    .padding(horizontal = 10.dp, vertical = 2.dp)
                                             ) {
-                                                Surface(
-                                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    modifier = Modifier.size(40.dp)
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    ) {
-                                                        FontIcon(
-                                                            unicode = FontIcons.Move,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurface,
-                                                            size = 20.sp
-                                                        )
-                                                    }
-                                                }
+                                                MenuToCloseIcon(
+                                                    isClose = menuExpanded,
+                                                    tint = moreIconTint,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                                Spacer(modifier = Modifier.height(1.dp))
                                                 Text(
-                                                    "Move to album",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                                    color = Color.White
+                                                    text = if (menuExpanded) "Close" else "More",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = moreIconTint
                                                 )
                                             }
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            // Show move to album dialog with current item
-                                            viewModel.showMoveToAlbumDialog(listOfNotNull(currentItem?.id))
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                    // 4. Details
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                            ) {
-                                                Surface(
-                                                    shape = MaterialShapes.Cookie7Sided.toShape(),
-                                                    color = Color.White.copy(alpha = 0.15f),
-                                                    modifier = Modifier.size(40.dp)
-                                                ) {
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    ) {
-                                                        FontIcon(
-                                                            unicode = FontIcons.Info,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onSurface,
-                                                            size = 20.sp
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    "Details",
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                                    color = Color.White
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            showControls = false
-                                            scope.launch {
-                                                detailsPanelProgress.animateTo(
-                                                    targetValue = 1f,
-                                                    animationSpec = spring(
-                                                        dampingRatio = 0.8f,
-                                                        stiffness = 380f
-                                                    )
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                        }
                                     }
+                                }
+                            }
+
+                            // Layer 2: Split Buttons (Cancel & Delete) emerging from center
+                            if (confirmationProgress > 0.001f) {
+                                val cancelInteraction = remember { MutableInteractionSource() }
+                                val isCancelPressed by cancelInteraction.collectIsPressedAsState()
+
+                                val confirmInteraction = remember { MutableInteractionSource() }
+                                val isConfirmPressed by confirmInteraction.collectIsPressedAsState()
+
+                                val cancelTopEnd by animateDpAsState(
+                                    targetValue = if (isCancelPressed) 24.dp else 4.dp,
+                                    animationSpec = tween(100),
+                                    label = "cancelTE"
+                                )
+                                val cancelBottomEnd by animateDpAsState(
+                                    targetValue = if (isCancelPressed) 24.dp else 4.dp,
+                                    animationSpec = tween(100),
+                                    label = "cancelBE"
+                                )
+
+                                val confirmTopStart by animateDpAsState(
+                                    targetValue = if (isConfirmPressed) 24.dp else 4.dp,
+                                    animationSpec = tween(100),
+                                    label = "confirmTS"
+                                )
+                                val confirmBottomStart by animateDpAsState(
+                                    targetValue = if (isConfirmPressed) 24.dp else 4.dp,
+                                    animationSpec = tween(100),
+                                    label = "confirmBS"
+                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                        .height(48.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    // Cancel Button (left half of split)
+                                    Surface(
+                                        onClick = {
+                                            view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                            showDeleteConfirmation = false
+                                            isRestoreConfirmation = false
+                                        },
+                                        enabled = showDeleteConfirmation && confirmationProgress >= 0.7f,
+                                        interactionSource = cancelInteraction,
+                                        shape = RoundedCornerShape(
+                                            topStart = 24.dp,
+                                            bottomStart = 24.dp,
+                                            topEnd = cancelTopEnd,
+                                            bottomEnd = cancelBottomEnd
+                                        ),
+                                        color = Color.Transparent,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .graphicsLayer {
+                                                translationX = (1f - confirmationProgress) * 48.dp.toPx()
+                                                scaleX = 0.75f + 0.25f * confirmationProgress
+                                                scaleY = 0.75f + 0.25f * confirmationProgress
+                                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                                alpha = confirmationProgress.coerceIn(0f, 1f)
+                                            }
+                                            .bounceScale(0.95f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "Cancel",
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+
+                                    // Confirm / Delete Button (right half of split)
+                                    Surface(
+                                        onClick = {
+                                            view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                            if (isRestoreConfirmation) {
+                                                confirmRestoreItem()
+                                            } else {
+                                                confirmDeleteItem()
+                                            }
+                                        },
+                                        enabled = showDeleteConfirmation && confirmationProgress >= 0.7f,
+                                        interactionSource = confirmInteraction,
+                                        shape = RoundedCornerShape(
+                                            topStart = confirmTopStart,
+                                            bottomStart = confirmBottomStart,
+                                            topEnd = 24.dp,
+                                            bottomEnd = 24.dp
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .graphicsLayer {
+                                                translationX = -(1f - confirmationProgress) * 48.dp.toPx()
+                                                scaleX = 0.75f + 0.25f * confirmationProgress
+                                                scaleY = 0.75f + 0.25f * confirmationProgress
+                                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                                alpha = confirmationProgress.coerceIn(0f, 1f)
+                                            }
+                                            .bounceScale(0.95f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = if (isRestoreConfirmation) "Restore" else "Delete",
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2336,9 +2929,10 @@ unicode = FontIcons.FastForward,
             }
         }
 
-        // Favorite message pill - appears above bottom bar with animation
+
+        // Notification message pill (favorites, save as copy, replace) - appears below top bar with animation
         AnimatedVisibility(
-            visible = showFavoritePill,
+            visible = showNotificationPill,
             enter = fadeIn(animationSpec = tween(200)) + slideInVertically(
                 initialOffsetY = { -it },
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow)
@@ -2369,16 +2963,15 @@ unicode = FontIcons.FastForward,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val isAdded = favoriteMessage == "Added to favourites"
                     FontIcon(
-                        unicode = if (isAdded) FontIcons.Favorite else FontIcons.FavoriteBorder,
+                        unicode = notificationIcon,
                         contentDescription = null,
                         size = 18.sp,
                         tint = MaterialTheme.colorScheme.primary,
-                        filled = isAdded
+                        filled = notificationIconFilled
                     )
                     AnimatedContent(
-                        targetState = favoriteMessage,
+                        targetState = notificationMessage,
                         transitionSpec = {
                             fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(150))
                         },
@@ -2394,56 +2987,64 @@ unicode = FontIcons.FastForward,
             }
         }
         
-        // Custom video controls overlay (Placed here to draw natively on top of the bottom bar)
+        // Custom video controls overlay (Placed here with higher zIndex to draw natively on top of the bottom bar)
         exoPlayer?.let { player ->
             if (currentItem?.isVideo == true) {
                 AnimatedVisibility(
-                    visible = controlsVisible && !isVideoFullscreen,
-                    enter = fadeIn(animationSpec = tween(300)),
-                    exit = fadeOut(animationSpec = tween(300)),
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    visible = controlsVisible && !isVideoFullscreen && !isDetailsOpen && predictiveBackProgress == 0f && !isDismissing && isNotSwipingDown && !showDeleteConfirmation && confirmationProgress <= 0.001f && !menuExpanded,
+                    enter = fadeIn(animationSpec = tween(150)),
+                    exit = fadeOut(animationSpec = tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(86f)
                 ) {
                     val bottomBarHeightDp = with(LocalDensity.current) {
                         bottomBarBounds?.height?.toDp() ?: 0.dp
                     }
-                    CustomVideoControls(
-                        exoPlayer = player,
-                        mediaItem = currentItem,
-                        isPlaying = isPlaying,
-                        bottomPadding = bottomBarHeightDp,
-                        onPlayPauseClick = {
-                            if (player.isPlaying) {
-                                player.pause()
-                                isPlaying = false
-                            } else {
-                                player.play()
-                                isPlaying = true
+                    key(currentItem.id) {
+                        CustomVideoControls(
+                            exoPlayer = player,
+                            mediaItem = currentItem,
+                            isPlaying = isPlaying,
+                            bottomPadding = bottomBarHeightDp,
+                            onPlayPauseClick = {
+                                if (player.isPlaying) {
+                                    player.pause()
+                                    isPlaying = false
+                                } else {
+                                    player.play()
+                                    isPlaying = true
+                                }
+                            },
+                            onFullscreenChange = { isFullscreen ->
+                                isVideoFullscreen = isFullscreen
+                                isAnyVideoFullscreen = isFullscreen
+                            },
+                            onControlsBoundsChanged = { bounds ->
+                                videoControlsBounds = bounds
+                            },
+                            onInteraction = {
+                                lastInteractionTime = System.currentTimeMillis()
                             }
-                        },
-                        onFullscreenChange = { isFullscreen ->
-                            isVideoFullscreen = isFullscreen
-                            isAnyVideoFullscreen = isFullscreen
-                        },
-                        onControlsBoundsChanged = { bounds ->
-                            videoControlsBounds = bounds
-                        },
-                        onInteraction = {
-                            lastInteractionTime = System.currentTimeMillis()
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
 
-        if (detailsPanelProgress.value > 0f) {
-            val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
-            val leadingAlpha = (progress * 1.5f).coerceIn(0f, 1f)
+        val hasSheetProgress by remember { derivedStateOf { detailsPanelProgress.value > 0f } }
+        if (hasSheetProgress) {
+            val sheetScrimColor = MaterialTheme.colorScheme.scrim
 
-            // Scrim — matches ModalBottomSheet scrim behavior
+            // Scrim — matches ModalBottomSheet scrim behavior (drawn without recomposing per frame)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f * progress))
+                    .zIndex(100f)
+                    .drawBehind {
+                        val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
+                        drawRect(sheetScrimColor.copy(alpha = 0.32f * progress))
+                    }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = {
@@ -2485,17 +3086,19 @@ unicode = FontIcons.FastForward,
             Surface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .zIndex(101f)
                     .fillMaxWidth()
                     .fillMaxHeight(0.55f)
                     .graphicsLayer {
+                        val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
                         val panelHeight = size.height
                         translationY = (1f - progress) * panelHeight
-                        alpha = leadingAlpha
+                        alpha = (progress * 1.5f).coerceIn(0f, 1f)
                     }
                     .nestedScroll(remember {
                         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
                             override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                                if (available.y > 0 && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
+                                if (available.y != 0f && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
                                     scope.launch {
                                         val deltaProgress = available.y / (screenHeight * 0.5f)
                                         detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
@@ -2581,18 +3184,22 @@ unicode = FontIcons.FastForward,
                     currentItem?.let { item ->
                         DetailsBottomSheetContent(
                             mediaItem = item,
+                            canEdit = !isSecureMode && !isTrashMode,
+                            canPerformExternalActions = !isSecureMode && !isTrashMode,
                             onEditMetadata = {
-                                scope.launch {
-                                    detailsPanelProgress.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = 1.0f,
-                                            stiffness = 300f
+                                if (!isSecureMode && !isTrashMode) {
+                                    scope.launch {
+                                        detailsPanelProgress.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 1.0f,
+                                                stiffness = 300f
+                                            )
                                         )
-                                    )
-                                    showControls = true
+                                        showControls = true
+                                    }
+                                    editItem()
                                 }
-                                editItem()
                             }
                         )
                     }
@@ -2613,7 +3220,8 @@ unicode = FontIcons.FastForward,
                 com.prantiux.pixelgallery.ui.screens.edit.editor.components.editor.ExternalEditor(
                     currentUri = currentItem.uri,
                     isVideo = true,
-                    isSupportingPanel = false
+                    isSupportingPanel = false,
+                    onDismiss = { showVideoExternalEditors = false }
                 )
             }
             androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(32.dp))
@@ -2630,21 +3238,19 @@ unicode = FontIcons.FastForward,
                 TextButton(
                     onClick = {
                         view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                        showDeleteDialog = false
                         mediaItems.getOrNull(currentIndex)?.let { item ->
-                            try {
-                                val deleted = context.contentResolver.delete(item.uri, null, null)
-                                if (deleted > 0) {
+                            viewModel.deleteSingleMediaItem(context, item, skipConfirmation = true) { success ->
+                                if (success) {
                                     Toast.makeText(context, "Deleted", Toast.LENGTH_SHORT).show()
-                                    viewModel.refresh(context, showLoader = false)
-                                    onDismiss()
+                                    if (mediaItems.size <= 1) {
+                                        onDismiss()
+                                    }
                                 } else {
                                     Toast.makeText(context, "Failed to delete", Toast.LENGTH_SHORT).show()
                                 }
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        showDeleteDialog = false
                     }
                 ) {
                     Text("Delete")
@@ -2706,37 +3312,26 @@ private fun CustomVideoControls(
     LaunchedEffect(isFullscreen) {
         onFullscreenChange(isFullscreen)
     }
-    
-    // Animated button shape for play/pause with spring animation
-    val playButtonShape by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "playButtonShape"
-    )
-    
-    // Animated button shape for mute with spring animation
-    val muteButtonShape by animateFloatAsState(
-        targetValue = if (isMuted) 0f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "muteButtonShape"
-    )
-    
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Video progress bar and time above bottom bar with gradient background
+        // Video progress bar and time above bottom bar with dark gradient scrim for contrast in all themes
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .padding(bottom = bottomPadding) // Positioned strictly above bottom bar so gradient never dims bottom icons
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.72f)
+                        )
+                    )
+                )
                 .onGloballyPositioned { coordinates ->
                     onControlsBoundsChanged(coordinates.boundsInWindow())
                 }
-                .padding(bottom = bottomPadding) // Attached to bottom bar, no spacing
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -2775,7 +3370,7 @@ private fun CustomVideoControls(
                         },
                         interactionSource = interactionSource,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+                        color = Color.White.copy(alpha = 0.22f),
                         modifier = Modifier
                             .height(36.dp)
                             .width(64.dp)
@@ -2800,7 +3395,7 @@ private fun CustomVideoControls(
                                     isPlaying -> "Pause"
                                     else -> "Play"
                                 },
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                tint = Color.White,
                                 size = 20.sp,
                                 filled = true // Play, Pause and Restart look best filled
                             )
@@ -2818,7 +3413,7 @@ private fun CustomVideoControls(
                         )
                     }
                     
-                    // Right-aligned controls: Mute/Unmute and Fullscreen
+                    // Right-aligned controls: Mute/Unmute and Frame Export
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2836,14 +3431,15 @@ private fun CustomVideoControls(
                             label = "muteScale"
                         )
                         
+                        val isSecureVideo = mediaItem?.uri?.scheme == "secure"
                         Surface(
                             onClick = {
                                 isMuted = !isMuted
                                 exoPlayer.volume = if (isMuted) 0f else 1f
                             },
                             interactionSource = muteInteraction,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+                            shape = if (isSecureVideo) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
+                            color = Color.White.copy(alpha = 0.22f),
                             modifier = Modifier
                                 .size(width = 44.dp, height = 36.dp)
                                 .graphicsLayer {
@@ -2858,68 +3454,70 @@ private fun CustomVideoControls(
                                 FontIcon(
                                     unicode = if (isMuted) FontIcons.VolumeOff else FontIcons.VolumeUp,
                                     contentDescription = if (isMuted) "Unmute" else "Mute",
-                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    tint = Color.White,
                                     size = 20.sp
                                 )
                             }
                         }
                         
-                        // Frame Export button (right half of split pill)
-                        val exportInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                        val isExportPressed by exportInteraction.collectIsPressedAsState()
-                        val exportScale by animateFloatAsState(
-                            targetValue = if (isExportPressed) 0.85f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessLow
-                            ),
-                            label = "exportScale"
-                        )
-                        
-                        Surface(
-                            onClick = {
-                                if (isExportingFrame) return@Surface
-                                isExportingFrame = true
-                                if (mediaItem != null) {
-                                    val position = exoPlayer.currentPosition
-                                    coroutineScope.launch {
-                                        extractAndSaveFrame(context, mediaItem.uri, position, mediaItem.dateAdded * 1000L) { success ->
-                                            isExportingFrame = false
-                                            Toast.makeText(context, if (success) "Frame saved to gallery!" else "Failed to save frame", Toast.LENGTH_SHORT).show()
+                        if (!isSecureVideo) {
+                            // Frame Export button (right half of split pill)
+                            val exportInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            val isExportPressed by exportInteraction.collectIsPressedAsState()
+                            val exportScale by animateFloatAsState(
+                                targetValue = if (isExportPressed) 0.85f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessLow
+                                ),
+                                label = "exportScale"
+                            )
+                            
+                            Surface(
+                                onClick = {
+                                    if (isExportingFrame) return@Surface
+                                    isExportingFrame = true
+                                    if (mediaItem != null) {
+                                        val position = exoPlayer.currentPosition
+                                        coroutineScope.launch {
+                                            extractAndSaveFrame(context, mediaItem.uri, position, mediaItem.dateAdded * 1000L) { success ->
+                                                isExportingFrame = false
+                                                Toast.makeText(context, if (success) "Frame saved to gallery!" else "Failed to save frame", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
+                                    } else {
+                                        isExportingFrame = false
                                     }
-                                } else {
-                                    isExportingFrame = false
-                                }
-                            },
-                            interactionSource = exportInteraction,
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
-                            modifier = Modifier
-                                .size(width = 44.dp, height = 36.dp)
-                                .graphicsLayer {
-                                    scaleX = exportScale
-                                    scaleY = exportScale
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                                },
+                                interactionSource = exportInteraction,
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp),
+                                color = Color.White.copy(alpha = 0.22f),
+                                modifier = Modifier
+                                    .size(width = 44.dp, height = 36.dp)
+                                    .graphicsLayer {
+                                        scaleX = exportScale
+                                        scaleY = exportScale
+                                    }
                             ) {
-                                if (isExportingFrame) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    FontIcon(
-                                        unicode = FontIcons.FrameExport,
-                                        contentDescription = "Export Frame",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        size = 18.sp,
-                                        filled = isExportPressed
-                                    )
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isExportingFrame) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        FontIcon(
+                                            unicode = FontIcons.FrameExport,
+                                            contentDescription = "Export Frame",
+                                            tint = Color.White,
+                                            size = 18.sp,
+                                            filled = isExportPressed
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2939,36 +3537,6 @@ private fun CustomVideoControls(
                 )
             }
         }
-    }
-}
-
-/**
- * Mute/unmute button for video - to be added in bottom bar center
- */
-@Composable
-fun MuteUnmuteButton(
-    exoPlayer: ExoPlayer,
-    modifier: Modifier = Modifier
-) {
-    var isMuted by remember { mutableStateOf(exoPlayer.volume == 0f) }
-    
-    IconButton(
-        onClick = {
-            if (isMuted) {
-                exoPlayer.volume = 1f
-                isMuted = false
-            } else {
-                exoPlayer.volume = 0f
-                isMuted = true
-            }
-        },
-        modifier = modifier
-    ) {
-        FontIcon(
-            unicode = if (isMuted) FontIcons.VolumeOff else FontIcons.VolumeUp,
-            contentDescription = if (isMuted) "Unmute" else "Mute",
-            tint = Color.White
-        )
     }
 }
 
@@ -3004,7 +3572,7 @@ private fun VideoSlider(
     LaunchedEffect(isPlaying, isScrubbing) {
         while (isPlaying && !isScrubbing) {
             currentPositionState.longValue = exoPlayer.currentPosition
-            kotlinx.coroutines.delay(16L) // ~60fps updates for smoother slider
+            kotlinx.coroutines.delay(50L) // Smooth 20fps updates without 60Hz recomposition churn
         }
     }
 
@@ -3016,7 +3584,11 @@ private fun VideoSlider(
     }
 
     Slider(
-        value = currentPositionState.longValue.toFloat(),
+        value = if (duration > 0L) {
+            currentPositionState.longValue.toFloat().coerceIn(0f, duration.toFloat())
+        } else {
+            0f
+        },
         onValueChange = { newValue ->
             if (!isScrubbing) {
                 exoPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
@@ -3041,9 +3613,9 @@ private fun VideoSlider(
         },
         valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
         colors = SliderDefaults.colors(
-            thumbColor = MaterialTheme.colorScheme.onSurface,
-            activeTrackColor = MaterialTheme.colorScheme.onSurface,
-            inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+            thumbColor = Color.White,
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
         ),
         modifier = Modifier.fillMaxWidth().scale(scaleX = 1f, scaleY = 0.7f)
     )
@@ -3056,45 +3628,29 @@ private fun VideoTime(
     currentPositionState: androidx.compose.runtime.State<Long>
 ) {
     val displayPosition = scrubPosition.value ?: currentPositionState.value
+    val displaySeconds = displayPosition / 1000L
+    val formattedPosition = remember(displaySeconds) { formatVideoTime(displaySeconds * 1000L) }
+    val formattedDuration = remember(duration) { formatVideoTime(duration) }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = formatVideoTime(displayPosition),
+            text = formattedPosition,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color.White,
             fontWeight = FontWeight.Medium
         )
         Text(
             text = "/",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            color = Color.White.copy(alpha = 0.7f)
         )
         Text(
-            text = formatVideoTime(duration),
+            text = formattedDuration,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
-        )
-    }
-}
-
-@Composable
-fun DetailSection(label: String, value: String) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = Color.White.copy(alpha = 0.9f)
         )
     }
 }
@@ -3163,9 +3719,6 @@ private suspend fun extractAndSaveFrame(context: Context, uri: android.net.Uri, 
                         values.put(android.provider.MediaStore.Images.Media.DATE_MODIFIED, exactFrameTimeSeconds)
                         context.contentResolver.update(imageUri, values, null, null)
                     }
-                    
-                    // Request media scan
-                    android.media.MediaScannerConnection.scanFile(context, arrayOf(imageUri.toString()), arrayOf("image/jpeg"), null)
 
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         onResult(true)

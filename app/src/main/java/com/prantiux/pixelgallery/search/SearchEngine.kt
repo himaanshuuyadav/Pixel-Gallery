@@ -116,6 +116,8 @@ object SearchEngine {
             query.contains("gif") -> MediaTypeFilter.Gifs
             query.contains("screenshot") -> MediaTypeFilter.Screenshots
             query.contains("camera") -> MediaTypeFilter.Camera
+            query.contains("favourite") || query.contains("favorite") -> MediaTypeFilter.Favourites
+            query.contains("selfie") -> MediaTypeFilter.Selfies
             else -> null
         }
     }
@@ -137,31 +139,42 @@ object SearchEngine {
      */
     private fun removeFilterKeywords(query: String): String {
         var cleaned = query
-        
-        // Remove date keywords
+
+        // Remove date keywords longest-first with word boundaries
         val dateKeywords = listOf(
             "today", "yesterday", "this week", "last week", "this month", "last month",
             "january", "february", "march", "april", "may", "june",
             "july", "august", "september", "october", "november", "december",
             "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
-        )
-        dateKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
+        ).sortedByDescending { it.length }
+        dateKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
         // Remove year patterns
         cleaned = cleaned.replace(Regex("\\b(202[0-9]|201[0-9])\\b"), "")
-        
-        // Remove type keywords
-        val typeKeywords = listOf("photo", "photos", "image", "images", "video", "videos", "gif", "gifs")
-        typeKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
-        // Remove size keywords
+
+        // Remove type keywords longest-first with word boundaries
+        val typeKeywords = listOf(
+            "photos", "photo", "images", "image", "videos", "video",
+            "gifs", "gif", "screenshots", "screenshot", "camera",
+            "favourites", "favourite", "favorites", "favorite",
+            "selfies", "selfie"
+        ).sortedByDescending { it.length }
+        typeKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
+        // Remove size keywords with word boundaries
         val sizeKeywords = listOf("small", "medium", "large")
-        sizeKeywords.forEach { cleaned = cleaned.replace(it, "") }
-        
+        sizeKeywords.forEach { kw ->
+            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        }
+
         // Remove common words
         val commonWords = listOf("from", "in", "on", "the", "a", "an")
         commonWords.forEach { cleaned = cleaned.replace(Regex("\\b$it\\b"), "") }
-        
+
         return cleaned.trim().replace(Regex("\\s+"), " ")
     }
     
@@ -284,6 +297,14 @@ object SearchEngine {
                 it.bucketName.contains("camera", ignoreCase = true) ||
                 it.bucketName.contains("dcim", ignoreCase = true)
             }
+            MediaTypeFilter.Favourites -> media.filter { it.isFavorite }
+            MediaTypeFilter.Selfies -> media.filter {
+                !it.isVideo && (
+                    it.displayName.contains("selfie", ignoreCase = true) ||
+                    it.bucketName.contains("selfie", ignoreCase = true) ||
+                    it.bucketName.contains("front", ignoreCase = true)
+                )
+            }
         }
     }
     
@@ -311,34 +332,6 @@ object SearchEngine {
         }
     }
     
-    /**
-     * Get quick filter suggestions
-     */
-    fun getQuickFilters(): List<QuickFilter> {
-        return listOf(
-            QuickFilter("Photos", MediaTypeFilter.Photos),
-            QuickFilter("Videos", MediaTypeFilter.Videos),
-            QuickFilter("GIFs", MediaTypeFilter.Gifs),
-            QuickFilter("Screenshots", MediaTypeFilter.Screenshots),
-            QuickFilter("Camera", MediaTypeFilter.Camera),
-            QuickFilter("Large Files", SizeFilter.Large),
-            QuickFilter("Medium Files", SizeFilter.Medium),
-            QuickFilter("Small Files", SizeFilter.Small)
-        )
-    }
-    
-    /**
-     * Get date shortcuts
-     */
-    fun getDateShortcuts(): List<DateShortcut> {
-        return listOf(
-            DateShortcut("Today", DateFilter.Today),
-            DateShortcut("Yesterday", DateFilter.Yesterday),
-            DateShortcut("This Week", DateFilter.ThisWeek),
-            DateShortcut("This Month", DateFilter.ThisMonth)
-        )
-    }
-    
     // Filter types
     sealed class DateFilter {
         object Today : DateFilter()
@@ -357,6 +350,8 @@ object SearchEngine {
         object Gifs : MediaTypeFilter()
         object Screenshots : MediaTypeFilter()
         object Camera : MediaTypeFilter()
+        object Favourites : MediaTypeFilter()
+        object Selfies : MediaTypeFilter()
     }
     
     sealed class SizeFilter {
@@ -364,7 +359,4 @@ object SearchEngine {
         object Medium : SizeFilter()
         object Large : SizeFilter()
     }
-    
-    data class QuickFilter(val label: String, val filter: Any)
-    data class DateShortcut(val label: String, val filter: DateFilter)
 }

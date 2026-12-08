@@ -4,12 +4,39 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 data class BucketInfo(
     val bucketId: String,
     val bucketName: String?,
     val count: Int
+)
+
+data class AlbumDetailsInfo(
+    val itemCount: Int,
+    val photoCount: Int,
+    val videoCount: Int,
+    val totalSize: Long,
+    val minDateAdded: Long,
+    val maxDateAdded: Long,
+    val samplePath: String?
+)
+
+data class DateGroupCount(
+    val dateKey: String,
+    val maxDateAdded: Long,
+    val itemCount: Int
+)
+
+data class MediaSyncSignature(
+    val id: Long,
+    val dateAdded: Long,
+    val size: Long,
+    val bucketId: String?,
+    val displayName: String,
+    val dateGroupDay: String
 )
 
 @Dao
@@ -23,6 +50,12 @@ interface MediaDao {
     
     @Query("SELECT id FROM media")
     fun getAllMediaIds(): List<Long>
+
+    @Query("SELECT id FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds)")
+    fun getMediaIdsExcludingBuckets(hiddenIds: List<String>): List<Long>
+
+    @Query("SELECT id FROM media WHERE bucketId IN (:bucketIds)")
+    fun getMediaIdsByBucketIds(bucketIds: List<String>): List<Long>
 
     @Query("SELECT * FROM media ORDER BY dateAdded DESC, id DESC")
     fun getPagedMedia(): androidx.paging.PagingSource<Int, MediaEntity>
@@ -135,6 +168,24 @@ interface MediaDao {
     """)
     fun getPagedMediaByBucketIdsSizeAsc(bucketIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
 
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY dateAdded DESC, id DESC")
+    fun getPagedMediaExcludingBucketsDateDesc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY dateAdded ASC, id ASC")
+    fun getPagedMediaExcludingBucketsDateAsc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY displayName ASC, id ASC")
+    fun getPagedMediaExcludingBucketsNameAsc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY displayName DESC, id DESC")
+    fun getPagedMediaExcludingBucketsNameDesc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY size DESC, id DESC")
+    fun getPagedMediaExcludingBucketsSizeDesc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
+    @Query("SELECT * FROM media WHERE bucketId IS NULL OR bucketId NOT IN (:hiddenIds) ORDER BY size ASC, id ASC")
+    fun getPagedMediaExcludingBucketsSizeAsc(hiddenIds: List<String>): androidx.paging.PagingSource<Int, MediaEntity>
+
     @Query("SELECT * FROM media WHERE isVideo = 1 ORDER BY dateAdded DESC, id DESC")
     fun getAllVideos(): Flow<List<MediaEntity>>
 
@@ -179,19 +230,19 @@ interface MediaDao {
     fun getMediaByBucket(bucketId: String): Flow<List<MediaEntity>>
 
     @Query("""
-        SELECT bucketId, bucketName, COUNT(*) as count 
+        SELECT bucketId, MAX(bucketName) as bucketName, COUNT(*) as count 
         FROM media 
         WHERE bucketId IS NOT NULL 
-        GROUP BY bucketId, bucketName 
+        GROUP BY bucketId 
         ORDER BY count DESC, bucketId ASC
     """)
     fun getAllBuckets(): List<BucketInfo>
 
     @Query("""
-        SELECT bucketId, bucketName, COUNT(*) as count 
+        SELECT bucketId, MAX(bucketName) as bucketName, COUNT(*) as count 
         FROM media 
         WHERE bucketId IS NOT NULL 
-        GROUP BY bucketId, bucketName 
+        GROUP BY bucketId 
         ORDER BY count DESC, bucketId ASC
     """)
     fun getAllBucketsFlow(): Flow<List<BucketInfo>>
@@ -205,6 +256,95 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE bucketId = :bucketId ORDER BY dateAdded DESC, id DESC LIMIT :limit")
     fun getTopMediaForBucket(bucketId: String, limit: Int): List<MediaEntity>
 
+    /**
+     * Single-query cover fetch returning the newest item per bucket using composite index (bucketId, dateAdded).
+     */
+    @Query("""
+        SELECT m.* FROM media m
+        INNER JOIN (
+            SELECT bucketId, MAX(dateAdded) AS maxDate
+            FROM media
+            WHERE bucketId IS NOT NULL
+            GROUP BY bucketId
+        ) latest ON m.bucketId = latest.bucketId AND m.dateAdded = latest.maxDate
+        GROUP BY m.bucketId
+    """)
+    fun getLatestCoverPerBucket(): List<MediaEntity>
+
+    // ═════════════════════════════════════════════════════════════════════
+    // DATE GROUP COUNTS & PICKER PAGING QUERIES
+    // ═════════════════════════════════════════════════════════════════════
+    @Query("""
+        SELECT dateGroupDay AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE dateGroupDay != ''
+        GROUP BY dateGroupDay
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getDayGroupCountsAll(): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT dateGroupMonth AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE dateGroupMonth != ''
+        GROUP BY dateGroupMonth
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getMonthGroupCountsAll(): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT dateGroupDay AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE bucketId IN (:bucketIds) AND dateGroupDay != ''
+        GROUP BY dateGroupDay
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getDayGroupCountsForBuckets(bucketIds: List<String>): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT dateGroupMonth AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE bucketId IN (:bucketIds) AND dateGroupMonth != ''
+        GROUP BY dateGroupMonth
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getMonthGroupCountsForBuckets(bucketIds: List<String>): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT dateGroupDay AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE (bucketId IS NULL OR bucketId NOT IN (:hiddenIds)) AND dateGroupDay != ''
+        GROUP BY dateGroupDay
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getDayGroupCountsExcludingBuckets(hiddenIds: List<String>): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT dateGroupMonth AS dateKey, MAX(dateAdded) AS maxDateAdded, COUNT(*) AS itemCount
+        FROM media
+        WHERE (bucketId IS NULL OR bucketId NOT IN (:hiddenIds)) AND dateGroupMonth != ''
+        GROUP BY dateGroupMonth
+        ORDER BY maxDateAdded DESC
+    """)
+    fun getMonthGroupCountsExcludingBuckets(hiddenIds: List<String>): Flow<List<DateGroupCount>>
+
+    @Query("""
+        SELECT * FROM media
+        WHERE (:bucketId IS NULL OR bucketId = :bucketId)
+          AND (:hasHiddenBuckets = 0 OR bucketId IS NULL OR bucketId NOT IN (:hiddenIds))
+          AND (:mediaMode = 0 OR (:mediaMode = 1 AND isVideo = 0) OR (:mediaMode = 2 AND isVideo = 1))
+          AND (:hasExactMimes = 0 OR LOWER(mimeType) IN (:exactMimes))
+        ORDER BY dateAdded DESC, id DESC
+    """)
+    fun getPagedPickerMedia(
+        bucketId: String?,
+        hasHiddenBuckets: Int,
+        hiddenIds: List<String>,
+        mediaMode: Int,
+        hasExactMimes: Int,
+        exactMimes: List<String>
+    ): androidx.paging.PagingSource<Int, MediaEntity>
+
     // ═════════════════════════════════════════════════════════════════════
     // SELECTION QUERIES (For Select All in Paging)
     // ═════════════════════════════════════════════════════════════════════
@@ -214,8 +354,34 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE dateGroupMonth = :dateGroupMonth")
     suspend fun getMediaByDateGroupMonth(dateGroupMonth: String): List<MediaEntity>
 
+    @Query("SELECT COUNT(*) FROM media WHERE dateGroupDay = :dateGroupDay")
+    suspend fun getDayGroupCountOnce(dateGroupDay: String): Int
+
+    @Query("SELECT COUNT(*) FROM media WHERE dateGroupMonth = :dateGroupMonth")
+    suspend fun getMonthGroupCountOnce(dateGroupMonth: String): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM media m
+        LEFT JOIN media_labels ml ON m.id = ml.mediaId
+        WHERE m.isVideo = 0 AND ml.mediaId IS NULL
+    """)
+    suspend fun getUnlabeledImageCount(): Int
+
     @Query("SELECT * FROM media WHERE bucketId = :bucketId")
     suspend fun getMediaByBucketOnce(bucketId: String): List<MediaEntity>
+
+    @Query("""
+        SELECT COUNT(*) AS itemCount,
+               COALESCE(SUM(CASE WHEN isVideo = 0 THEN 1 ELSE 0 END), 0) AS photoCount,
+               COALESCE(SUM(CASE WHEN isVideo = 1 THEN 1 ELSE 0 END), 0) AS videoCount,
+               COALESCE(SUM(size), 0) AS totalSize,
+               COALESCE(MIN(dateAdded), 0) AS minDateAdded,
+               COALESCE(MAX(dateAdded), 0) AS maxDateAdded,
+               MAX(path) AS samplePath
+        FROM media
+        WHERE bucketId = :bucketId
+    """)
+    suspend fun getAlbumDetails(bucketId: String): AlbumDetailsInfo?
 
     // ═════════════════════════════════════════════════════════════════════
     // GET MEDIA BY MULTIPLE BUCKETS (for Photos View album filter)
@@ -246,6 +412,21 @@ interface MediaDao {
         ORDER BY f.timestamp DESC, m.id DESC
     """)
     fun getFavoriteMedia(): Flow<List<MediaEntity>>
+
+    @Query("""
+        SELECT m.* FROM media m
+        INNER JOIN favorites f ON m.id = f.mediaId
+        WHERE m.bucketId IS NULL OR m.bucketId NOT IN (:hiddenIds)
+        ORDER BY f.timestamp DESC, m.id DESC
+    """)
+    fun getFavoriteMediaExcludingBuckets(hiddenIds: List<String>): Flow<List<MediaEntity>>
+
+    @Query("""
+        SELECT COUNT(*) FROM favorites f
+        INNER JOIN media m ON f.mediaId = m.id
+        WHERE m.bucketId IS NULL OR m.bucketId NOT IN (:hiddenIds)
+    """)
+    fun getFavoriteCountExcludingBuckets(hiddenIds: List<String>): Flow<Int>
 
     // ═════════════════════════════════════════════════════════════════════
     // ADVANCED SEARCH - DATE FILTERING (with name search)
@@ -404,16 +585,29 @@ interface MediaDao {
     @Query("SELECT COUNT(*) FROM media")
     suspend fun getMediaCount(): Int
 
+    @Query("SELECT COUNT(*) FROM media WHERE isVideo = 0")
+    suspend fun getImageCount(): Int
+
     @Query("SELECT * FROM media WHERE id = :id LIMIT 1")
     suspend fun getMediaByIdOnce(id: Long): MediaEntity?
+
+    @Query("SELECT id, dateAdded, size, bucketId, displayName, dateGroupDay FROM media")
+    suspend fun getAllSyncSignatures(): List<MediaSyncSignature>
 
     @Query("SELECT * FROM media WHERE id IN (:ids)")
     suspend fun getMediaByIds(ids: List<Long>): List<MediaEntity>
 
+    @Transaction
+    suspend fun getMediaByIdsChunked(ids: List<Long>): List<MediaEntity> {
+        if (ids.isEmpty()) return emptyList()
+        if (ids.size <= 900) return getMediaByIds(ids)
+        return ids.chunked(900).flatMap { getMediaByIds(it) }
+    }
+
     // ═════════════════════════════════════════════════════════════════════
     // SYNC OPERATIONS
     // ═════════════════════════════════════════════════════════════════════
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(items: List<MediaEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -421,6 +615,15 @@ interface MediaDao {
 
     @Query("DELETE FROM media WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("UPDATE media SET bucketId = :bucketId, bucketName = :bucketName, path = :path WHERE id = :id")
+    suspend fun updateMediaLocation(id: Long, bucketId: String, bucketName: String, path: String)
+
+    @Transaction
+    suspend fun deleteByIdsChunked(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        ids.chunked(900).forEach { deleteByIds(it) }
+    }
 
     @Query("DELETE FROM media")
     suspend fun deleteAll()

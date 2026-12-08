@@ -135,9 +135,7 @@ internal fun ImageWithConstraints(
             imageHeight = imageHeight,
             bitmapWidth = bitmapWidth,
             bitmapHeight = bitmapHeight
-        ).let {
-            IntRect(it.left, it.top + offsetY, it.right, it.bottom + offsetY)
-        }
+        )
 
         ImageLayout(
             constraints = constraints,

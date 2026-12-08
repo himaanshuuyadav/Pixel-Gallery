@@ -182,6 +182,11 @@ fun <T> Modifier.dragToSelect(
                     }
                 }
 
+                // Do not hijack drag events if long press landed on a non-media header/spacer
+                if (initialDragIndex == null) {
+                    return@awaitEachGesture
+                }
+
                 // Custom Drag Loop
                 while (true) {
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)

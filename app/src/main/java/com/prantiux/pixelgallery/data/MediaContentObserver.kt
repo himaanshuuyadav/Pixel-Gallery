@@ -28,7 +28,7 @@ class MediaContentObserver(
 ) {
     companion object {
         private const val TAG = "MediaContentObserver"
-        private const val DEBOUNCE_MS = 100L
+        private const val DEBOUNCE_MS = 400L
     }
     
     private var contentObserver: ContentObserver? = null
@@ -37,8 +37,7 @@ class MediaContentObserver(
     private val pendingUris = mutableSetOf<Uri>()
     
     /**
-     * Register observer to watch for MediaStore changes
-     * Should be called from ViewModel when app launches
+     * Register a single Files observer to watch MediaStore image and video changes.
      */
     fun register(coroutineScope: CoroutineScope) {
         if (contentObserver != null) {
@@ -52,43 +51,23 @@ class MediaContentObserver(
                     super.onChange(selfChange, uri)
                     
                     if (uri != null) {
-                        pendingUris.add(uri)
+                        synchronized(pendingUris) {
+                            pendingUris.add(uri)
+                        }
                     }
                     
-                    // Debounce: cancel previous job and schedule new one
-                    // This prevents rapid-fire refresh calls when multiple files change
                     debounceJob?.cancel()
                     debounceJob = coroutineScope.launch {
                         delay(DEBOUNCE_MS)
-                        val urisToProcess = pendingUris.toSet()
-                        pendingUris.clear()
+                        val urisToProcess = synchronized(pendingUris) {
+                            val snapshot = pendingUris.toSet()
+                            pendingUris.clear()
+                            snapshot
+                        }
                         onMediaChanged(urisToProcess)
                     }
                 }
             }
-            
-            // Register observer for both images and videos on external storage
-            val imagesUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            }
-            context.contentResolver.registerContentObserver(
-                imagesUri,
-                true, // notifyForDescendants
-                contentObserver!!
-            )
-            
-            val videosUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-            } else {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            context.contentResolver.registerContentObserver(
-                videosUri,
-                true, // notifyForDescendants
-                contentObserver!!
-            )
 
             val filesUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -97,11 +76,11 @@ class MediaContentObserver(
             }
             context.contentResolver.registerContentObserver(
                 filesUri,
-                true, // notifyForDescendants
+                true,
                 contentObserver!!
             )
             
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "MediaStore observer registered successfully")
+            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "MediaStore Files observer registered")
         } catch (e: Exception) {
             Log.e(TAG, "Error registering MediaStore observer", e)
         }

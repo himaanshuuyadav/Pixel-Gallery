@@ -33,70 +33,27 @@ fun PreviewsSettingScreen(
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     onBackClick: () -> Unit = {}
 ) {
-    var thumbnailQuality by remember { mutableStateOf("Standard") }
-    var cornerType by remember { mutableStateOf("Rounded") }
-    var badgeType by remember { mutableStateOf("Duration with icon") }
-    var showBadge by remember { mutableStateOf(true) }
-    var showCompletedDuration by remember { mutableStateOf(false) }
+    val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
+    val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
+    val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
+    val showBadge by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
+    val autoPlayVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
     var showQualityDialog by remember { mutableStateOf(false) }
     var showCornerTypeDialog by remember { mutableStateOf(false) }
     var badgeTypeExpanded by remember { mutableStateOf(false) }
-    var autoPlayVideos by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
-    
-    // Load preview settings
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.thumbnailQualityFlow.collect { quality ->
-                thumbnailQuality = quality
-            }
-        }
-    }
-    
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.cornerTypeFlow.collect { corner ->
-                cornerType = corner
-            }
-        }
-    }
-    
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.badgeTypeFlow.collect { badge ->
-                badgeType = badge
-            }
-        }
-    }
-    
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.showBadgeFlow.collect { show ->
-                showBadge = show
-            }
-        }
-    }
-    
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.showCompletedDurationFlow.collect { show ->
-                showCompletedDuration = show
-            }
-        }
-    }
-    
-    LaunchedEffect(Unit) {
-        scope.launch {
-            settingsDataStore.autoPlayGridVideosFlow.collect { autoPlay ->
-                autoPlayVideos = autoPlay
-            }
+
+    LaunchedEffect(showBadge) {
+        if (!showBadge) {
+            badgeTypeExpanded = false
         }
     }
     
     // Animate badge type expansion
     val badgeTypeRotation by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (badgeTypeExpanded) 180f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(300)
+        animationSpec = androidx.compose.animation.core.tween(300),
+        label = "badgeTypeRotation"
     )
     
     SubPageScaffold(
@@ -148,7 +105,6 @@ fun PreviewsSettingScreen(
                 iconUnicode = FontIcons.VideoLibrary,
                 checked = showBadge,
                 onCheckedChange = { 
-                    showBadge = it
                     scope.launch {
                         settingsDataStore.saveShowBadge(it)
                     }
@@ -161,8 +117,11 @@ fun PreviewsSettingScreen(
         item {
             Surface(
                 onClick = { if (showBadge) badgeTypeExpanded = !badgeTypeExpanded },
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                enabled = showBadge,
+                shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
+                ),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -182,13 +141,14 @@ fun PreviewsSettingScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Badge type",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = if (showBadge) MaterialTheme.colorScheme.onSurface
                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                         )
                         Text(
                             text = badgeType,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = if (showBadge) MaterialTheme.colorScheme.onSurfaceVariant
                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                         )
@@ -212,13 +172,12 @@ fun PreviewsSettingScreen(
                 enter = expandVertically(animationSpec = tween(300)) + fadeIn(),
                 exit = shrinkVertically(animationSpec = tween(300)) + fadeOut()
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     BadgeTypeExpandableOption(
                         label = "Duration with icon",
                         badgePreviewType = "Duration with icon",
                         isSelected = badgeType == "Duration with icon",
                         onClick = {
-                            badgeType = "Duration with icon"
                             scope.launch {
                                 settingsDataStore.saveBadgeType("Duration with icon")
                             }
@@ -230,7 +189,6 @@ fun PreviewsSettingScreen(
                         badgePreviewType = "Duration only",
                         isSelected = badgeType == "Duration only",
                         onClick = {
-                            badgeType = "Duration only"
                             scope.launch {
                                 settingsDataStore.saveBadgeType("Duration only")
                             }
@@ -242,7 +200,6 @@ fun PreviewsSettingScreen(
                         badgePreviewType = "Icon only",
                         isSelected = badgeType == "Icon only",
                         onClick = {
-                            badgeType = "Icon only"
                             scope.launch {
                                 settingsDataStore.saveBadgeType("Icon only")
                             }
@@ -261,7 +218,6 @@ fun PreviewsSettingScreen(
                 iconUnicode = FontIcons.PlayArrow,
                 checked = autoPlayVideos,
                 onCheckedChange = { 
-                    autoPlayVideos = it
                     scope.launch {
                         settingsDataStore.saveAutoPlayGridVideos(it)
                     }
@@ -269,35 +225,16 @@ fun PreviewsSettingScreen(
                 position = SettingPosition.BOTTOM
             )
         }
-        
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-        
-        // Duration toggle - ungrouped
-        item {
-            GroupedSettingToggle(
-                title = "Duration",
-                subtitle = "Show completed video duration",
-                iconUnicode = FontIcons.Timer,
-                checked = showCompletedDuration,
-                onCheckedChange = { 
-                    showCompletedDuration = it
-                    scope.launch {
-                        settingsDataStore.saveShowCompletedDuration(it)
-                    }
-                },
-                position = SettingPosition.SINGLE
-            )
-        }
     }
     
     // Quality selection dialog
     if (showQualityDialog) {
-        QualitySelectionBottomSheet(
-            currentQuality = thumbnailQuality,
-            onQualitySelected = { 
-                thumbnailQuality = it
+        SelectionBottomSheet(
+            title = "Thumbnail quality",
+            iconUnicode = FontIcons.Image,
+            options = listOf("Automatic", "Standard", "High"),
+            currentSelection = thumbnailQuality,
+            onOptionSelected = {
                 scope.launch {
                     settingsDataStore.saveThumbnailQuality(it)
                 }
@@ -309,10 +246,12 @@ fun PreviewsSettingScreen(
     
     // Corner type selection dialog
     if (showCornerTypeDialog) {
-        CornerTypeSelectionBottomSheet(
-            currentCornerType = cornerType,
-            onCornerTypeSelected = { 
-                cornerType = it
+        SelectionBottomSheet(
+            title = "Corner type",
+            iconUnicode = FontIcons.GridView,
+            options = listOf("Rounded", "Sharp"),
+            currentSelection = cornerType,
+            onOptionSelected = {
                 scope.launch {
                     settingsDataStore.saveCornerType(it)
                 }
@@ -320,218 +259,6 @@ fun PreviewsSettingScreen(
             },
             onDismiss = { showCornerTypeDialog = false }
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun QualitySelectionBottomSheet(
-    currentQuality: String,
-    onQualitySelected: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Box(
-                    modifier = Modifier
-                        .width(32.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
-    ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Icon at top
-                FontIcon(
-                    unicode = FontIcons.Image,
-                    contentDescription = null,
-                    size = 40.sp,
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Title
-                Text(
-                    text = "Thumbnail quality",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Quality options
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest
-                ) {
-                    Column {
-                        QualityOption(
-                            label = "Standard",
-                            isSelected = currentQuality == "Standard",
-                            onClick = { onQualitySelected("Standard") },
-                            position = SettingPosition.TOP
-                        )
-                        
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                        
-                        QualityOption(
-                            label = "High",
-                            isSelected = currentQuality == "High",
-                            onClick = { onQualitySelected("High") },
-                            position = SettingPosition.MIDDLE
-                        )
-                        
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                        
-                        QualityOption(
-                            label = "Automatic",
-                            isSelected = currentQuality == "Automatic",
-                            onClick = { onQualitySelected("Automatic") },
-                            position = SettingPosition.BOTTOM
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(32.dp))
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CornerTypeSelectionBottomSheet(
-    currentCornerType: String,
-    onCornerTypeSelected: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Box(
-                    modifier = Modifier
-                        .width(32.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
-    ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Icon at top
-                FontIcon(
-                    unicode = FontIcons.GridView,
-                    contentDescription = null,
-                    size = 40.sp,
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Title
-                Text(
-                    text = "Corner type",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Corner type options
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest
-                ) {
-                    Column {
-                        CornerTypeOption(
-                            label = "Rounded",
-                            isSelected = currentCornerType == "Rounded",
-                            onClick = { onCornerTypeSelected("Rounded") },
-                            position = SettingPosition.TOP
-                        )
-                        
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 56.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                        
-                        CornerTypeOption(
-                            label = "Sharp",
-                            isSelected = currentCornerType == "Sharp",
-                            onClick = { onCornerTypeSelected("Sharp") },
-                            position = SettingPosition.BOTTOM
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(24.dp))
-                
-                // Cancel button
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -544,12 +271,14 @@ private fun BadgeTypeExpandableOption(
     position: SettingPosition
 ) {
     val haptic = LocalHapticFeedback.current
-    val shape = when (position) {
-        SettingPosition.TOP -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
-        SettingPosition.MIDDLE -> RoundedCornerShape(8.dp)
-        SettingPosition.BOTTOM -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
-        else -> RoundedCornerShape(0.dp)
-    }
+    val shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+        when (position) {
+            SettingPosition.TOP -> com.prantiux.pixelgallery.ui.theme.ListItemPosition.TOP
+            SettingPosition.MIDDLE -> com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
+            SettingPosition.BOTTOM -> com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
+            SettingPosition.SINGLE -> com.prantiux.pixelgallery.ui.theme.ListItemPosition.SINGLE
+        }
+    )
 
     val handleSelect = {
         if (!isSelected) {
@@ -562,7 +291,7 @@ private fun BadgeTypeExpandableOption(
         onClick = handleSelect,
         shape = shape,
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -672,100 +401,6 @@ private fun BadgePreviewExpanded(badgeType: String) {
                     )
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun QualityOption(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    position: SettingPosition
-) {
-    val haptic = LocalHapticFeedback.current
-    val shape = when (position) {
-        SettingPosition.TOP -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-        SettingPosition.BOTTOM -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-        else -> RoundedCornerShape(0.dp)
-    }
-
-    val handleSelect = {
-        if (!isSelected) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        onClick()
-    }
-    
-    Surface(
-        onClick = handleSelect,
-        shape = shape,
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.surfaceContainerHighest
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RadioButton(
-                selected = isSelected,
-                onClick = handleSelect
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-private fun CornerTypeOption(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    position: SettingPosition
-) {
-    val haptic = LocalHapticFeedback.current
-    val shape = when (position) {
-        SettingPosition.TOP -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-        SettingPosition.BOTTOM -> RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-        else -> RoundedCornerShape(0.dp)
-    }
-
-    val handleSelect = {
-        if (!isSelected) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        onClick()
-    }
-    
-    Surface(
-        onClick = handleSelect,
-        shape = shape,
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.surfaceContainerHighest
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RadioButton(
-                selected = isSelected,
-                onClick = handleSelect
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }

@@ -13,11 +13,18 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+
+private val AutoMirroredGlyphs = setOf(
+    FontIcons.ArrowBack,
+    FontIcons.KeyboardArrowRight,
+    FontIcons.ChevronRight
+)
 
 /**
  * Reusable Font Icon Composable
@@ -30,6 +37,8 @@ import androidx.compose.ui.unit.sp
  * @param size Size of the icon in sp (default: 24.sp)
  * @param tint Color to tint the icon (default: LocalContentColor)
  * @param filled Whether to use filled variant (default: false)
+ * @param autoMirror Whether to flip horizontally in RTL layouts (defaults to true for directional glyphs)
+ * @param allowFontScaling Whether to scale with the system font scale (default: false to protect fixed icon chrome)
  */
 @Composable
 fun FontIcon(
@@ -38,12 +47,28 @@ fun FontIcon(
     modifier: Modifier = Modifier,
     size: TextUnit = 24.sp,
     tint: Color = LocalContentColor.current,
-    filled: Boolean = false
+    filled: Boolean = false,
+    autoMirror: Boolean = unicode in AutoMirroredGlyphs,
+    allowFontScaling: Boolean = false
 ) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val effectiveSize = if (!allowFontScaling && size.isSp && density.fontScale > 0f) {
+        (size.value / density.fontScale).sp
+    } else {
+        size
+    }
+    val shouldMirror = autoMirror && layoutDirection == LayoutDirection.Rtl
+
     // To match standard Icon behavior, we center the text inside a Box
     // of a fixed size, and strip out intrinsic font padding.
     Box(
         modifier = modifier
+            .graphicsLayer {
+                if (shouldMirror) {
+                    scaleX = -1f
+                }
+            }
             .then(
                 if (contentDescription != null) {
                     Modifier.semantics {
@@ -58,11 +83,11 @@ fun FontIcon(
         Text(
             text = unicode,
             fontFamily = if (filled) MaterialSymbolsRoundedFilled else MaterialSymbolsRounded,
-            fontSize = size,
+            fontSize = effectiveSize,
             color = tint,
             style = LocalTextStyle.current.merge(
                 TextStyle(
-                    lineHeight = size,
+                    lineHeight = effectiveSize,
                     letterSpacing = 0.sp,
                     platformStyle = PlatformTextStyle(
                         includeFontPadding = false

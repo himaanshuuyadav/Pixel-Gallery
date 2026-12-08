@@ -17,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import com.prantiux.pixelgallery.BuildConfig
 import com.prantiux.pixelgallery.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,8 +41,13 @@ fun AboutSettings(
 ) {
     val context = LocalContext.current
     
-    // In a real app you'd get this from BuildConfig, using a fallback for now.
-    val versionName = "1.0.0" 
+    val versionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (e: Exception) {
+            "1.0"
+        }
+    }
     
     var developerModeEnabled by remember { mutableStateOf(false) }
 
@@ -48,59 +55,69 @@ fun AboutSettings(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        CategoryHeader("About", topPadding = 0.dp)
+        CategoryHeader(stringResource(R.string.about), topPadding = 0.dp)
 
         AppInfoCard(
             versionName = versionName,
             developerModeEnabled = developerModeEnabled,
             onDeveloperModeChange = { developerModeEnabled = it },
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 8.dp, bottomEnd = 8.dp)
+            shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                com.prantiux.pixelgallery.ui.theme.ListItemPosition.TOP
+            )
         )
 
         DeveloperCard(
             name = "Prantiux",
             onGithubClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/himaanshuuyadav"))
-                context.startActivity(intent)
+                openExternalUrl(context, "https://github.com/himaanshuuyadav")
             },
             onWebsiteClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
-                context.startActivity(intent)
+                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery")
             },
             onChatClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://whatsapp.com"))
-                context.startActivity(intent)
+                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery/issues")
             },
-            shape = RoundedCornerShape(8.dp)
+            shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
+            )
         )
 
         AboutActionCard(
-            title = "Check for updates",
-            subtitle = "App is up to date",
+            title = stringResource(R.string.check_for_updates),
+            subtitle = stringResource(R.string.check_for_updates_subtitle),
             iconUnicode = FontIcons.Refresh,
-            shape = RoundedCornerShape(8.dp),
+            shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
+            ),
             onClick = {
-                Toast.makeText(context, "Checking for updates...", Toast.LENGTH_SHORT).show()
+                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery/releases")
             }
         )
 
         AboutActionCard(
-            title = "View repository",
-            subtitle = "Source code on GitHub",
-            iconUnicode = FontIcons.Settings,
-            shape = if (developerModeEnabled) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+            title = stringResource(R.string.view_repository),
+            subtitle = stringResource(R.string.view_repository_subtitle),
+            iconUnicode = FontIcons.Code,
+            shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                if (BuildConfig.DEBUG && developerModeEnabled) {
+                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
+                } else {
+                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
+                }
+            ),
             onClick = {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/himaanshuuyadav/Pixel-Gallery"))
-                context.startActivity(intent)
+                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery")
             }
         )
 
-        if (developerModeEnabled) {
+        if (BuildConfig.DEBUG && developerModeEnabled) {
             AboutActionCard(
                 title = "Debug",
                 subtitle = "Developer tools",
-                iconUnicode = FontIcons.Settings,
-                shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 24.dp, bottomEnd = 24.dp),
+                iconUnicode = FontIcons.BugReport,
+                shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
+                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
+                ),
                 onClick = onNavigateToDebug
             )
         }
@@ -122,20 +139,26 @@ fun AppInfoCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable {
-                clickCount++
-                if (!developerModeEnabled) {
-                    if (clickCount >= 3) {
-                        onDeveloperModeChange(true)
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        Toast.makeText(context, "Developer mode enabled!", Toast.LENGTH_SHORT).show()
-                        clickCount = 0
-                    } else {
-                        val remaining = 3 - clickCount
-                        Toast.makeText(context, "Tap $remaining more times for Developer Mode", Toast.LENGTH_SHORT).show()
+            .then(
+                if (BuildConfig.DEBUG) {
+                    Modifier.clickable {
+                        clickCount++
+                        if (!developerModeEnabled) {
+                            if (clickCount >= 3) {
+                                onDeveloperModeChange(true)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                Toast.makeText(context, "Developer mode enabled!", Toast.LENGTH_SHORT).show()
+                                clickCount = 0
+                            } else {
+                                val remaining = 3 - clickCount
+                                Toast.makeText(context, "Tap $remaining more times for Developer Mode", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
+                } else {
+                    Modifier
                 }
-            },
+            ),
         shape = shape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -238,17 +261,17 @@ fun DeveloperCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 QuickLinkButton(
-                    iconUnicode = FontIcons.Settings, // Placeholder for Code/Github
+                    iconUnicode = FontIcons.Code,
                     shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp),
                     onClick = onGithubClick
                 )
                 QuickLinkButton(
-                    iconUnicode = FontIcons.Info, // Placeholder for Website/Language
+                    iconUnicode = FontIcons.Language,
                     shape = RoundedCornerShape(6.dp),
                     onClick = onWebsiteClick
                 )
                 QuickLinkButton(
-                    iconUnicode = FontIcons.Feedback, // Placeholder for Chat
+                    iconUnicode = FontIcons.Chat,
                     shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp, topStart = 6.dp, bottomStart = 6.dp),
                     onClick = onChatClick
                 )
@@ -338,7 +361,7 @@ private fun QuickLinkButton(
         color = MaterialTheme.colorScheme.surface,
         interactionSource = interactionSource,
         modifier = Modifier
-            .size(width = 44.dp, height = 40.dp)
+            .size(width = 48.dp, height = 48.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -352,5 +375,16 @@ private fun QuickLinkButton(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+private fun openExternalUrl(context: android.content.Context, url: String) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        Toast.makeText(context, "No browser app found to open link", Toast.LENGTH_SHORT).show()
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
     }
 }

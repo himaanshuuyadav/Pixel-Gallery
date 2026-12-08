@@ -1,7 +1,13 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 package com.prantiux.pixelgallery.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
@@ -29,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import androidx.compose.ui.res.stringResource
+import com.prantiux.pixelgallery.R
 
 /**
  * Screen showing all albums in a grid layout
@@ -40,14 +48,23 @@ fun AllAlbumsScreen(
     viewModel: com.prantiux.pixelgallery.viewmodel.MediaViewModel,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settingsDataStore = remember(context) { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
+    val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
+    val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
+    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
+    val hideEmptyAlbums by settingsDataStore.hideEmptyAlbumsFlow.collectAsState(initial = false)
+    
     // UNFILTERED: Use allCategorizedAlbumsFlow (not affected by Photos View Settings filter)
     // All Albums screen must show ALL albums regardless of Photos tab selection
     val categorizedAlbums by viewModel.allCategorizedAlbumsFlow.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val smartAlbumThumbnailCache = viewModel.smartAlbumThumbnailCache
     
-    val allAlbums = remember(categorizedAlbums) {
-        categorizedAlbums.mainAlbums + categorizedAlbums.otherAlbums
+    val allAlbums = remember(categorizedAlbums, hiddenAlbums, hideEmptyAlbums) {
+        (categorizedAlbums.mainAlbums + categorizedAlbums.otherAlbums)
+            .filterNot { it.id in hiddenAlbums || (hideEmptyAlbums && it.itemCount <= 0) }
     }
     
     var albumActionsSheet by remember { mutableStateOf<com.prantiux.pixelgallery.model.Album?>(null) }
@@ -56,7 +73,7 @@ fun AllAlbumsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         SubPageScaffoldGrid(
-            title = "All Albums",
+            title = stringResource(R.string.all_albums),
             subtitle = if (allAlbums.isEmpty()) null else "${allAlbums.size} ${if (allAlbums.size == 1) "album" else "albums"}",
             onNavigateBack = onNavigateBack,
             columns = 2,
@@ -64,7 +81,7 @@ fun AllAlbumsScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (isLoading) {
+            if (isLoading && allAlbums.isEmpty()) {
                 items(12) {
                     Box(
                         modifier = Modifier
@@ -79,11 +96,12 @@ fun AllAlbumsScreen(
                         icon = FontIcons.Folder,
                         title = "No albums found",
                         subtitle = "Albums created by apps or folders will appear here.",
+                        variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.ALBUMS,
                         modifier = Modifier.padding(vertical = 64.dp)
                     )
                 }
             } else {
-                items(allAlbums.size) { index ->
+                items(allAlbums.size, key = { allAlbums[it].id }) { index ->
                     val album = allAlbums[index]
                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
@@ -101,7 +119,15 @@ fun AllAlbumsScreen(
                         onMenuClick = {
                             albumActionsSheet = album
                         },
-                        albumIndex = index
+                        albumIndex = index,
+                        isFavorite = album.id in favoriteAlbums,
+                        isExiting = album.id in exitingIds,
+                        modifier = Modifier.animateItem(
+                            placementSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
                     )
                 }
             }
@@ -111,7 +137,25 @@ fun AllAlbumsScreen(
         albumActionsSheet?.let { album ->
             AlbumActionsBottomSheet(
                 album = album,
-                onDismiss = { albumActionsSheet = null }
+                onDismiss = { albumActionsSheet = null },
+                isFavorite = album.id in favoriteAlbums,
+                isHidden = album.id in hiddenAlbums,
+                isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                onAddToFavourite = {
+                    viewModel.toggleFavoriteAlbum(album.id)
+                },
+                onHideAlbum = {
+                    viewModel.hideAlbum(album.id, album.name)
+                },
+                onToggleShowInPhotosTab = {
+                    viewModel.toggleShowInPhotosTab(album.id)
+                },
+                onLoadDetails = {
+                    viewModel.getAlbumDetails(album.id)
+                },
+                onDeleteAlbum = {
+                    viewModel.deleteAlbum(context, album.id, skipConfirmation = true)
+                }
             )
         }
     }
@@ -125,7 +169,10 @@ fun AlbumSimpleCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMenuClick: () -> Unit,
-    albumIndex: Int
+    albumIndex: Int,
+    isFavorite: Boolean = false,
+    isExiting: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     val countBadgeShape = when (albumIndex % 4) {
         0 -> MaterialShapes.Clover8Leaf.toShape()
@@ -135,10 +182,25 @@ fun AlbumSimpleCard(
     }
 
     val thumbnailUri = cachedThumbnailUri ?: album.coverUri
+    val exitScale by animateFloatAsState(
+        targetValue = if (isExiting) 0.8f else 1f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "all_album_exit_scale"
+    )
+    val exitAlpha by animateFloatAsState(
+        targetValue = if (isExiting) 0f else 1f,
+        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
+        label = "all_album_exit_alpha"
+    )
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = exitScale
+                scaleY = exitScale
+                alpha = exitAlpha
+            }
             .bounceClick()
             .combinedClickable(
                 onClick = onClick,
@@ -174,31 +236,56 @@ fun AlbumSimpleCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        strokeWidth = 2.dp
+                    FontIcon(
+                        unicode = FontIcons.Folder,
+                        contentDescription = null,
+                        size = 32.sp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     )
                 }
             }
             
-            // Three dots menu button
-            Surface(
+            // Three dots menu button (48.dp touch target wrapping compact visual badge)
+            IconButton(
                 onClick = onMenuClick,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .size(28.dp)
+                    .size(48.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    FontIcon(
-                        unicode = FontIcons.MoreVert,
-                        contentDescription = "Album actions",
-                        size = 18.sp,
-                        tint = Color.White
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FontIcon(
+                            unicode = FontIcons.MoreVert,
+                            contentDescription = stringResource(R.string.album_actions_cd),
+                            size = 18.sp,
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            if (isFavorite) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(9.dp)
+                        .size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FontIcon(
+                            unicode = FontIcons.Favorite,
+                            contentDescription = stringResource(R.string.favourite_album_cd),
+                            size = 15.sp,
+                            tint = MaterialTheme.colorScheme.primary,
+                            filled = true
+                        )
+                    }
                 }
             }
         }
@@ -235,11 +322,15 @@ fun AlbumSimpleCard(
                 Spacer(modifier = Modifier.width(8.dp))
 
                 Surface(
-                    modifier = Modifier.size(28.dp),
-                    shape = countBadgeShape,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp),
+                    shape = if (album.itemCount >= 100) CircleShape else countBadgeShape,
                     color = MaterialTheme.colorScheme.primaryContainer
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = if (album.itemCount >= 100) 8.dp else 4.dp)
+                    ) {
                         Text(
                             text = album.itemCount.toString(),
                             style = MaterialTheme.typography.labelSmall,

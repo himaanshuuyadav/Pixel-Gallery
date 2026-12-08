@@ -16,10 +16,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
-import com.prantiux.pixelgallery.data.AlbumRepository
 import com.prantiux.pixelgallery.data.SettingsDataStore
 import com.prantiux.pixelgallery.model.Album
+import com.prantiux.pixelgallery.ui.components.EmptyStateVariant
+import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import com.prantiux.pixelgallery.ui.components.SubPageScaffold
+import com.prantiux.pixelgallery.ui.icons.FontIcons
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -32,10 +35,13 @@ fun GalleryViewSettingScreen(
     // SETTINGS: Use UNFILTERED album list (not affected by Photos View album selection)
     // allCategorizedAlbumsFlow shows ALL albums regardless of _selectedAlbums state
     val categorizedAlbums by viewModel.allCategorizedAlbumsFlow.collectAsState()
+    val albumsLoaded by viewModel.albumsLoaded.collectAsState()
+    val hiddenAlbumIds by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
     val isLoading by viewModel.isLoading.collectAsState()
     
-    val albums = remember(categorizedAlbums) {
-        categorizedAlbums.mainAlbums + categorizedAlbums.otherAlbums
+    val albums = remember(categorizedAlbums, hiddenAlbumIds) {
+        (categorizedAlbums.mainAlbums + categorizedAlbums.otherAlbums)
+            .filterNot { it.id in hiddenAlbumIds }
     }
     
     var selectedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -66,23 +72,23 @@ fun GalleryViewSettingScreen(
         }
     }
     
-    // Load saved selections and initialize defaults
+    // Load saved selections and initialize defaults only if never configured
     LaunchedEffect(albums) {
-        // Wait until albums are loaded
-        if (albums.isNotEmpty() && !isInitialized) {
-            scope.launch {
-                settingsDataStore.selectedAlbumsFlow.collect { saved ->
-                    if (!isInitialized) {
-                        if (saved.isEmpty()) {
-                            // First time - select all albums by default
-                            selectedAlbums = albums.map { it.id }.toSet()
-                            settingsDataStore.saveSelectedAlbums(selectedAlbums)
-                        } else {
-                            selectedAlbums = saved
-                        }
-                        isInitialized = true
-                    }
+        if (albums.isNotEmpty()) {
+            combine(
+                settingsDataStore.selectedAlbumsFlow,
+                settingsDataStore.selectedAlbumsInitializedFlow
+            ) { saved, initialized ->
+                saved to initialized
+            }.collect { (saved, initialized) ->
+                if (!initialized && saved.isEmpty() && !isInitialized) {
+                    val allIds = albums.map { it.id }.toSet()
+                    selectedAlbums = allIds
+                    settingsDataStore.saveSelectedAlbums(allIds)
+                } else {
+                    selectedAlbums = saved
                 }
+                isInitialized = true
             }
         }
     }
@@ -92,7 +98,7 @@ fun GalleryViewSettingScreen(
         subtitle = "Choose folder to show in main Photos tab",
         onNavigateBack = onBackClick
     ) {
-        if (isLoading) {
+        if ((isLoading || !albumsLoaded) && albums.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -101,6 +107,22 @@ fun GalleryViewSettingScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator()
+                }
+            }
+        } else if (albums.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillParentMaxHeight(0.7f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PremiumEmptyState(
+                        icon = FontIcons.Folder,
+                        title = "No albums found yet",
+                        subtitle = "Folders will appear here once photos or videos are indexed.",
+                        variant = EmptyStateVariant.ALBUMS
+                    )
                 }
             }
         } else {
@@ -240,8 +262,16 @@ private fun AlbumCheckboxCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Thumbnail instead of icon
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val thumbnailRequest = remember(album.coverUri, context) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(album.coverUri)
+                    .size(160)
+                    .crossfade(150)
+                    .build()
+            }
             Image(
-                painter = rememberAsyncImagePainter(album.coverUri),
+                painter = rememberAsyncImagePainter(thumbnailRequest),
                 contentDescription = null,
                 modifier = Modifier
                     .size(40.dp)
@@ -266,14 +296,12 @@ private fun AlbumCheckboxCard(
                 )
             }
             
-            // Checkbox
-            Checkbox(
+            Spacer(modifier = Modifier.width(12.dp))
+
+            // Consistent settings toggle with check & cross thumb icons
+            ExpressiveSwitch(
                 checked = isChecked,
-                onCheckedChange = { handleCheckedChange(it) },
-                colors = CheckboxDefaults.colors(
-                    checkedColor = MaterialTheme.colorScheme.primary,
-                    uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                onCheckedChange = { handleCheckedChange(it) }
             )
         }
     }

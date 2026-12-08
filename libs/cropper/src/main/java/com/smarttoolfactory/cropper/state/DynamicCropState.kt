@@ -177,7 +177,7 @@ class DynamicCropState internal constructor(
 
     private fun getAspectRatio(): Float {
         return if (aspectRatio == AspectRatio.Original) {
-            imageSize.width / imageSize.height.toFloat()
+            if (imageSize.height > 0) imageSize.width / imageSize.height.toFloat() else 1f
         } else {
             aspectRatio.value
         }
@@ -385,13 +385,13 @@ class DynamicCropState internal constructor(
 
     override suspend fun onGestureEnd(onBoundsCalculated: () -> Unit) {
 
-        if (touchRegion == TouchRegion.None || gestureInvoked) {
+        if (touchRegion == TouchRegion.None && !gestureInvoked) {
 
             // Gesture end might be called after second tap and we don't want to fling
             // or animate back to valid bounds when doubled tapped
             if (!doubleTapped) {
 
-                if (pannable && fling && !gestureInvoked && zoom > 1) {
+                if (pannable && fling && zoom > 1) {
                     fling {
                         // We get target value on start instead of updating bounds after
                         // gesture has finished
@@ -399,6 +399,7 @@ class DynamicCropState internal constructor(
                         onBoundsCalculated()
                     }
                 } else {
+                    drawAreaRect = updateImageDrawRectFromTransformation()
                     onBoundsCalculated()
                 }
 
@@ -541,87 +542,88 @@ class DynamicCropState internal constructor(
         // rectangle doesn’t “jump” when starting the gesture.
         val screenPositionX = (position.x + distanceToEdgeFromTouch.x).coerceIn(drawAreaRect.left, drawAreaRect.right)
         val screenPositionY = (position.y + distanceToEdgeFromTouch.y).coerceIn(drawAreaRect.top, drawAreaRect.bottom)
+        val safeAspect = aspectRatio.coerceAtLeast(0.01f)
+        val safeMinW = maxOf(minDimension.width.toFloat(), minDimension.height.toFloat() * safeAspect)
 
         return when (touchRegion) {
-            // --- Corner Cases (existing behavior) ---
             TouchRegion.TopLeft -> {
-                val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
-                val top = if (fixedAspectRatio) {
-                    // For fixed aspect ratio, calculate the height based on the new width.
-                    val width = rectTemp.right - left
-                    val height = width / aspectRatio
-                    rectTemp.bottom - height
+                if (fixedAspectRatio) {
+                    val maxW = minOf(rectTemp.right - drawAreaRect.left, (rectTemp.bottom - drawAreaRect.top) * safeAspect)
+                    val width = (rectTemp.right - screenPositionX).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val height = width / safeAspect
+                    Rect(
+                        left = rectTemp.right - width,
+                        top = rectTemp.bottom - height,
+                        right = rectTemp.right,
+                        bottom = rectTemp.bottom
+                    )
                 } else {
-                    screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
+                    val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
+                    val top = screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
+                    Rect(left = left, top = top, right = rectTemp.right, bottom = rectTemp.bottom)
                 }
-                Rect(
-                    left = left,
-                    top = top,
-                    right = rectTemp.right,
-                    bottom = rectTemp.bottom
-                )
             }
             TouchRegion.TopRight -> {
-                val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
-                val top = if (fixedAspectRatio) {
-                    val width = right - rectTemp.left
-                    val height = width / aspectRatio
-                    rectTemp.bottom - height
+                if (fixedAspectRatio) {
+                    val maxW = minOf(drawAreaRect.right - rectTemp.left, (rectTemp.bottom - drawAreaRect.top) * safeAspect)
+                    val width = (screenPositionX - rectTemp.left).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val height = width / safeAspect
+                    Rect(
+                        left = rectTemp.left,
+                        top = rectTemp.bottom - height,
+                        right = rectTemp.left + width,
+                        bottom = rectTemp.bottom
+                    )
                 } else {
-                    screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
+                    val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
+                    val top = screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
+                    Rect(left = rectTemp.left, top = top, right = right, bottom = rectTemp.bottom)
                 }
-                Rect(
-                    left = rectTemp.left,
-                    top = top,
-                    right = right,
-                    bottom = rectTemp.bottom
-                )
             }
             TouchRegion.BottomLeft -> {
-                val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
-                val bottom = if (fixedAspectRatio) {
-                    val width = rectTemp.right - left
-                    val height = width / aspectRatio
-                    rectTemp.top + height
+                if (fixedAspectRatio) {
+                    val maxW = minOf(rectTemp.right - drawAreaRect.left, (drawAreaRect.bottom - rectTemp.top) * safeAspect)
+                    val width = (rectTemp.right - screenPositionX).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val height = width / safeAspect
+                    Rect(
+                        left = rectTemp.right - width,
+                        top = rectTemp.top,
+                        right = rectTemp.right,
+                        bottom = rectTemp.top + height
+                    )
                 } else {
-                    screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
+                    val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
+                    val bottom = screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
+                    Rect(left = left, top = rectTemp.top, right = rectTemp.right, bottom = bottom)
                 }
-                Rect(
-                    left = left,
-                    top = rectTemp.top,
-                    right = rectTemp.right,
-                    bottom = bottom
-                )
             }
             TouchRegion.BottomRight -> {
-                val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
-                val bottom = if (fixedAspectRatio) {
-                    val width = right - rectTemp.left
-                    val height = width / aspectRatio
-                    rectTemp.top + height
+                if (fixedAspectRatio) {
+                    val maxW = minOf(drawAreaRect.right - rectTemp.left, (drawAreaRect.bottom - rectTemp.top) * safeAspect)
+                    val width = (screenPositionX - rectTemp.left).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val height = width / safeAspect
+                    Rect(
+                        left = rectTemp.left,
+                        top = rectTemp.top,
+                        right = rectTemp.left + width,
+                        bottom = rectTemp.top + height
+                    )
                 } else {
-                    screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
+                    val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
+                    val bottom = screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
+                    Rect(left = rectTemp.left, top = rectTemp.top, right = right, bottom = bottom)
                 }
-                Rect(
-                    left = rectTemp.left,
-                    top = rectTemp.top,
-                    right = right,
-                    bottom = bottom
-                )
             }
 
-            // --- New Edge Cases ---
             TouchRegion.TopEdge -> {
                 if (fixedAspectRatio) {
-                    // Anchor the bottom edge; calculate new height from the new top.
-                    val top = screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
-                    val newHeight = rectTemp.bottom - top
-                    val newWidth = newHeight * aspectRatio
-                    // Center horizontally relative to the original rectangle.
                     val centerX = rectTemp.center.x
-                    val left = centerX - newWidth / 2
-                    val right = centerX + newWidth / 2
-                    Rect(left, top, right, rectTemp.bottom)
+                    val safeMinH = safeMinW / safeAspect
+                    val maxHalfW = minOf(centerX - drawAreaRect.left, drawAreaRect.right - centerX).coerceAtLeast(0f)
+                    val maxH = minOf(rectTemp.bottom - drawAreaRect.top, (2f * maxHalfW) / safeAspect)
+                    val newHeight = (rectTemp.bottom - screenPositionY).coerceIn(safeMinH, maxOf(safeMinH, maxH))
+                    val newWidth = newHeight * safeAspect
+                    Rect(centerX - newWidth / 2f, rectTemp.bottom - newHeight, centerX + newWidth / 2f, rectTemp.bottom)
                 } else {
                     val top = screenPositionY.coerceAtMost(rectTemp.bottom - minDimension.height)
                     Rect(rectTemp.left, top, rectTemp.right, rectTemp.bottom)
@@ -629,14 +631,13 @@ class DynamicCropState internal constructor(
             }
             TouchRegion.BottomEdge -> {
                 if (fixedAspectRatio) {
-                    // Anchor the top edge; calculate new height from the new bottom.
-                    val bottom = screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
-                    val newHeight = bottom - rectTemp.top
-                    val newWidth = newHeight * aspectRatio
                     val centerX = rectTemp.center.x
-                    val left = centerX - newWidth / 2
-                    val right = centerX + newWidth / 2
-                    Rect(left, rectTemp.top, right, bottom)
+                    val safeMinH = safeMinW / safeAspect
+                    val maxHalfW = minOf(centerX - drawAreaRect.left, drawAreaRect.right - centerX).coerceAtLeast(0f)
+                    val maxH = minOf(drawAreaRect.bottom - rectTemp.top, (2f * maxHalfW) / safeAspect)
+                    val newHeight = (screenPositionY - rectTemp.top).coerceIn(safeMinH, maxOf(safeMinH, maxH))
+                    val newWidth = newHeight * safeAspect
+                    Rect(centerX - newWidth / 2f, rectTemp.top, centerX + newWidth / 2f, rectTemp.top + newHeight)
                 } else {
                     val bottom = screenPositionY.coerceAtLeast(rectTemp.top + minDimension.height)
                     Rect(rectTemp.left, rectTemp.top, rectTemp.right, bottom)
@@ -644,14 +645,12 @@ class DynamicCropState internal constructor(
             }
             TouchRegion.LeftEdge -> {
                 if (fixedAspectRatio) {
-                    // Anchor the right edge; calculate new width from the new left.
-                    val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
-                    val newWidth = rectTemp.right - left
-                    val newHeight = newWidth / aspectRatio
                     val centerY = rectTemp.center.y
-                    val top = centerY - newHeight / 2
-                    val bottom = centerY + newHeight / 2
-                    Rect(left, top, rectTemp.right, bottom)
+                    val maxHalfH = minOf(centerY - drawAreaRect.top, drawAreaRect.bottom - centerY).coerceAtLeast(0f)
+                    val maxW = minOf(rectTemp.right - drawAreaRect.left, 2f * maxHalfH * safeAspect)
+                    val newWidth = (rectTemp.right - screenPositionX).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val newHeight = newWidth / safeAspect
+                    Rect(rectTemp.right - newWidth, centerY - newHeight / 2f, rectTemp.right, centerY + newHeight / 2f)
                 } else {
                     val left = screenPositionX.coerceAtMost(rectTemp.right - minDimension.width)
                     Rect(left, rectTemp.top, rectTemp.right, rectTemp.bottom)
@@ -659,14 +658,12 @@ class DynamicCropState internal constructor(
             }
             TouchRegion.RightEdge -> {
                 if (fixedAspectRatio) {
-                    // Anchor the left edge; calculate new width from the new right.
-                    val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
-                    val newWidth = right - rectTemp.left
-                    val newHeight = newWidth / aspectRatio
                     val centerY = rectTemp.center.y
-                    val top = centerY - newHeight / 2
-                    val bottom = centerY + newHeight / 2
-                    Rect(rectTemp.left, top, right, bottom)
+                    val maxHalfH = minOf(centerY - drawAreaRect.top, drawAreaRect.bottom - centerY).coerceAtLeast(0f)
+                    val maxW = minOf(drawAreaRect.right - rectTemp.left, 2f * maxHalfH * safeAspect)
+                    val newWidth = (screenPositionX - rectTemp.left).coerceIn(safeMinW, maxOf(safeMinW, maxW))
+                    val newHeight = newWidth / safeAspect
+                    Rect(rectTemp.left, centerY - newHeight / 2f, rectTemp.left + newWidth, centerY + newHeight / 2f)
                 } else {
                     val right = screenPositionX.coerceAtLeast(rectTemp.left + minDimension.width)
                     Rect(rectTemp.left, rectTemp.top, right, rectTemp.bottom)

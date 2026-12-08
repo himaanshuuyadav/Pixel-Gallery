@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -30,8 +31,17 @@ interface FavoriteDao {
     @Query("DELETE FROM favorites WHERE mediaId = :mediaId")
     suspend fun removeFavorite(mediaId: Long)
 
+    @Query("SELECT COUNT(*) FROM favorites")
+    fun getFavoriteCountFlow(): Flow<Int>
+
     @Query("DELETE FROM favorites WHERE mediaId IN (:mediaIds)")
     suspend fun removeFavorites(mediaIds: List<Long>)
+
+    @Transaction
+    suspend fun removeFavoritesChunked(mediaIds: List<Long>) {
+        if (mediaIds.isEmpty()) return
+        mediaIds.chunked(900).forEach { removeFavorites(it) }
+    }
     
     @Query("DELETE FROM favorites")
     suspend fun clearAllFavorites()

@@ -32,6 +32,9 @@ internal fun getScaledBitmapRect(
     bitmapWidth: Int,
     bitmapHeight: Int
 ): IntRect {
+    if (imageWidth <= 0f || imageHeight <= 0f || boxWidth <= 0 || boxHeight <= 0) {
+        return IntRect.Zero
+    }
     // Get scale of box to width of the image
     // We need a rect that contains Bitmap bounds to pass if any child requires it
     // For a image with 100x100 px with 300x400 px container and image with crop 400x400px

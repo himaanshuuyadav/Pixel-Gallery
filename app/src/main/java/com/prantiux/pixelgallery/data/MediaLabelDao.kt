@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -27,8 +28,11 @@ interface MediaLabelDao {
      * Search for media by label using LIKE query
      * Query is case-insensitive and matches partial labels
      */
-    @Query("SELECT * FROM media_labels WHERE labels LIKE '%' || :query || '%'")
+    @Query("SELECT ml.* FROM media_labels ml INNER JOIN media m ON ml.mediaId = m.id WHERE ml.labels LIKE '%' || :query || '%'")
     suspend fun searchByLabel(query: String): List<MediaLabelEntity>
+
+    @Query("SELECT ml.* FROM media_labels ml INNER JOIN media m ON ml.mediaId = m.id WHERE (m.bucketId IS NULL OR m.bucketId NOT IN (:hiddenIds)) AND ml.labels LIKE '%' || :query || '%'")
+    suspend fun searchByLabelExcludingBuckets(query: String, hiddenIds: List<String>): List<MediaLabelEntity>
     
     /**
      * Get all media IDs that have been processed
@@ -57,6 +61,12 @@ interface MediaLabelDao {
 
     @Query("DELETE FROM media_labels WHERE mediaId IN (:mediaIds)")
     suspend fun deleteLabelsForMediaIds(mediaIds: List<Long>)
+
+    @Transaction
+    suspend fun deleteLabelsForMediaIdsChunked(mediaIds: List<Long>) {
+        if (mediaIds.isEmpty()) return
+        mediaIds.chunked(900).forEach { deleteLabelsForMediaIds(it) }
+    }
     
     /**
      * Clear all labels (for debugging)
@@ -71,8 +81,14 @@ interface MediaLabelDao {
     fun observeProcessedCount(): Flow<Int>
     
     /**
-     * Get all labeled media for smart album generation
+     * Get all labeled media for smart album generation (only for existing media)
      */
-    @Query("SELECT * FROM media_labels")
+    @Query("SELECT ml.* FROM media_labels ml INNER JOIN media m ON ml.mediaId = m.id")
     suspend fun getAllLabels(): List<MediaLabelEntity>
+
+    @Query("SELECT ml.* FROM media_labels ml INNER JOIN media m ON ml.mediaId = m.id WHERE m.bucketId IS NULL OR m.bucketId NOT IN (:hiddenIds)")
+    suspend fun getAllLabelsExcludingBuckets(hiddenIds: List<String>): List<MediaLabelEntity>
+
+    @Query("SELECT ml.* FROM media_labels ml INNER JOIN media m ON ml.mediaId = m.id")
+    fun observeAllLabels(): Flow<List<MediaLabelEntity>>
 }

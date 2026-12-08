@@ -672,19 +672,27 @@ abstract class CropState internal constructor(
         val maxAvailableHeight = if (safeDrawAreaHeight > 0) safeDrawAreaHeight.toFloat() else containerHeight
 
         if (aspectRatio == AspectRatio.Original) {
-            val imageAspectRatio = imageSize.width.toFloat() / imageSize.height.toFloat()
+            val imageAspectRatio = if (imageSize.height > 0) {
+                imageSize.width.toFloat() / imageSize.height.toFloat()
+            } else {
+                1f
+            }
 
             // Maximum width and height overlay rectangle can be measured with
-            val overlayWidthMax = drawAreaWidth.coerceAtMost(containerWidth * coefficient)
-            val overlayHeightMax =
-                (overlayWidthMax / imageAspectRatio).coerceAtMost(maxAvailableHeight * coefficient)
+            var width = drawAreaWidth.coerceAtMost(containerWidth * coefficient)
+            var height = width / imageAspectRatio
+            val maxHeight = maxAvailableHeight * coefficient
+            if (height > maxHeight) {
+                height = maxHeight
+                width = height * imageAspectRatio
+            }
 
-            val offsetX = (containerWidth - overlayWidthMax) / 2f
-            val offsetY = (containerHeight - overlayHeightMax) / 2f + offsetYPx
+            val offsetX = (containerWidth - width) / 2f
+            val offsetY = (containerHeight - height) / 2f + offsetYPx
 
             return Rect(
                 offset = Offset(offsetX, offsetY),
-                size = Size(overlayWidthMax, overlayHeightMax)
+                size = Size(width, height)
             )
         }
 

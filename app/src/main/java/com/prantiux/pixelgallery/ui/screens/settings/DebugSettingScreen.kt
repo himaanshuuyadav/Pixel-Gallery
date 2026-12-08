@@ -149,9 +149,11 @@ fun DebugSettingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (isComplete) "✅" else "🤖",
-                                style = MaterialTheme.typography.headlineSmall
+                            FontIcon(
+                                unicode = if (isComplete) FontIcons.CheckCircle else FontIcons.AutoFixHigh,
+                                contentDescription = null,
+                                size = 22.sp,
+                                tint = if (isComplete) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
@@ -279,9 +281,11 @@ fun DebugSettingScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "🧠",
-                                    style = MaterialTheme.typography.titleMedium
+                                FontIcon(
+                                    unicode = FontIcons.AutoFixHigh,
+                                    contentDescription = null,
+                                    size = 18.sp,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -306,9 +310,11 @@ fun DebugSettingScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (isComplete) "✅" else "📊",
-                                    style = MaterialTheme.typography.titleMedium
+                                FontIcon(
+                                    unicode = if (isComplete) FontIcons.CheckCircle else FontIcons.Info,
+                                    contentDescription = null,
+                                    size = 18.sp,
+                                    tint = if (isComplete) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -341,9 +347,11 @@ fun DebugSettingScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "⏰",
-                                        style = MaterialTheme.typography.titleMedium
+                                    FontIcon(
+                                        unicode = FontIcons.Timer,
+                                        contentDescription = null,
+                                        size = 18.sp,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
@@ -371,12 +379,23 @@ fun DebugSettingScreen(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.5f)
                         ) {
-                            Text(
-                                text = "💡 ML runs in background without affecting app performance",
+                            Row(
                                 modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FontIcon(
+                                    unicode = FontIcons.Info,
+                                    contentDescription = null,
+                                    size = 16.sp,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "ML runs in background without affecting app performance",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -553,9 +572,12 @@ fun DebugSettingScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "📍",
-                                    style = MaterialTheme.typography.headlineSmall
+                                FontIcon(
+                                    unicode = FontIcons.LocationOn,
+                                    contentDescription = null,
+                                    size = 22.sp,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    filled = true
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
@@ -601,9 +623,11 @@ fun DebugSettingScreen(
                             Row(
                                 verticalAlignment = Alignment.Top
                             ) {
-                                Text(
-                                    text = "🗺️",
-                                    style = MaterialTheme.typography.headlineSmall
+                                FontIcon(
+                                    unicode = FontIcons.Language,
+                                    contentDescription = null,
+                                    size = 22.sp,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {

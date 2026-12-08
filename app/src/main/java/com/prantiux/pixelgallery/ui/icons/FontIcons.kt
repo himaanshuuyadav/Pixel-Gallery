@@ -32,6 +32,9 @@ object FontIcons {
     const val SwapVert = "\ue8d5"
     const val DragHandle = "\ue25d"
     const val Numbers = "\uea39"
+    const val ArrowDropUp = "\ue5c7"
+    const val ArrowDropDown = "\ue5c5"
+    const val BackSpace = "\ue14a"
     
     // Media Controls
     const val PlayArrow = "\ue037"
@@ -48,6 +51,7 @@ object FontIcons {
     const val Screenshot = "\uf05e"
     const val Delete = "\ue872"
     const val DeleteSweep = "\ue16c"
+    const val DeleteForever = "\ue92b"
     const val Star = "\ue838"
     const val StarBorder = "\ue83a"
     const val Favorite = "\ue87d"         // filled heart
@@ -72,9 +76,10 @@ object FontIcons {
     
     // Appearance & Theme
     const val Palette = "\ue40a"
-    const val ColorLens = "\ue3ae"
+    const val ColorLens = "\ue3b7"
     const val Brightness2 = "\ue1a9"
     const val Brightness4 = "\ue1aa"
+    const val SettingsBrightness = "\ue20c"
     const val LightMode = "\ue518"
     const val DarkMode = "\ue51c"
     
@@ -129,6 +134,8 @@ object FontIcons {
     // Video & Audio
     const val VolumeOff = "\ue04f"
     const val VolumeUp = "\ue050"
+    const val MotionPhotosPaused = "\ue9c2"
+    const val MotionPhotosPlay = "\uf40b"
     
     // Actions & Menu
     const val MoreVert = "\ue5d4"
@@ -143,6 +150,7 @@ object FontIcons {
     const val Home = "\ue410"  // photo icon
     const val Person = "\uefb2"  // photo_library icon
     const val Edit = "\ue3c9"  // edit icon
+    const val Save = "\ue161"
     const val Crop = "\ue3be"
     const val Flip = "\ue3e8"
     const val Adjust = "\ue39e"
@@ -156,6 +164,11 @@ object FontIcons {
     const val LocationOn = "\ue0c8"  // location_on icon (filled pin)
     const val PushPin = "\uf10d"  // push_pin icon
     const val Tab = "\ue8d8"  // tab icon
+    const val Wallpaper = "\ue1bc"  // wallpaper icon
+    const val Code = "\ue86f"  // code / developer icon
+    const val Language = "\ue894"  // language / website icon
+    const val Chat = "\ue0b7"  // chat / community icon
+    const val BugReport = "\ue868"  // bug_report icon
     
     // Empty States
     const val SearchOff = "\uea76"

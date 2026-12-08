@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [FavoriteEntity::class, MediaLabelEntity::class, MediaEntity::class], 
     version = 7, 
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun favoriteDao(): FavoriteDao
@@ -21,7 +21,7 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
         
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Create media_labels table for ML-based search
                 db.execSQL("""
@@ -34,7 +34,7 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
         
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Add labelsWithConfidence column for confidence-based filtering
                 db.execSQL("""
@@ -44,7 +44,7 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
         
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Create media cache table
                 db.execSQL("""
@@ -67,7 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
         
-        private val MIGRATION_4_5 = object : Migration(4, 5) {
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Create individual indices for frequently accessed columns
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_media_dateAdded ON media(dateAdded)")
@@ -81,19 +81,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
         
-        private val MIGRATION_5_6 = object : Migration(5, 6) {
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `media` ADD COLUMN `dateGroupDay` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `media` ADD COLUMN `dateGroupMonth` TEXT NOT NULL DEFAULT ''")
             }
         }
         
-        private val MIGRATION_6_7 = object : Migration(6, 7) {
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Create composite index for album views (bucketId + dateAdded)
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_media_bucketId_dateAdded ON media(bucketId, dateAdded)")
             }
         }
+
+        internal val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7
+        )
         
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {

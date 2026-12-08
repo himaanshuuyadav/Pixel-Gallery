@@ -21,10 +21,26 @@ private const val GALLERY_PERF_TAG = "GalleryPerf"
 private const val MEDIASTORE_INITIAL_BATCH_SIZE = 100
 private const val MEDIASTORE_STREAM_BATCH_SIZE = 500
 
+data class MovedMediaUpdate(
+    val id: Long,
+    val bucketId: String,
+    val bucketName: String,
+    val path: String
+)
+
 // Result class for move operations
 data class MoveResult(
     val success: Boolean,
-    val message: String = ""
+    val message: String = "",
+    val updatedInPlace: List<MovedMediaUpdate> = emptyList(),
+    val copiedAndDeletedIds: List<Long> = emptyList(),
+    val failedItems: List<String> = emptyList()
+)
+
+data class DeleteAttemptResult(
+    val deletedUris: List<Uri>,
+    val allDeleted: Boolean,
+    val recoverableIntent: android.app.PendingIntent?
 )
 
 class MediaRepository(private val context: Context) {
@@ -420,6 +436,147 @@ class MediaRepository(private val context: Context) {
         return@withContext null
     }
 
+    suspend fun fetchMediaByIds(ids: Set<Long>): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = mutableListOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.BUCKET_ID,
+            MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Files.FileColumns.WIDTH,
+            MediaStore.Files.FileColumns.HEIGHT,
+            MediaStore.Video.Media.DURATION,
+            "datetaken"
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            projection.add(MediaStore.MediaColumns.DATA)
+        }
+
+        val results = ArrayList<MediaItem>(ids.size)
+        try {
+            ids.toList().chunked(900).forEach { idChunk ->
+                val inClause = idChunk.joinToString(",") { "?" }
+                val idSelection = "${MediaStore.Files.FileColumns._ID} IN ($inClause)"
+                val mediaTypeSelection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?)"
+                val visibilitySelection = when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                        "${MediaStore.MediaColumns.IS_TRASHED} = 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                        "${MediaStore.MediaColumns.IS_PENDING} = 0"
+                    }
+                    else -> null
+                }
+
+                val selection = if (visibilitySelection != null) {
+                    "$idSelection AND $mediaTypeSelection AND $visibilitySelection"
+                } else {
+                    "$idSelection AND $mediaTypeSelection"
+                }
+
+                val selectionArgs = (idChunk.map { it.toString() } + listOf(
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+                )).toTypedArray()
+
+                context.contentResolver.query(
+                    collection,
+                    projection.toTypedArray(),
+                    selection,
+                    selectionArgs,
+                    null
+                )?.use { c ->
+                    val idColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                    val nameColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                    val dateColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+                    val sizeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                    val mimeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+                    val bucketIdColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_ID)
+                    val bucketNameColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.BUCKET_DISPLAY_NAME)
+                    val mediaTypeColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    val widthColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.WIDTH)
+                    val heightColumn = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.HEIGHT)
+                    val durationColumn = c.getColumnIndex(MediaStore.Video.Media.DURATION)
+                    val dateTakenColumn = c.getColumnIndex("datetaken")
+                    val relativePathColumn = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    val dataColumn = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                    } else {
+                        -1
+                    }
+
+                    while (c.moveToNext()) {
+                        val id = c.getLong(idColumn)
+                        val name = c.getString(nameColumn) ?: ""
+                        val rawDateAdded = c.getLong(dateColumn)
+                        val dateTaken = if (dateTakenColumn >= 0) c.getLong(dateTakenColumn) else 0L
+                        val dateAdded = if (dateTaken > 0) dateTaken / 1000 else rawDateAdded
+                        val size = c.getLong(sizeColumn)
+                        val mimeType = c.getString(mimeColumn) ?: ""
+                        val bucketId = c.getString(bucketIdColumn) ?: "unknown"
+                        val bucketName = c.getString(bucketNameColumn) ?: "Unknown"
+                        val mediaType = c.getInt(mediaTypeColumn)
+                        val isVideo = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                        val width = c.getInt(widthColumn)
+                        val height = c.getInt(heightColumn)
+                        val duration = if (durationColumn >= 0 && isVideo) c.getLong(durationColumn) else 0L
+                        val relativePath = if (relativePathColumn >= 0) c.getString(relativePathColumn) else null
+                        val legacyPath = if (dataColumn >= 0) c.getString(dataColumn) else null
+                        val path = buildMediaPath(relativePath, legacyPath, name)
+
+                        val contentUri = if (isVideo) {
+                            val videoCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                            } else {
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            }
+                            ContentUris.withAppendedId(videoCollection, id)
+                        } else {
+                            val imageCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                            } else {
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            }
+                            ContentUris.withAppendedId(imageCollection, id)
+                        }
+
+                        results.add(
+                            MediaItem(
+                                id = id,
+                                uri = contentUri,
+                                displayName = name,
+                                dateAdded = dateAdded,
+                                size = size,
+                                mimeType = mimeType,
+                                bucketId = bucketId,
+                                bucketName = bucketName,
+                                isVideo = isVideo,
+                                duration = duration,
+                                width = width,
+                                height = height,
+                                path = path,
+                                latitude = null,
+                                longitude = null
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("MediaRepository", "Error fetching media by IDs", e)
+        }
+        results
+    }
+
+
     /**
      * Extract GPS coordinates from image EXIF data
      * MediaStore GPS columns are deprecated and return null on Android 10+
@@ -784,12 +941,45 @@ class MediaRepository(private val context: Context) {
         }
     }
 
-    // Delete items silently without system dialog (Requires MANAGE_MEDIA on API 30+)
+    // Restore trashed items silently without system dialog (Requires MANAGE_MEDIA on API 31+)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    suspend fun untrashMediaItemsDirectly(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
+        try {
+            var allRestored = true
+            val values = android.content.ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_TRASHED, 0)
+            }
+            val extras = android.os.Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            }
+            uris.forEach { uri ->
+                val updated = context.contentResolver.update(uri, values, extras)
+                if (updated == 0) allRestored = false
+            }
+            allRestored
+        } catch (e: Exception) {
+            android.util.Log.e("MediaRepository", "Error untrashing items directly", e)
+            false
+        }
+    }
+
+    // Delete items silently without system dialog (Requires MANAGE_EXTERNAL_STORAGE or MANAGE_MEDIA on API 30+)
     suspend fun deleteMediaItemsDirectly(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
         try {
             var allDeleted = true
+            val extras = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.os.Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                }
+            } else {
+                null
+            }
             uris.forEach { uri ->
-                val deleted = context.contentResolver.delete(uri, null, null)
+                val deleted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    context.contentResolver.delete(uri, extras)
+                } else {
+                    context.contentResolver.delete(uri, null, null)
+                }
                 if (deleted == 0) allDeleted = false
             }
             allDeleted
@@ -799,6 +989,38 @@ class MediaRepository(private val context: Context) {
         }
     }
     
+    suspend fun tryDeleteOrGetRecoverablePendingIntent(
+        context: Context,
+        uris: List<Uri>
+    ): DeleteAttemptResult = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val deleted = performPermanentDelete(context, uris)
+            return@withContext DeleteAttemptResult(
+                deletedUris = deleted,
+                allDeleted = deleted.size == uris.size,
+                recoverableIntent = null
+            )
+        }
+        val deletedUris = mutableListOf<Uri>()
+        var allDeleted = true
+        try {
+            for (uri in uris) {
+                val deleted = context.contentResolver.delete(uri, null, null)
+                if (deleted > 0) {
+                    deletedUris.add(uri)
+                } else {
+                    allDeleted = false
+                }
+            }
+            DeleteAttemptResult(deletedUris, allDeleted, null)
+        } catch (e: android.app.RecoverableSecurityException) {
+            DeleteAttemptResult(deletedUris, false, e.userAction.actionIntent)
+        } catch (e: Exception) {
+            android.util.Log.e("MediaRepository", "Error deleting on Android 10", e)
+            DeleteAttemptResult(deletedUris, false, null)
+        }
+    }
+
     suspend fun deleteMediaItems(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -838,13 +1060,20 @@ class MediaRepository(private val context: Context) {
                 putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
             }
             
-            type = "image/*"
+            type = "*/*" // Use generic media type
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            
+            // Essential for granting URI permissions to the target app via Chooser!
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN && uris.isNotEmpty()) {
+                clipData = android.content.ClipData.newRawUri("Media", uris.first())
+                uris.drop(1).forEach { clipData?.addItem(android.content.ClipData.Item(it)) }
+            }
         }
         
         val chooser = android.content.Intent.createChooser(intent, "Share via")
         chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        AppLockCoordinator.suppressNextBackgroundLock = true
+        AppLockCoordinator.lastShareTimestampMs = android.os.SystemClock.elapsedRealtime()
         context.startActivity(chooser)
     }
     
@@ -923,15 +1152,19 @@ class MediaRepository(private val context: Context) {
                     
                     // Build appropriate URI based on media type
                     val uri = if (isVideo) {
-                        android.content.ContentUris.withAppendedId(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            id
-                        )
+                        val vol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        } else {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        }
+                        android.content.ContentUris.withAppendedId(vol, id)
                     } else {
-                        android.content.ContentUris.withAppendedId(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            id
-                        )
+                        val vol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        } else {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        }
+                        android.content.ContentUris.withAppendedId(vol, id)
                     }
                     
                     val displayName = cursor.getString(nameColumn) ?: "Unknown"
@@ -1029,29 +1262,172 @@ class MediaRepository(private val context: Context) {
         allSuccess
     }
     
-    // Actually delete items after user grants permission
-    suspend fun performPermanentDelete(context: Context, uris: List<android.net.Uri>): Boolean = withContext(Dispatchers.IO) {
+    // Actually delete items after user grants permission; returns the list of URIs deleted cleanly.
+    suspend fun performPermanentDelete(context: Context, uris: List<android.net.Uri>): List<android.net.Uri> = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // The OS already deleted the items when the user approved the createDeleteRequest dialog
-            return@withContext true
+            return@withContext uris
         }
 
-        var allSuccess = true
+        val deletedUris = mutableListOf<android.net.Uri>()
         uris.forEach { uri ->
             try {
                 val deleted = context.contentResolver.delete(uri, null, null)
-                if (deleted <= 0) {
-                    allSuccess = false
+                if (deleted > 0) {
+                    deletedUris.add(uri)
+                } else {
                     android.util.Log.e("MediaRepository", "Failed to delete: $uri")
                 }
             } catch (e: Exception) {
-                allSuccess = false
                 android.util.Log.e("MediaRepository", "Error deleting: $uri", e)
             }
         }
-        allSuccess
+        deletedUris
     }
     
+    private fun resolveTargetRelativePath(targetAlbum: Album): String {
+        if (targetAlbum.topMediaItems.isNotEmpty()) {
+            val samplePath = targetAlbum.topMediaItems.first().path
+            val directory = java.io.File(samplePath).parent
+            return when {
+                directory == null -> "Pictures/${targetAlbum.name}"
+                directory.contains("/storage/emulated/0/") -> directory.substringAfter("/storage/emulated/0/")
+                directory.contains("/sdcard/") -> directory.substringAfter("/sdcard/")
+                Regex("^/storage/[^/]+/(.+)$").containsMatchIn(directory) -> {
+                    Regex("^/storage/[^/]+/(.+)$").find(directory)?.groupValues?.get(1) ?: "Pictures/${targetAlbum.name}"
+                }
+                else -> directory.substringAfterLast("/")
+            }
+        }
+        return when {
+            targetAlbum.name.contains("Camera", ignoreCase = true) -> "DCIM/Camera"
+            targetAlbum.name.contains("Screenshots", ignoreCase = true) -> "Pictures/Screenshots"
+            else -> "Pictures/${targetAlbum.name}"
+        }
+    }
+
+    private fun copySingleMediaItemToAlbum(
+        item: MediaItem,
+        targetAlbum: Album,
+        targetRelativePath: String?
+    ): Uri? {
+        var originalDateAdded = item.dateAdded
+        var originalDateModified = item.dateAdded
+        var originalDateTaken = item.dateAdded * 1000L
+
+        try {
+            val projection = arrayOf(
+                MediaStore.MediaColumns.DATE_ADDED,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.DATE_TAKEN
+            )
+            context.contentResolver.query(item.uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    originalDateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))
+                    originalDateModified = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED))
+                    val dateTakenIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+                    if (dateTakenIndex >= 0) {
+                        originalDateTaken = cursor.getLong(dateTakenIndex)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MediaRepository", "Failed to read original timestamps, using defaults", e)
+        }
+
+        val volumeHintPath = targetAlbum.topMediaItems.firstOrNull()?.path ?: item.path
+        val volumeName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val seg = volumeHintPath.removePrefix("/storage/").substringBefore("/")
+            if (seg.isNotBlank() && seg != "emulated" && volumeHintPath.startsWith("/storage/") && !volumeHintPath.startsWith("/storage/emulated/")) {
+                seg.lowercase()
+            } else {
+                MediaStore.VOLUME_EXTERNAL_PRIMARY
+            }
+        } else {
+            ""
+        }
+
+        val contentUri = if (item.isVideo) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Video.Media.getContentUri(volumeName)
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Images.Media.getContentUri(volumeName)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+        }
+
+        val legacyTargetDir = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            targetAlbum.topMediaItems.firstOrNull()?.path?.let { java.io.File(it).parent }
+                ?: java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), targetAlbum.name).absolutePath
+        } else {
+            null
+        }
+        val legacyTargetFile = legacyTargetDir?.let { dir ->
+            java.io.File(dir).apply { mkdirs() }
+            java.io.File(dir, item.displayName)
+        }
+
+        val values = android.content.ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, item.displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
+            put(MediaStore.MediaColumns.DATE_MODIFIED, originalDateModified)
+            put(MediaStore.MediaColumns.DATE_TAKEN, originalDateTaken)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val safeRelPath = (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
+                    if (it.endsWith("/")) it else "$it/"
+                }
+                put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            } else {
+                put(MediaStore.MediaColumns.DATE_ADDED, originalDateAdded)
+                if (legacyTargetFile != null) {
+                    put(MediaStore.MediaColumns.DATA, legacyTargetFile.absolutePath)
+                }
+            }
+        }
+
+        val newUri = context.contentResolver.insert(contentUri, values) ?: return null
+        return try {
+            var copied = false
+            context.contentResolver.openInputStream(item.uri)?.use { inputStream ->
+                context.contentResolver.openOutputStream(newUri)?.use { outputStream ->
+                    inputStream.copyTo(outputStream)
+                    copied = true
+                }
+            }
+            if (!copied) {
+                try { context.contentResolver.delete(newUri, null, null) } catch (_: Exception) {}
+                return null
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                values.put(MediaStore.MediaColumns.DATE_MODIFIED, originalDateModified)
+                context.contentResolver.update(newUri, values, null, null)
+            } else if (legacyTargetFile != null && legacyTargetFile.exists()) {
+                try {
+                    android.media.MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(legacyTargetFile.absolutePath),
+                        arrayOf(item.mimeType),
+                        null
+                    )
+                } catch (_: Exception) {}
+            }
+            newUri
+        } catch (e: Exception) {
+            try { context.contentResolver.delete(newUri, null, null) } catch (_: Exception) {}
+            throw e
+        }
+    }
+
     /**
      * Copy media items to a target album directory
      * Uses MediaStore to create new entries in the target album's directory
@@ -1061,172 +1437,78 @@ class MediaRepository(private val context: Context) {
         targetAlbum: Album
     ): Boolean = withContext(Dispatchers.IO) {
         var allSuccess = true
-        
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "=== COPY OPERATION START ===")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Target Album: ${targetAlbum.name}, ID: ${targetAlbum.id}")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Items to copy: ${mediaItems.size}")
-        
-        // Get the actual relative path from the target album's existing media
-        val targetRelativePath = if (Build.VERSION.SDK_INT >= 29) {
-            if (targetAlbum.topMediaItems.isNotEmpty()) {
-                // Extract relative path from an existing item in the album
-                val samplePath = targetAlbum.topMediaItems.first().path
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Sample path from album: $samplePath")
-                
-                // Extract directory path (everything except the filename)
-                val directory = java.io.File(samplePath).parent
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Extracted directory: $directory")
-                
-                // Convert absolute path to relative path
-                val relativePath = when {
-                    directory?.contains("/storage/emulated/0/") == true -> {
-                        directory.substringAfter("/storage/emulated/0/")
-                    }
-                    directory?.contains("/sdcard/") == true -> {
-                        directory.substringAfter("/sdcard/")
-                    }
-                    else -> directory?.substringAfterLast("/") ?: "Pictures/${targetAlbum.name}"
-                }
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Computed relative path: $relativePath")
-                relativePath
-            } else {
-                // Fallback to constructed path
-                val fallbackPath = when {
-                    targetAlbum.name.contains("Camera", ignoreCase = true) -> "DCIM/Camera"
-                    targetAlbum.name.contains("Screenshots", ignoreCase = true) -> "Pictures/Screenshots"
-                    else -> "Pictures/${targetAlbum.name}"
-                }
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Using fallback path: $fallbackPath")
-                fallbackPath
-            }
+        val targetRelativePath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            resolveTargetRelativePath(targetAlbum)
         } else {
             null
         }
-        
+
         mediaItems.forEach { item ->
             try {
-                // Get original timestamps from source media
-                var originalDateAdded = item.dateAdded
-                var originalDateModified = item.dateAdded
-                var originalDateTaken = item.dateAdded * 1000 // Convert to milliseconds
-                
-                try {
-                    val projection = arrayOf(
-                        MediaStore.MediaColumns.DATE_ADDED,
-                        MediaStore.MediaColumns.DATE_MODIFIED,
-                        MediaStore.MediaColumns.DATE_TAKEN
-                    )
-                    
-                    context.contentResolver.query(item.uri, projection, null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            originalDateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))
-                            originalDateModified = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED))
-                            
-                            val dateTakenIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
-                            if (dateTakenIndex >= 0) {
-                                originalDateTaken = cursor.getLong(dateTakenIndex)
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.w("MediaRepository", "Failed to read original timestamps, using defaults", e)
-                }
-                
-                // Determine the correct content URI
-                val contentUri = if (item.isVideo) {
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                }
-                
-                // Create new MediaStore entry in target location with original timestamps
-                val values = android.content.ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, item.displayName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
-                    put(MediaStore.MediaColumns.DATE_ADDED, originalDateAdded)
-                    put(MediaStore.MediaColumns.DATE_MODIFIED, originalDateModified)
-                    put(MediaStore.MediaColumns.DATE_TAKEN, originalDateTaken)
-                    
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, targetRelativePath)
-                        put(MediaStore.MediaColumns.IS_PENDING, 1)
-                    }
-                }
-                
-                val newUri = context.contentResolver.insert(contentUri, values)
-                
-                if (newUri != null) {
-                    // Copy the actual file content
-                    var bytesCopied = 0L
-                    context.contentResolver.openInputStream(item.uri)?.use { inputStream ->
-                        context.contentResolver.openOutputStream(newUri)?.use { outputStream ->
-                            bytesCopied = inputStream.copyTo(outputStream)
-                        }
-                    }
-                    
-                    // Mark as completed and update timestamps
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        values.clear()
-                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                        // Try to set original timestamps (may not work for DATE_ADDED on some Android versions)
-                        values.put(MediaStore.MediaColumns.DATE_ADDED, originalDateAdded)
-                        values.put(MediaStore.MediaColumns.DATE_MODIFIED, originalDateModified)
-                        context.contentResolver.update(newUri, values, null, null)
-                        
-                        // Verify timestamps were set correctly
-                        try {
-                            val verifyProjection = arrayOf(
-                                MediaStore.MediaColumns.DATE_ADDED,
-                                MediaStore.MediaColumns.DATE_MODIFIED,
-                                MediaStore.MediaColumns.DATE_TAKEN
-                            )
-                            context.contentResolver.query(newUri, verifyProjection, null, null, null)?.use { cursor ->
-                                if (cursor.moveToFirst()) {
-                                    val actualDateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))
-                                    val actualDateModified = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED))
-                                    val actualDateTaken = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_TAKEN))
-                                    
-                                    if (actualDateAdded != originalDateAdded) {
-                                        android.util.Log.w("MediaRepository", "DATE_ADDED not preserved (system-managed field)")
-                                    }
-                                    if (actualDateModified != originalDateModified) {
-                                        android.util.Log.w("MediaRepository", "DATE_MODIFIED not preserved (system-managed field)")
-                                    }
-                                    if (actualDateTaken != originalDateTaken) {
-                                        android.util.Log.w("MediaRepository", "DATE_TAKEN not preserved")
-                                    }
-                                }
-                            }
-                        } catch (e: Exception) {
-                            android.util.Log.w("MediaRepository", "Could not verify timestamps", e)
-                        }
-                    }
-                    
-                    // Trigger media scanner to ensure file is indexed
-                    try {
-                        android.media.MediaScannerConnection.scanFile(
-                            context,
-                            arrayOf(newUri.path),
-                            null
-                        ) { _, _ -> }
-                    } catch (e: Exception) {
-                        android.util.Log.w("MediaRepository", "Media scan broadcast failed", e)
-                    }
-                } else {
+                if (copySingleMediaItemToAlbum(item, targetAlbum, targetRelativePath) == null) {
                     allSuccess = false
-                    android.util.Log.e("MediaRepository", "✗ Failed to create MediaStore entry for: ${item.displayName}")
                 }
-                
             } catch (e: Exception) {
                 allSuccess = false
-                android.util.Log.e("MediaRepository", "✗ Error copying ${item.displayName}", e)
+                android.util.Log.e("MediaRepository", "Error copying ${item.displayName}", e)
             }
         }
-        
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "=== COPY OPERATION END (Success: $allSuccess) ===")
         allSuccess
     }
-    
+
+    private fun queryUpdatedMediaLocation(uri: Uri, targetAlbum: Album, fallbackPath: String): MovedMediaUpdate? {
+        val id = try { ContentUris.parseId(uri) } catch (_: Exception) { return null }
+        var resolvedBucketId = targetAlbum.id
+        var resolvedBucketName = targetAlbum.name
+        var resolvedPath = fallbackPath
+
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.MediaColumns.BUCKET_ID,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DISPLAY_NAME
+            )
+        } else {
+            arrayOf(
+                MediaStore.MediaColumns.BUCKET_ID,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+                MediaStore.MediaColumns.DATA
+            )
+        }
+        try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val bIdIdx = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
+                    val bNameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    if (bIdIdx >= 0 && !cursor.isNull(bIdIdx)) {
+                        resolvedBucketId = cursor.getString(bIdIdx)
+                    }
+                    if (bNameIdx >= 0 && !cursor.isNull(bNameIdx)) {
+                        resolvedBucketName = cursor.getString(bNameIdx)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val rel = if (relIdx >= 0) cursor.getString(relIdx) else null
+                        val disp = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                        if (!rel.isNullOrBlank() && !disp.isNullOrBlank()) {
+                            resolvedPath = "/storage/emulated/0/$rel$disp"
+                        }
+                    } else {
+                        val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                        val data = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                        if (!data.isNullOrBlank()) {
+                            resolvedPath = data
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return MovedMediaUpdate(id, resolvedBucketId, resolvedBucketName, resolvedPath)
+    }
+
     /**
      * Move media items to a target album directory
      * Uses file system move + MediaStore path update (no deletion/permission needed)
@@ -1235,152 +1517,140 @@ class MediaRepository(private val context: Context) {
         mediaItems: List<MediaItem>,
         targetAlbum: Album
     ): MoveResult = withContext(Dispatchers.IO) {
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "=== MOVE OPERATION START ===")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Target Album: ${targetAlbum.name}, ID: ${targetAlbum.id}")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Items to move: ${mediaItems.size}")
-        
-        // Get target directory path from album
-        val targetRelativePath = if (Build.VERSION.SDK_INT >= 29) {
-            if (targetAlbum.topMediaItems.isNotEmpty()) {
-                val samplePath = targetAlbum.topMediaItems.first().path
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Sample path from album: $samplePath")
-                
-                val directory = java.io.File(samplePath).parent
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Extracted directory: $directory")
-                
-                // Convert absolute path to relative path
-                val relativePath = when {
-                    directory?.contains("/storage/emulated/0/") == true -> {
-                        directory.substringAfter("/storage/emulated/0/")
-                    }
-                    directory?.contains("/sdcard/") == true -> {
-                        directory.substringAfter("/sdcard/")
-                    }
-                    else -> directory?.substringAfterLast("/") ?: "Pictures/${targetAlbum.name}"
-                }
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Computed relative path: $relativePath")
-                relativePath
-            } else {
-                val fallbackPath = when {
-                    targetAlbum.name.contains("Camera", ignoreCase = true) -> "DCIM/Camera"
-                    targetAlbum.name.contains("Screenshots", ignoreCase = true) -> "Pictures/Screenshots"
-                    else -> "Pictures/${targetAlbum.name}"
-                }
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "Using fallback path: $fallbackPath")
-                fallbackPath
-            }
+        val targetRelativePath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            resolveTargetRelativePath(targetAlbum)
         } else {
             null
         }
-        
+
         var allSuccess = true
+        val updatedInPlace = mutableListOf<MovedMediaUpdate>()
+        val copiedAndDeletedIds = mutableListOf<Long>()
         val failedItems = mutableListOf<String>()
-        
+
         mediaItems.forEach { item ->
             try {
-                // Determine new file path
-                val newFilePath = if (Build.VERSION.SDK_INT >= 29) {
-                    "/storage/emulated/0/$targetRelativePath/${item.displayName}"
-                } else {
-                    // For older Android, get target directory from album
-                    if (targetAlbum.topMediaItems.isNotEmpty()) {
-                        val targetDir = java.io.File(targetAlbum.topMediaItems.first().path).parent
-                        "$targetDir/${item.displayName}"
-                    } else {
-                        null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val destRelativePath = (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
+                        if (it.endsWith("/")) it else "$it/"
                     }
-                }
-                
-                if (newFilePath == null) {
-                    android.util.Log.e("MediaRepository", "Cannot determine new file path")
-                    allSuccess = false
-                    failedItems.add(item.displayName)
-                    return@forEach
-                }
-                
-                // Try file system move first (instant, no copy)
-                val sourcePath = java.io.File(item.path)
-                val targetPath = java.io.File(newFilePath)
-                
-                // Ensure target directory exists
-                targetPath.parentFile?.mkdirs()
-                
-                val fileMoved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
+                    // 1. Try Scoped Storage RELATIVE_PATH update (succeeds if owned or MANAGE_MEDIA)
+                    var movedViaMediaStore = false
                     try {
-                        // Use NIO for efficient move
-                        java.nio.file.Files.move(
-                            java.nio.file.Paths.get(sourcePath.absolutePath),
-                            java.nio.file.Paths.get(targetPath.absolutePath),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                        )
-                        true
-                    } catch (e: Exception) {
-                        android.util.Log.w("MediaRepository", "NIO move failed, trying traditional: ${e.message}")
-                        // Fallback to traditional rename
+                        val updateValues = android.content.ContentValues().apply {
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, destRelativePath)
+                        }
+                        movedViaMediaStore = context.contentResolver.update(item.uri, updateValues, null, null) > 0
+                    } catch (e: SecurityException) {
+                        android.util.Log.w("MediaRepository", "MediaStore RELATIVE_PATH update needs fallback: ${e.message}")
+                    }
+
+                    if (movedViaMediaStore) {
+                        queryUpdatedMediaLocation(
+                            item.uri,
+                            targetAlbum,
+                            "/storage/emulated/0/$destRelativePath${item.displayName}"
+                        )?.let { updatedInPlace.add(it) }
+                    } else {
+                        // 2. Fallback: copy into target MediaStore collection and delete source if permitted
+                        val copiedUri = copySingleMediaItemToAlbum(item, targetAlbum, targetRelativePath)
+                        if (copiedUri != null) {
+                            val deleted = try {
+                                context.contentResolver.delete(item.uri, null, null) > 0
+                            } catch (e: Exception) {
+                                false
+                            }
+                            if (deleted) {
+                                copiedAndDeletedIds.add(item.id)
+                            } else {
+                                // Clean up the new copy so we don't leave duplicates behind
+                                try { context.contentResolver.delete(copiedUri, null, null) } catch (_: Exception) {}
+                                allSuccess = false
+                                failedItems.add(item.displayName)
+                            }
+                        } else {
+                            allSuccess = false
+                            failedItems.add(item.displayName)
+                        }
+                    }
+                } else {
+                    // Legacy (< Android 10): direct filesystem move + MediaStore DATA update
+                    val targetDir = if (targetAlbum.topMediaItems.isNotEmpty()) {
+                        java.io.File(targetAlbum.topMediaItems.first().path).parent
+                    } else {
+                        java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), targetAlbum.name)
+                            .apply { mkdirs() }
+                            .absolutePath
+                    }
+                    val newFilePath = targetDir?.let { "$it/${item.displayName}" }
+                    if (newFilePath == null) {
+                        allSuccess = false
+                        failedItems.add(item.displayName)
+                        return@forEach
+                    }
+
+                    val sourcePath = java.io.File(item.path)
+                    val targetPath = java.io.File(newFilePath)
+                    targetPath.parentFile?.mkdirs()
+
+                    val fileMoved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try {
+                            java.nio.file.Files.move(
+                                java.nio.file.Paths.get(sourcePath.absolutePath),
+                                java.nio.file.Paths.get(targetPath.absolutePath),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                            )
+                            true
+                        } catch (e: Exception) {
+                            sourcePath.renameTo(targetPath)
+                        }
+                    } else {
                         sourcePath.renameTo(targetPath)
                     }
-                } else {
-                    // Traditional file rename for older Android
-                    sourcePath.renameTo(targetPath)
-                }
-                
-                if (!fileMoved) {
-                    android.util.Log.e("MediaRepository", "✗ File move failed for ${item.displayName}")
-                    allSuccess = false
-                    failedItems.add(item.displayName)
-                    return@forEach
-                }
-                
-                // Update MediaStore entry to point to new location
-                val values = android.content.ContentValues().apply {
-                    put(MediaStore.MediaColumns.DATA, newFilePath)
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, targetRelativePath)
+
+                    if (!fileMoved) {
+                        allSuccess = false
+                        failedItems.add(item.displayName)
+                        return@forEach
                     }
-                    // Update bucket info
-                    put(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, targetAlbum.name)
-                }
-                
-                val updated = context.contentResolver.update(item.uri, values, null, null)
-                
-                if (updated > 0) {
-                    // Trigger media scanner for new location
-                    try {
-                        android.media.MediaScannerConnection.scanFile(
-                            context,
-                            arrayOf(newFilePath),
-                            arrayOf(item.mimeType)
-                        ) { _, _ -> }
-                    } catch (e: Exception) {
-                        android.util.Log.w("MediaRepository", "Media scanner failed", e)
+
+                    val values = android.content.ContentValues().apply {
+                        put(MediaStore.MediaColumns.DATA, newFilePath)
+                        put(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, targetAlbum.name)
                     }
-                } else {
-                    android.util.Log.e("MediaRepository", "✗ Failed to update MediaStore entry")
-                    // Try to move file back
-                    try {
-                        targetPath.renameTo(sourcePath)
-                    } catch (e: Exception) {
-                        android.util.Log.e("MediaRepository", "Failed to rollback file move", e)
+                    val updated = context.contentResolver.update(item.uri, values, null, null)
+                    if (updated > 0) {
+                        try {
+                            android.media.MediaScannerConnection.scanFile(
+                                context,
+                                arrayOf(newFilePath),
+                                arrayOf(item.mimeType)
+                            ) { _, _ -> }
+                        } catch (_: Exception) {}
+                        updatedInPlace.add(
+                            queryUpdatedMediaLocation(item.uri, targetAlbum, newFilePath)
+                                ?: MovedMediaUpdate(item.id, targetAlbum.id, targetAlbum.name, newFilePath)
+                        )
+                    } else {
+                        try { targetPath.renameTo(sourcePath) } catch (_: Exception) {}
+                        allSuccess = false
+                        failedItems.add(item.displayName)
                     }
-                    allSuccess = false
-                    failedItems.add(item.displayName)
                 }
-                
             } catch (e: Exception) {
                 allSuccess = false
                 failedItems.add(item.displayName)
-                android.util.Log.e("MediaRepository", "✗ Error moving ${item.displayName}", e)
+                android.util.Log.e("MediaRepository", "Error moving ${item.displayName}", e)
             }
         }
-        
-        if (failedItems.isNotEmpty()) {
-            android.util.Log.e("MediaRepository", "Failed to move ${failedItems.size} files: ${failedItems.joinToString()}")
-        }
-        
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaRepository", "=== MOVE OPERATION END (Success: $allSuccess) ===")
+
         MoveResult(
-            success = allSuccess,
-            message = if (allSuccess) "All files moved" else "Some files failed to move"
+            success = allSuccess && (updatedInPlace.isNotEmpty() || copiedAndDeletedIds.isNotEmpty()),
+            message = if (allSuccess) "All files moved" else "Some files failed to move",
+            updatedInPlace = updatedInPlace,
+            copiedAndDeletedIds = copiedAndDeletedIds,
+            failedItems = failedItems
         )
     }
 }

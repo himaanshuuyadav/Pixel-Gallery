@@ -46,7 +46,10 @@ fun handleMediaItemClick(
     mediaType: String,
     albumId: String,
     index: Int,
-    view: View) {
+    view: View,
+    searchQuery: String? = null,
+    searchFilter: String? = null
+) {
     if (isSelectionMode) {
         // Selection mode: toggle selection with haptic
         view?.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
@@ -58,7 +61,9 @@ fun handleMediaItemClick(
             mediaType = mediaType,
             albumId = albumId,
             selectedIndex = index,
-            selectedItemId = item.id
+            searchQuery = searchQuery,
+            selectedItemId = item.id,
+            searchFilter = searchFilter
         )
     }
 }
@@ -154,7 +159,16 @@ fun SelectableMediaItem(
     albumId: String,
     index: Int,
     modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
-    showFavorite: Boolean = true) {
+    showFavorite: Boolean = true,
+    badgeType: String = "Duration with icon",
+    badgeEnabled: Boolean = true,
+    thumbnailQuality: String = "Automatic",
+    isPlaying: Boolean = false,
+    onVideoPlaybackComplete: () -> Unit = {},
+    searchQuery: String? = null,
+    searchFilter: String? = null,
+    enableLongPress: Boolean = true
+) {
     val isSelected = isItemSelected(item, selectedItems)
     
     MediaThumbnail(
@@ -162,6 +176,11 @@ fun SelectableMediaItem(
         isSelected = isSelected,
         isSelectionMode = isSelectionMode,
         shape = shape,
+        badgeType = badgeType,
+        badgeEnabled = badgeEnabled,
+        thumbnailQuality = thumbnailQuality,
+        isPlaying = isPlaying,
+        onVideoPlaybackComplete = onVideoPlaybackComplete,
         onClick = {
             handleMediaItemClick(
                 isSelectionMode = isSelectionMode,
@@ -170,16 +189,22 @@ fun SelectableMediaItem(
                 mediaType = mediaType,
                 albumId = albumId,
                 index = index,
-                view = view
+                view = view,
+                searchQuery = searchQuery,
+                searchFilter = searchFilter
             )
         },
-        onLongClick = {
-            handleMediaItemLongPress(
-                isSelectionMode = isSelectionMode,
-                item = item,
-                viewModel = viewModel,
-                view = view
-            )
+        onLongClick = if (enableLongPress) {
+            {
+                handleMediaItemLongPress(
+                    isSelectionMode = isSelectionMode,
+                    item = item,
+                    viewModel = viewModel,
+                    view = view
+                )
+            }
+        } else {
+            null
         },
         modifier = modifier,
         showFavorite = showFavorite)

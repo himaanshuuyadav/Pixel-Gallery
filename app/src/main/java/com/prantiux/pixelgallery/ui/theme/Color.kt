@@ -37,6 +37,13 @@ val ExpressiveSurfaceVariantLight = Color(0xFFE8DEF9)  // Lavender variant
 val ExpressiveOnSurfaceVariantLight = Color(0xFF4D4165)
 val ExpressiveSurfaceTintLight = Color(0xFF6C4FF5)
 
+// Surface Containers - Elevated surfaces with subtle purple tint
+val ExpressiveSurfaceContainerLowestLight = Color(0xFFFFFFFF)
+val ExpressiveSurfaceContainerLowLight = Color(0xFFF7F2FF)
+val ExpressiveSurfaceContainerLight = Color(0xFFF1EBF9)
+val ExpressiveSurfaceContainerHighLight = Color(0xFFEBE4F4)
+val ExpressiveSurfaceContainerHighestLight = Color(0xFFE5DDF0)
+
 // Outline
 val ExpressiveOutlineLight = Color(0xFF78659A)
 val ExpressiveOutlineVariantLight = Color(0xFFCAC4D0)

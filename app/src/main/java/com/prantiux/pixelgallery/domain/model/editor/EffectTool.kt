@@ -11,6 +11,9 @@ import kotlinx.serialization.Serializable
 @Keep
 @Serializable
 enum class EffectTool {
+    Pop,
+    Sharpen,
+    Denoise,
     Posterize,
     Edges,
     Borders;
@@ -18,6 +21,9 @@ enum class EffectTool {
     @get:Composable
     val translatedName: String
         get() = when (this) {
+            Pop -> this.name
+            Sharpen -> this.name
+            Denoise -> this.name
             Posterize -> this.name
             Edges -> this.name
             Borders -> this.name
@@ -25,6 +31,9 @@ enum class EffectTool {
 
     val icon: String
         get() = when (this) {
+            Pop -> FontIcons.Contrast
+            Sharpen -> FontIcons.Details
+            Denoise -> FontIcons.Brightness4
             Posterize -> FontIcons.Texture
             Edges -> FontIcons.GridOn
             Borders -> FontIcons.CropDin
