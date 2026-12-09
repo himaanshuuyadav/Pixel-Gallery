@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,8 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialShapes
@@ -202,35 +199,38 @@ fun SearchIndexingHero(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(10.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                quickBrowseFilters.forEach { filter ->
-                    QuickBrowseChip(filter = filter, onClick = { onQuickBrowseClick(filter) })
-                }
-            }
+            QuickBrowseFlowGrid(
+                filters = quickBrowseFilters,
+                onQuickBrowseClick = onQuickBrowseClick,
+                centered = true
+            )
         }
     }
 }
 
 /**
- * Horizontal pill strip for quick browsing when Smart Albums are already visible.
+ * Wrapped pill grid for "Browse right now" quick filters.
+ * Shared across pre-indexing hero and post-indexing Search landing view.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun QuickBrowseStrip(
+fun QuickBrowseFlowGrid(
     filters: List<String>,
     onQuickBrowseClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    centered: Boolean = false
 ) {
     if (filters.isEmpty()) return
-    LazyRow(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = if (centered) {
+            Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        } else {
+            Arrangement.spacedBy(8.dp)
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(filters, key = { it }) { filter ->
+        filters.forEach { filter ->
             QuickBrowseChip(filter = filter, onClick = { onQuickBrowseClick(filter) })
         }
     }

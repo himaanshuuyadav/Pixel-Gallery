@@ -4,19 +4,30 @@ package com.prantiux.pixelgallery.ui.screens
 
 import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -43,6 +54,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -142,6 +155,22 @@ fun SearchScreen(
     
     // SearchBar active state
     val isSearchBarActive by viewModel.isSearchBarActive.collectAsState()
+    val searchFocusRequestId by viewModel.searchFocusRequestId.collectAsState()
+    val searchFocusRequester = remember { FocusRequester() }
+    var handledFocusRequestId by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(searchFocusRequestId, isActiveTab) {
+        if (isActiveTab && searchFocusRequestId > handledFocusRequestId) {
+            handledFocusRequestId = searchFocusRequestId
+            // Allow tab transition and DockedSearchBar attachment to settle before focusing
+            delay(60)
+            try {
+                searchFocusRequester.requestFocus()
+                keyboardController?.show()
+            } catch (_: Exception) {
+            }
+        }
+    }
     
     // Search filter state
     var selectedFilter by remember { mutableStateOf("All") }
@@ -167,20 +196,21 @@ fun SearchScreen(
     val isLabelingInProgress by viewModel.isLabelingInProgress.collectAsState()
     val labelingProgress by viewModel.labelingProgress.collectAsState()
     val indexingStatus by viewModel.indexingStatus.collectAsState()
+    val smartAlbumsRevision by viewModel.smartAlbumsRevision.collectAsState()
 
     val indexingProcessed = maxOf(labelingProgress?.first ?: 0, indexingStatus.first)
     val indexingTotal = maxOf(labelingProgress?.second ?: 0, indexingStatus.second)
     val isIndexingActive = isLabelingInProgress || (indexingTotal > 0 && indexingProcessed < indexingTotal)
     val isHalfOrDone = !isIndexingActive || indexingTotal == 0 || (indexingProcessed * 2 >= indexingTotal)
 
-    LaunchedEffect(isActiveTab, isLoading, isLabelingInProgress, indexingProcessed / 25) {
+    LaunchedEffect(isActiveTab, isLoading, isLabelingInProgress, indexingProcessed / 25, smartAlbumsRevision) {
         if (isActiveTab) {
             viewModel.refreshIndexingStatus()
         }
     }
 
-    // Hold Smart Albums until indexing reaches at least 50% or completes
-    LaunchedEffect(isLoading, isHalfOrDone, isIndexingActive, hiddenAlbums) {
+    // Hold Smart Albums until indexing reaches at least 50% or completes; refresh live on revisions
+    LaunchedEffect(isLoading, isHalfOrDone, isIndexingActive, hiddenAlbums, smartAlbumsRevision) {
         if (!isLoading) {
             if (isHalfOrDone) {
                 smartAlbums = SmartAlbumGenerator.generateSmartAlbums(context, hiddenAlbums)
@@ -266,6 +296,7 @@ fun SearchScreen(
                         },
                         expanded = isSearchBarActive,
                         onExpandedChange = { viewModel.setSearchBarActive(it) },
+                        modifier = Modifier.focusRequester(searchFocusRequester),
                         placeholder = { Text("Search your photos") },
                         leadingIcon = {
                             if (isSearchBarActive) {
@@ -558,6 +589,29 @@ fun SearchScreen(
                     }
                     
                     val isLoadingSmartAlbums = isLoading || !smartAlbumsLoaded
+                    val density = LocalDensity.current
+                    var expandScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+                    val toggleSmartAlbumsExpanded: (Boolean) -> Unit = { fromBottomToggle ->
+                        expandScrollJob?.cancel()
+                        val nextExpanded = !isSmartAlbumsExpanded
+                        isSmartAlbumsExpanded = nextExpanded
+                        if (nextExpanded && fromBottomToggle) {
+                            val extraChunks = ((smartAlbums.size - 6) + 2) / 3
+                            val revealDistancePx = with(density) {
+                                (extraChunks * 210f).coerceIn(220f, 440f).dp.toPx()
+                            }
+                            expandScrollJob = coroutineScope.launch {
+                                // Let expandVertically settle before scrolling so rapid open/close taps never fight scroll.
+                                delay(230)
+                                if (isSmartAlbumsExpanded) {
+                                    lazyListState.animateScrollBy(
+                                        value = revealDistancePx,
+                                        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val quickBrowseSlice = remember(quickFilters) { quickFilters.take(8) }
                     val applyQuickBrowseFilter: (String) -> Unit = remember {
                         { filterText ->
@@ -575,24 +629,30 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 16.dp, bottom = navBarHeight + 16.dp)
                     ) {
-                        // Keep "Browse right now" accessible even after Smart Albums load
-                        if (!isLoadingSmartAlbums && smartAlbums.isNotEmpty() && quickBrowseSlice.isNotEmpty()) {
-                            item {
-                                SectionLabel("Browse right now")
-                            }
-                            item {
-                                com.prantiux.pixelgallery.ui.components.QuickBrowseStrip(
-                                    filters = quickBrowseSlice,
-                                    onQuickBrowseClick = applyQuickBrowseFilter,
-                                    modifier = Modifier.padding(bottom = 8.dp)
-                                )
-                            }
-                        }
-
                         // Smart Albums section - Horizontal Hero Layout
                         if (isLoadingSmartAlbums || smartAlbums.isNotEmpty()) {
                             item {
-                                SectionLabel("Suggested")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    SectionLabel("Suggested")
+                                    AnimatedVisibility(
+                                        visible = !isLoadingSmartAlbums && smartAlbums.size > 6 && isSmartAlbumsExpanded,
+                                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
+                                        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.9f)
+                                    ) {
+                                        SmartAlbumsExpandPill(
+                                            isExpanded = true,
+                                            hiddenCount = (smartAlbums.size - 6).coerceAtLeast(0),
+                                            compact = true,
+                                            onClick = { toggleSmartAlbumsExpanded(false) }
+                                        )
+                                    }
+                                }
                             }
                         }
                         
@@ -603,7 +663,7 @@ fun SearchScreen(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    val dummyItems = List(4) { it }
+                                    val dummyItems = List(6) { it }
                                     val chunked = dummyItems.chunked(3)
                                     val cardHeight = 240.dp
                                     
@@ -642,11 +702,12 @@ fun SearchScreen(
                                     onQuickBrowseClick = applyQuickBrowseFilter
                                 )
                             } else if (smartAlbums.isNotEmpty()) {
+                                val chunked = remember(smartAlbums) { smartAlbums.chunked(3) }
+                                val hiddenCount = (smartAlbums.size - 6).coerceAtLeast(0)
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    val chunked = smartAlbums.chunked(3)
                                     val cardHeight = 240.dp
                                     
                                     val RenderChunk: @Composable (Int, List<Album>) -> Unit = { chunkIndex, chunk ->
@@ -688,16 +749,16 @@ fun SearchScreen(
                                         RenderChunk(index, chunk)
                                     }
                                     
-                                    // Hidden chunks with AnimatedVisibility
+                                    // Hidden chunks with non-oscillating transition so clicks stay responsive
                                     if (chunked.size > 2) {
-                                        val springSpec = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(
-                                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                                        )
                                         AnimatedVisibility(
                                             visible = isSmartAlbumsExpanded,
-                                            enter = expandVertically(animationSpec = springSpec) + fadeIn(),
-                                            exit = shrinkVertically(animationSpec = springSpec) + fadeOut()
+                                            enter = expandVertically(
+                                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                                            exit = shrinkVertically(
+                                                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                            ) + fadeOut(animationSpec = tween(durationMillis = 140))
                                         ) {
                                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                                 chunked.drop(2).forEachIndexed { index, chunk ->
@@ -706,68 +767,88 @@ fun SearchScreen(
                                             }
                                         }
                                     }
-                                    
-                                    if (smartAlbums.size > 6) {
-                                        val rotation by androidx.compose.animation.core.animateFloatAsState(
-                                            targetValue = if (isSmartAlbumsExpanded) 180f else 0f
-                                        )
-                                        
+
+                                    if (hiddenCount > 0) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    isSmartAlbumsExpanded = !isSmartAlbumsExpanded 
-                                                    if (isSmartAlbumsExpanded) {
-                                                        coroutineScope.launch {
-                                                            kotlinx.coroutines.delay(100)
-                                                            lazyListState.animateScrollBy(
-                                                                value = 1500f,
-                                                                animationSpec = androidx.compose.animation.core.spring(
-                                                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                                                                    stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                                                                )
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                .padding(vertical = 12.dp),
+                                                .padding(top = 4.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            FontIcon(
-unicode = FontIcons.KeyboardArrowDown,
-                                                contentDescription = if (isSmartAlbumsExpanded) "Show less" else "Show more",
-                                                modifier = Modifier
-                                                    .size(36.dp) // Make icon larger and bolder
-                                                    .graphicsLayer { rotationZ = rotation },
-                                                tint = MaterialTheme.colorScheme.onSurface
+                                            SmartAlbumsExpandPill(
+                                                isExpanded = isSmartAlbumsExpanded,
+                                                hiddenCount = hiddenCount,
+                                                compact = false,
+                                                onClick = { toggleSmartAlbumsExpanded(true) }
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                        
+
                         item {
                             Spacer(modifier = Modifier.height(16.dp))
                         }
-                        
+
                     }
                 }
-                // Material 3 Expressive: Skeletal Shimmer Loader (only when no existing results are rendered)
+                searchQuery.isBlank() && isSearchBarActive -> {
+                    // Search bar expanded with no query yet: show Recent/Suggestions above
+                    // and tap-to-dismiss empty space below instead of "No matching" empty state.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    viewModel.setSearchBarActive(false)
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
+                            }
+                    )
+                }
+                // Material 3 Expressive: Skeletal Shimmer Loader matching results grid alignment & corners
                 showLoadingIndicator && searchQuery.isNotBlank() && searchResults.matchedMedia.isEmpty() && searchResults.matchedAlbums.isEmpty() -> {
+                    val skeletonCount = 24
                     androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                         columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),
-                        contentPadding = PaddingValues(top = 16.dp, bottom = navBarHeight + 16.dp, start = 8.dp, end = 8.dp),
+                        contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 0.dp, bottom = navBarHeight + 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxSize(),
                         userScrollEnabled = false
                     ) {
-                        items(24) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(128.dp)
+                                        .height(18.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .shimmerEffect()
+                                )
+                            }
+                        }
+                        items(skeletonCount) { index ->
+                            val tileShape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
+                                index = index,
+                                totalItems = skeletonCount,
+                                columns = 3,
+                                cornerType = cornerType
+                            )
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(tileShape)
                                     .shimmerEffect()
                             )
                         }
@@ -1135,6 +1216,98 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun SmartAlbumsExpandPill(
+    isExpanded: Boolean,
+    hiddenCount: Int,
+    compact: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "smart_albums_pill_scale"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isExpanded) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "smart_albums_pill_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isExpanded) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "smart_albums_pill_fg"
+    )
+    val iconRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "smart_albums_pill_chevron"
+    )
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        border = if (isExpanded) null else BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier
+            .heightIn(min = if (compact) 34.dp else 44.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 12.dp else 18.dp,
+                vertical = if (compact) 6.dp else 10.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AnimatedContent(
+                targetState = isExpanded,
+                transitionSpec = {
+                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.95f))
+                        .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.95f))
+                },
+                label = "smart_albums_pill_label"
+            ) { expanded ->
+                Text(
+                    text = if (expanded) "Show less" else "Show $hiddenCount more",
+                    style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            FontIcon(
+                unicode = FontIcons.KeyboardArrowDown,
+                contentDescription = if (isExpanded) "Show less" else "Show $hiddenCount more",
+                size = if (compact) 18.sp else 20.sp,
+                tint = contentColor,
+                modifier = Modifier.graphicsLayer { rotationZ = iconRotation }
+            )
+        }
+    }
+}
+
+@Composable
 fun RecentSearchPill(text: String, onClick: () -> Unit, onDelete: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -1297,9 +1470,9 @@ private fun SmartAlbumHeroCardWrapped(
 ) {
     val dominantColor = MaterialTheme.colorScheme.primaryContainer
     
-    // Ensure the cache is populated with the coverUri so SmartAlbumViewScreen can load it instantly
-    LaunchedEffect(album.coverUri) {
-        if (album.coverUri != null && thumbnailCache[album.id] == null) {
+    // Keep cover cache synced when Smart Album cover changes after edits or deletions
+    LaunchedEffect(album.id, album.coverUri) {
+        if (album.coverUri != null && thumbnailCache[album.id] != album.coverUri) {
             thumbnailCache[album.id] = album.coverUri
         }
     }

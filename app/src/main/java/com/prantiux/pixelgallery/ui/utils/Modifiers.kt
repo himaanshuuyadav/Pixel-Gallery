@@ -86,32 +86,38 @@ fun Modifier.bounceClick(
 fun Modifier.shimmerEffect(): Modifier = composed {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val transition = rememberInfiniteTransition(label = "shimmer")
-    val startOffsetX by transition.animateFloat(
-        initialValue = -2 * size.width.toFloat(),
-        targetValue = 2 * size.width.toFloat(),
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1500)
+            animation = tween(
+                durationMillis = 1350,
+                easing = androidx.compose.animation.core.LinearEasing
+            )
         ),
-        label = "shimmer_offsetX"
+        label = "shimmer_progress"
     )
 
-    val baseColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-    val highlightColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest
 
     this
         .background(baseColor)
         .onGloballyPositioned { size = it.size }
         .drawWithContent {
             drawContent()
-            val colors = listOf(
-                Color.Transparent,
-                highlightColor,
-                Color.Transparent
-            )
+            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+            val heightPx = size.height.toFloat().coerceAtLeast(1f)
+            val travel = widthPx * 3f
+            val startX = -widthPx + (travel * progress)
             val brush = Brush.linearGradient(
-                colors = colors,
-                start = Offset(startOffsetX, 0f),
-                end = Offset(startOffsetX + size.width.toFloat(), size.height.toFloat())
+                colors = listOf(
+                    Color.Transparent,
+                    highlightColor.copy(alpha = 0.85f),
+                    Color.Transparent
+                ),
+                start = Offset(startX, 0f),
+                end = Offset(startX + widthPx, heightPx)
             )
             drawRect(brush = brush)
         }

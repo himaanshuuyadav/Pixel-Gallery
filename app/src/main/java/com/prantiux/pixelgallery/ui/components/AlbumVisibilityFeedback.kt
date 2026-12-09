@@ -81,8 +81,85 @@ fun AlbumVisibilityFeedbackHost(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(feedback?.eventId) {
-        if (feedback != null) {
+    val canNavigate = (feedback?.isHidden == true) && canOpenHiddenAlbums
+    ExpressiveFeedbackCardHost(
+        eventKey = feedback?.eventId,
+        bottomPadding = bottomPadding,
+        isNegativeAction = feedback?.isHidden ?: true,
+        title = feedback?.let {
+            if (it.isHidden) "${it.albumName} hidden" else "${it.albumName} unhidden"
+        }.orEmpty(),
+        subtitleIcon = if (feedback?.isHidden == true) FontIcons.VisibilityOff else FontIcons.Visibility,
+        subtitle = feedback?.let {
+            if (it.isHidden) "In Settings › Hidden Albums" else "Restored to Albums & Photos"
+        }.orEmpty(),
+        showUndo = feedback != null,
+        onCardClick = if (canNavigate) {
+            {
+                onDismiss()
+                onOpenHiddenAlbums()
+            }
+        } else {
+            null
+        },
+        onUndo = { feedback?.let(onUndo) },
+        onDismiss = onDismiss,
+        modifier = modifier
+    )
+}
+
+/**
+ * Floating Material 3 Expressive vector-animated feedback card shown when media items
+ * are hidden from or restored to a Smart Album label, with direct Undo support.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun SmartLabelVisibilityFeedbackHost(
+    feedback: MediaViewModel.SmartLabelVisibilityFeedback?,
+    bottomPadding: Dp,
+    onUndo: (MediaViewModel.SmartLabelVisibilityFeedback) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val countLabel = feedback?.let {
+        "${it.itemCount} ${if (it.itemCount == 1) "photo" else "photos"}"
+    }.orEmpty()
+    ExpressiveFeedbackCardHost(
+        eventKey = feedback?.eventId,
+        bottomPadding = bottomPadding,
+        isNegativeAction = !(feedback?.isRestored ?: false),
+        title = feedback?.let {
+            if (!it.isRestored) "Removed $countLabel" else "Restored $countLabel"
+        }.orEmpty(),
+        subtitleIcon = if (feedback?.isRestored == true) FontIcons.Visibility else FontIcons.VisibilityOff,
+        subtitle = feedback?.let {
+            if (!it.isRestored) "Hidden from ${it.albumName}" else "Added back to ${it.albumName}"
+        }.orEmpty(),
+        showUndo = feedback != null && !feedback.isRestored,
+        onCardClick = null,
+        onUndo = { feedback?.let(onUndo) },
+        onDismiss = onDismiss,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ExpressiveFeedbackCardHost(
+    eventKey: Long?,
+    bottomPadding: Dp,
+    isNegativeAction: Boolean,
+    title: String,
+    subtitleIcon: String,
+    subtitle: String,
+    showUndo: Boolean,
+    onCardClick: (() -> Unit)?,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LaunchedEffect(eventKey) {
+        if (eventKey != null) {
             delay(3800)
             onDismiss()
         }
@@ -95,7 +172,7 @@ fun AlbumVisibilityFeedbackHost(
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
-            visible = feedback != null,
+            visible = eventKey != null,
             enter = slideInVertically(
                 initialOffsetY = { it / 2 },
                 animationSpec = spring(
@@ -114,8 +191,7 @@ fun AlbumVisibilityFeedbackHost(
                 animationSpec = tween(200)
             ) + fadeOut(tween(180)) + scaleOut(targetScale = 0.94f, animationSpec = tween(180))
         ) {
-            val current = feedback ?: return@AnimatedVisibility
-            val canNavigate = current.isHidden && canOpenHiddenAlbums
+            val activeEventId = eventKey ?: return@AnimatedVisibility
             val containerShape = RoundedCornerShape(26.dp)
 
             Surface(
@@ -130,10 +206,7 @@ fun AlbumVisibilityFeedbackHost(
                 modifier = Modifier
                     .widthIn(max = 460.dp)
                     .fillMaxWidth()
-                    .clickable(enabled = canNavigate) {
-                        onDismiss()
-                        onOpenHiddenAlbums()
-                    }
+                    .clickable(enabled = onCardClick != null) { onCardClick?.invoke() }
             ) {
                 Row(
                     modifier = Modifier
@@ -142,8 +215,8 @@ fun AlbumVisibilityFeedbackHost(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AlbumVisibilityVectorBadge(
-                        isHidden = current.isHidden,
-                        eventId = current.eventId
+                        isHidden = isNegativeAction,
+                        eventId = activeEventId
                     )
 
                     Spacer(modifier = Modifier.width(12.dp))
@@ -153,11 +226,7 @@ fun AlbumVisibilityFeedbackHost(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = if (current.isHidden) {
-                                "${current.albumName} hidden"
-                            } else {
-                                "${current.albumName} unhidden"
-                            },
+                            text = title,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -169,17 +238,13 @@ fun AlbumVisibilityFeedbackHost(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             FontIcon(
-                                unicode = if (current.isHidden) FontIcons.VisibilityOff else FontIcons.Visibility,
+                                unicode = subtitleIcon,
                                 contentDescription = null,
                                 size = 14.sp,
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = if (current.isHidden) {
-                                    "In Settings › Hidden Albums"
-                                } else {
-                                    "Restored to Albums & Photos"
-                                },
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Medium,
@@ -189,23 +254,25 @@ fun AlbumVisibilityFeedbackHost(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (showUndo) {
+                        Spacer(modifier = Modifier.width(8.dp))
 
-                    FilledTonalButton(
-                        onClick = { onUndo(current) },
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier.height(36.dp)
-                    ) {
-                        Text(
-                            text = "Undo",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        FilledTonalButton(
+                            onClick = onUndo,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text(
+                                text = "Undo",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

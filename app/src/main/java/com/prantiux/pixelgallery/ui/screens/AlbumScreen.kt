@@ -61,7 +61,6 @@ import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.calculateSubPageNavBarPadding
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
-import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
 import com.prantiux.pixelgallery.ui.shapes.SmoothCornerShape
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
 import androidx.compose.ui.res.stringResource
@@ -172,7 +171,6 @@ fun AlbumDetailScreen(
         com.prantiux.pixelgallery.ui.utils.DateGroupIndexLookup(dateGroupsForScrollbar, contentOffsetIndex = 0)
     }
     
-    val isSmartAlbum = SmartAlbumGenerator.isSmartAlbum(albumId)
     val allAlbums by viewModel.allAlbumsFlow.collectAsState()
     val album = remember(albumId, allAlbums) {
         allAlbums.find { it.id == albumId }
@@ -185,11 +183,7 @@ fun AlbumDetailScreen(
         }
     }
     val albumName = remember(albumId, album, lastKnownAlbumName) {
-        if (isSmartAlbum) {
-            SmartAlbumGenerator.fromId(albumId)?.displayName ?: "Smart Album"
-        } else {
-            album?.name ?: lastKnownAlbumName
-        }
+        album?.name ?: lastKnownAlbumName
     }
     val albumItemCount = album?.itemCount ?: 0
     
@@ -516,7 +510,7 @@ fun AlbumDetailScreen(
         subtitle = if (albumItemCount > 0) "$albumItemCount items" else null,
         onNavigateBack = onNavigateBack,
         actions = {
-            if (!isSmartAlbum && album != null) {
+            if (album != null) {
                 IconButton(onClick = { albumActionsSheet = album }) {
                     FontIcon(
                         unicode = FontIcons.MoreVert,

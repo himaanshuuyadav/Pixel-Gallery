@@ -367,6 +367,15 @@ interface MediaDao {
     """)
     suspend fun getUnlabeledImageCount(): Int
 
+    @Query("""
+        SELECT m.* FROM media m
+        LEFT JOIN media_labels ml ON m.id = ml.mediaId
+        WHERE m.isVideo = 0 AND ml.mediaId IS NULL
+        ORDER BY m.dateAdded DESC, m.id DESC
+        LIMIT :limit
+    """)
+    suspend fun getUnlabeledImagesBatch(limit: Int): List<MediaEntity>
+
     @Query("SELECT * FROM media WHERE bucketId = :bucketId")
     suspend fun getMediaByBucketOnce(bucketId: String): List<MediaEntity>
 

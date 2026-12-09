@@ -1620,11 +1620,13 @@ fun AppNavigation(
                 }
 
                 val hiddenAlbumsForOverlay by viewModel.hiddenAlbumsFlow.collectAsState()
+                val smartAlbumsRevisionForOverlay by viewModel.smartAlbumsRevision.collectAsState()
                 androidx.compose.runtime.LaunchedEffect(
                     isOverlayVisible,
                     overlayState.mediaType,
                     overlayState.albumId,
-                    hiddenAlbumsForOverlay
+                    hiddenAlbumsForOverlay,
+                    smartAlbumsRevisionForOverlay
                 ) {
                     if (!isOverlayVisible) return@LaunchedEffect
                     if (isSmartAlbumOverlay) {
@@ -2485,6 +2487,7 @@ fun AppNavigation(
                     }
                 }
 
+                var lastSearchTabTapMs by remember { mutableStateOf(0L) }
                 val handleTabNavigation: (NavItem) -> Unit = { item ->
                     when (item.route) {
                         Screen.Photos.route -> {
@@ -2508,13 +2511,22 @@ fun AppNavigation(
                             }
                         }
                         Screen.Search.route -> {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val isDoubleTap = (now - lastSearchTabTapMs) <= 450L
+                            lastSearchTabTapMs = now
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (activeRoute != Screen.Search.route) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 navController.navigate(Screen.Search.route) {
                                     launchSingleTop = true
                                     restoreState = true
                                     popUpTo(startDestination) { saveState = true }
                                 }
+                                if (isDoubleTap) {
+                                    viewModel.activateSearchBarAndFocus()
+                                }
+                            } else {
+                                // Re-tapping active Search tab activates the search input immediately
+                                viewModel.activateSearchBarAndFocus()
                             }
                         }
                     }
@@ -2679,15 +2691,7 @@ fun AppNavigation(
                                     onClick = {
                                         showMoreMenu = false
                                         currentAlbumId?.let { albumId ->
-                                            viewModel.hideSelectedFromSmartAlbum(context, albumId) { count ->
-                                                if (count > 0) {
-                                                    android.widget.Toast.makeText(
-                                                        context,
-                                                        "Hidden $count ${if (count == 1) "item" else "items"} from this label",
-                                                        android.widget.Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
+                                            viewModel.hideSelectedFromSmartAlbum(context, albumId)
                                         }
                                     }
                                 )
@@ -2735,6 +2739,7 @@ fun AppNavigation(
             }
 
             val albumVisibilityFeedback by viewModel.albumVisibilityFeedback.collectAsState()
+            val smartLabelVisibilityFeedback by viewModel.smartLabelVisibilityFeedback.collectAsState()
             val feedbackBottomPadding = if (effectiveShowNavBar) {
                 com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding() + 8.dp
             } else {
@@ -2760,6 +2765,17 @@ fun AppNavigation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(60f)
+            )
+            com.prantiux.pixelgallery.ui.components.SmartLabelVisibilityFeedbackHost(
+                feedback = smartLabelVisibilityFeedback,
+                bottomPadding = feedbackBottomPadding,
+                onUndo = { item ->
+                    viewModel.undoSmartLabelRemoval(item)
+                },
+                onDismiss = { viewModel.dismissSmartLabelVisibilityFeedback() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(61f)
             )
         }
     }

@@ -1,9 +1,15 @@
 package com.prantiux.pixelgallery.ml
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import androidx.work.CoroutineWorker
@@ -13,209 +19,313 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.prantiux.pixelgallery.BuildConfig
 import com.prantiux.pixelgallery.data.AppDatabase
+import com.prantiux.pixelgallery.data.MediaEntity
 import com.prantiux.pixelgallery.data.MediaLabelEntity
-import com.prantiux.pixelgallery.data.toMediaItem
+import com.prantiux.pixelgallery.data.MediaRepository
+import com.prantiux.pixelgallery.ui.utils.PermissionUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
- * Background worker for processing images with ML Kit Image Labeling
- * 
- * Features:
- * - Runs only when device is charging
- * - Processes images in batches (10-20 per run)
- * - Skips already-processed images
- * - Uses downscaled bitmaps (224x224) for efficiency
- * - 100% on-device, no cloud APIs
+ * Optimized on-device ML Kit worker for image labeling and gated OCR text indexing.
+ *
+ * Key properties:
+ * - Queries only unlabeled images via SQL LEFT JOIN ordered newest-first.
+ * - Runs ImageLabeler at 256px across continuous session chunks with persistent ML Kit clients.
+ * - Gates heavier 512px TextRecognizer (OCR) to screenshots, document paths, and text-like visual labels.
+ * - Pipelines 1-frame-ahead I/O decoding using a bounded Channel(capacity = 2) on THREAD_PRIORITY_BACKGROUND.
+ * - Respects thermal throttling and foreground UI load; syncs new MediaStore photos when running while closed.
  */
 class ImageLabelWorker(
     context: Context,
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
+    private data class DecodedLabelFrame(
+        val media: MediaEntity,
+        val labelBitmap: Bitmap?
+    )
+
     companion object {
         private const val TAG = "ImageLabelWorker"
-        private const val TARGET_IMAGE_SIZE = 512 // Downscale cleanly for both labeling and OCR
-        private const val OCR_SYNTHETIC_CONFIDENCE = 0.88f
-        private const val OCR_WORD_CONFIDENCE = 0.90f
-        private val OCR_TOKEN_REGEX = Regex("[\\p{L}\\p{N}]{3,24}")
         const val KEY_PROGRESS = "progress"
         const val KEY_TOTAL = "total"
-        private const val PROGRESS_UPDATE_INTERVAL = 5 // Update progress every 5 images
-        private const val BATCH_LIMIT = 50 // Only process 50 images per run to avoid CPU starvation
+        const val KEY_USER_INITIATED = "user_initiated"
     }
 
     override suspend fun doWork(): Result {
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "═══════════════════════════════════════")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "🤖 ML IMAGE LABELING WORKER STARTED")
-        if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "═══════════════════════════════════════")
-        
+        val sessionStartMs = SystemClock.elapsedRealtime()
+        val userInitiated = inputData.getBoolean(KEY_USER_INITIATED, false)
+
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Starting ML indexing session (userInitiated=$userInitiated)")
+        }
+
         return try {
             val database = AppDatabase.getDatabase(applicationContext)
+            val mediaDao = database.mediaDao()
             val labelDao = database.mediaLabelDao()
-            // Get all images from Room (Room-first)
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "📸 Loading images from Room...")
-            val allImages = database.mediaDao().getAllImagesOnce().map { it.toMediaItem() }
-            val totalImages = allImages.size
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "📊 Total images found: $totalImages")
-            
-            // Get already processed IDs
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "🔍 Checking already processed images...")
-            val processedIds = labelDao.getAllProcessedIds().toSet()
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "✅ Already labeled: ${processedIds.size} images")
-            
-            // Filter unprocessed images
-            val unprocessedImages = allImages.filter { it.id !in processedIds }
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "⏳ Remaining to process: ${unprocessedImages.size} images")
-            
-            if (unprocessedImages.isEmpty()) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "")
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "═══════════════════════════════════════")
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "🎉 ALL IMAGES ALREADY LABELED!")
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "📊 Total: $totalImages / $totalImages (100%)")
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "═══════════════════════════════════════")
-                return Result.success(workDataOf(
-                    KEY_PROGRESS to totalImages,
-                    KEY_TOTAL to totalImages
-                ))
+
+            // If woken up in background while app was closed, discover brand-new MediaStore photos first.
+            if (!userInitiated && !isStopped && !isAppInForeground() &&
+                PermissionUtils.hasMediaPermission(applicationContext)
+            ) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        MediaRepository(applicationContext).syncMediaStoreDeltaToRoom(database)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w(TAG, "Background MediaStore delta sync skipped: ${e.message}")
+                }
             }
-            
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "")
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "📦 Processing ALL ${unprocessedImages.size} images continuously...")
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(TAG, "───────────────────────────────────────")
-            
-            // Process at most BATCH_LIMIT images to avoid CPU starvation
-            val batch = unprocessedImages.take(BATCH_LIMIT)
-            
-            val options = ImageLabelerOptions.Builder()
+
+            val totalImages = mediaDao.getImageCount()
+            val initialRemaining = mediaDao.getUnlabeledImageCount()
+            val initialLabeled = (totalImages - initialRemaining).coerceIn(0, totalImages)
+
+            if (initialRemaining == 0) {
+                if (BuildConfig.DEBUG) Log.d(TAG, "All $totalImages images already labeled")
+                return Result.success(
+                    workDataOf(
+                        KEY_PROGRESS to totalImages,
+                        KEY_TOTAL to totalImages
+                    )
+                )
+            }
+
+            val maxSessionItems = if (userInitiated) {
+                MlIndexingPolicy.MAX_MANUAL_SESSION_ITEMS
+            } else {
+                MlIndexingPolicy.MAX_CHARGING_SESSION_ITEMS
+            }
+
+            val labelerOptions = ImageLabelerOptions.Builder()
                 .setConfidenceThreshold(0.6f)
                 .build()
-            val labeler = ImageLabeling.getClient(options)
-            val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val labeler = ImageLabeling.getClient(labelerOptions)
+            var textRecognizer: TextRecognizer? = null
 
-            var successCount = 0
-            val pendingInserts = ArrayList<MediaLabelEntity>(PROGRESS_UPDATE_INTERVAL)
+            var processedThisSession = 0
+            val pendingInserts = ArrayList<MediaLabelEntity>(MlIndexingPolicy.DB_FLUSH_INTERVAL)
 
-            try {
-                batch.forEachIndexed { index, mediaItem ->
-                    if (isStopped) return@forEachIndexed
-                    val currentNum = index + 1
-                    val totalCount = batch.size
-                    var bitmap: Bitmap? = null
-                    try {
-                        bitmap = loadDownscaledBitmap(mediaItem.uri.toString(), TARGET_IMAGE_SIZE)
-
-                        if (bitmap != null) {
-                            val image = InputImage.fromBitmap(bitmap, 0)
-                            val labels = labeler.process(image).await()
-                            val ocrTokens = try {
-                                val ocrResult = textRecognizer.process(image).await()
-                                OCR_TOKEN_REGEX.findAll(ocrResult.text)
-                                    .map { it.value.lowercase().replace(",", "").replace(":", "") }
-                                    .distinct()
-                                    .take(40)
-                                    .toList()
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                emptyList()
-                            }
-
-                            val merged = LinkedHashMap<String, Float>()
-                            labels.forEach { label ->
-                                val clean = label.text.lowercase().replace(",", "").replace(":", "").trim()
-                                if (clean.isNotEmpty()) {
-                                    val prev = merged[clean] ?: 0f
-                                    if (label.confidence > prev) merged[clean] = label.confidence
-                                }
-                            }
-                            if (ocrTokens.size >= 4) {
-                                merged.putIfAbsent("document", OCR_SYNTHETIC_CONFIDENCE)
-                                merged.putIfAbsent("text", OCR_SYNTHETIC_CONFIDENCE)
-                            }
-                            ocrTokens.forEach { token ->
-                                val prev = merged[token] ?: 0f
-                                if (OCR_WORD_CONFIDENCE > prev) {
-                                    merged[token] = OCR_WORD_CONFIDENCE
-                                }
-                            }
-
-                            pendingInserts.add(
-                                MediaLabelEntity(
-                                    mediaId = mediaItem.id,
-                                    labels = merged.keys.joinToString(","),
-                                    labelsWithConfidence = merged.entries.joinToString(",") { (lbl, conf) ->
-                                        "$lbl:$conf"
-                                    }
-                                )
-                            )
-                            successCount++
-                        } else {
-                            Log.w(TAG, "Failed to load bitmap for ${mediaItem.id}; marking processed to avoid retry loop")
-                            pendingInserts.add(
-                                MediaLabelEntity(
-                                    mediaId = mediaItem.id,
-                                    labels = "",
-                                    labelsWithConfidence = ""
-                                )
-                            )
-                            successCount++
-                        }
-
-                        if (pendingInserts.size >= PROGRESS_UPDATE_INTERVAL || currentNum == totalCount) {
-                            labelDao.insertAll(pendingInserts.toList())
-                            pendingInserts.clear()
-                            val currentProcessed = processedIds.size + successCount
-                            setProgress(
-                                workDataOf(
-                                    KEY_PROGRESS to currentProcessed,
-                                    KEY_TOTAL to totalImages
-                                )
-                            )
-                        }
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        Log.e(TAG, "Error labeling ${mediaItem.id}: ${e.message}")
-                        pendingInserts.add(
-                            MediaLabelEntity(
-                                mediaId = mediaItem.id,
-                                labels = "",
-                                labelsWithConfidence = ""
-                            )
-                        )
-                        successCount++
-                    } finally {
-                        bitmap?.let { if (!it.isRecycled) it.recycle() }
-                    }
-
-                    kotlinx.coroutines.delay(50)
-                }
-
-                if (pendingInserts.isNotEmpty()) {
-                    labelDao.insertAll(pendingInserts)
-                    pendingInserts.clear()
-                }
-            } finally {
-                try { labeler.close() } catch (_: Exception) {}
-                try { textRecognizer.close() } catch (_: Exception) {}
+            suspend fun flushPending(force: Boolean) {
+                if (pendingInserts.isEmpty()) return
+                if (!force && pendingInserts.size < MlIndexingPolicy.DB_FLUSH_INTERVAL) return
+                labelDao.insertAll(pendingInserts.toList())
+                pendingInserts.clear()
+                val currentProcessed = (initialLabeled + processedThisSession).coerceAtMost(totalImages)
+                setProgress(
+                    workDataOf(
+                        KEY_PROGRESS to currentProcessed,
+                        KEY_TOTAL to totalImages
+                    )
+                )
             }
 
-            val processedCount = processedIds.size + successCount
+            try {
+                while (!isStopped && processedThisSession < maxSessionItems) {
+                    if (!userInitiated && !ImageLabelScheduler.isCharging(applicationContext)) {
+                        if (BuildConfig.DEBUG) Log.d(TAG, "Device unplugged during background session; stopping cleanly")
+                        break
+                    }
+                    if ((SystemClock.elapsedRealtime() - sessionStartMs) >= MlIndexingPolicy.MAX_SESSION_DURATION_MS) {
+                        if (BuildConfig.DEBUG) Log.d(TAG, "Approaching WorkManager execution window; handing off")
+                        break
+                    }
 
-            // Chain the next batch safely after current worker completes using APPEND_OR_REPLACE
-            if (!isStopped && unprocessedImages.size > batch.size && ImageLabelScheduler.isCharging(applicationContext)) {
-                ImageLabelScheduler.scheduleDeferredLabeling(
-                    applicationContext,
-                    delaySeconds = 5L,
-                    appendChain = true
+                    val chunkLimit = minOf(
+                        MlIndexingPolicy.SESSION_CHUNK_LIMIT,
+                        maxSessionItems - processedThisSession
+                    )
+                    val chunk = mediaDao.getUnlabeledImagesBatch(chunkLimit)
+                    if (chunk.isEmpty()) break
+
+                    coroutineScope {
+                        val frameChannel = Channel<DecodedLabelFrame>(capacity = 2)
+
+                        val producerJob = launch(Dispatchers.IO) {
+                            val previousPriority = Process.getThreadPriority(Process.myTid())
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                            try {
+                                for (media in chunk) {
+                                    if (isStopped) break
+                                    val bitmap = loadDownscaledBitmap(media.uri, MlIndexingPolicy.LABEL_IMAGE_SIZE)
+                                    frameChannel.send(DecodedLabelFrame(media, bitmap))
+                                }
+                            } finally {
+                                Process.setThreadPriority(previousPriority)
+                                frameChannel.close()
+                            }
+                        }
+
+                        try {
+                            withContext(Dispatchers.Default) {
+                                val previousPriority = Process.getThreadPriority(Process.myTid())
+                                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                                try {
+                                    for (frame in frameChannel) {
+                                        var labelBitmap = frame.labelBitmap
+                                        var ocrBitmap: Bitmap? = null
+                                        try {
+                                            if (labelBitmap != null) {
+                                                val visualImage = InputImage.fromBitmap(labelBitmap, 0)
+                                                val visualResults = labeler.process(visualImage).await()
+                                                val visualPairs = visualResults.map { it.text to it.confidence }
+
+                                                val needsOcr = MlIndexingPolicy.shouldRunOcrForImage(
+                                                    bucketName = frame.media.bucketName,
+                                                    displayName = frame.media.displayName,
+                                                    path = frame.media.path,
+                                                    width = frame.media.width,
+                                                    height = frame.media.height,
+                                                    detectedLabels = visualPairs.map { it.first }
+                                                )
+
+                                                val ocrTokens = if (needsOcr && !isStopped) {
+                                                    val recognizer = textRecognizer ?: TextRecognition
+                                                        .getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                                                        .also { textRecognizer = it }
+
+                                                    ocrBitmap = withContext(Dispatchers.IO) {
+                                                        loadDownscaledBitmap(
+                                                            frame.media.uri,
+                                                            MlIndexingPolicy.OCR_IMAGE_SIZE
+                                                        )
+                                                    }
+                                                    val inputBitmapForOcr = ocrBitmap ?: labelBitmap
+                                                    if (ocrBitmap != null && !labelBitmap.isRecycled) {
+                                                        labelBitmap.recycle()
+                                                        labelBitmap = null
+                                                    }
+                                                    try {
+                                                        val ocrResult = recognizer
+                                                            .process(InputImage.fromBitmap(inputBitmapForOcr, 0))
+                                                            .await()
+                                                        MlIndexingPolicy.extractOcrTokens(ocrResult.text)
+                                                    } catch (e: Exception) {
+                                                        if (e is CancellationException) throw e
+                                                        emptyList()
+                                                    }
+                                                } else {
+                                                    emptyList()
+                                                }
+
+                                                val (labelsCsv, labelsWithConfidenceCsv) =
+                                                    MlIndexingPolicy.mergeLabelsAndOcr(visualPairs, ocrTokens)
+
+                                                pendingInserts.add(
+                                                    MediaLabelEntity(
+                                                        mediaId = frame.media.id,
+                                                        labels = labelsCsv,
+                                                        labelsWithConfidence = labelsWithConfidenceCsv
+                                                    )
+                                                )
+                                            } else {
+                                                Log.w(TAG, "Failed to decode bitmap for ${frame.media.id}; marking processed")
+                                                pendingInserts.add(
+                                                    MediaLabelEntity(
+                                                        mediaId = frame.media.id,
+                                                        labels = "",
+                                                        labelsWithConfidence = ""
+                                                    )
+                                                )
+                                            }
+                                            processedThisSession++
+                                        } catch (e: Exception) {
+                                            if (e is CancellationException) throw e
+                                            Log.e(TAG, "Error labeling ${frame.media.id}: ${e.message}")
+                                            pendingInserts.add(
+                                                MediaLabelEntity(
+                                                    mediaId = frame.media.id,
+                                                    labels = "",
+                                                    labelsWithConfidence = ""
+                                                )
+                                            )
+                                            processedThisSession++
+                                        } finally {
+                                            labelBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                            ocrBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                        }
+
+                                        flushPending(force = false)
+
+                                        if (isStopped) break
+                                        if (!userInitiated && !ImageLabelScheduler.isCharging(applicationContext)) break
+
+                                        val delayMs = MlIndexingPolicy.computeAdaptiveDelayMs(
+                                            isCharging = ImageLabelScheduler.isCharging(applicationContext),
+                                            isAppInForeground = isAppInForeground(),
+                                            isThermalThrottled = isThermalThrottled()
+                                        )
+                                        if (delayMs > 0L) {
+                                            delay(delayMs)
+                                        }
+                                    }
+                                } finally {
+                                    Process.setThreadPriority(previousPriority)
+                                }
+                            }
+                        } finally {
+                            producerJob.cancel()
+                            while (true) {
+                                val leftover = frameChannel.tryReceive().getOrNull() ?: break
+                                leftover.labelBitmap?.let { if (!it.isRecycled) it.recycle() }
+                            }
+                        }
+                    }
+
+                    // Ensure chunk rows are committed before fetching the next unlabeled LEFT JOIN batch
+                    flushPending(force = true)
+                }
+
+                flushPending(force = true)
+            } finally {
+                try { labeler.close() } catch (_: Exception) {}
+                try { textRecognizer?.close() } catch (_: Exception) {}
+            }
+
+            val remainingAfterSession = mediaDao.getUnlabeledImageCount()
+            val finalProcessed = (totalImages - remainingAfterSession).coerceIn(0, totalImages)
+
+            if (!isStopped && remainingAfterSession > 0) {
+                if (userInitiated) {
+                    ImageLabelScheduler.enqueueManualLabeling(
+                        applicationContext,
+                        delaySeconds = 1L,
+                        appendChain = true
+                    )
+                } else if (ImageLabelScheduler.isCharging(applicationContext)) {
+                    ImageLabelScheduler.scheduleDeferredLabeling(
+                        applicationContext,
+                        delaySeconds = 5L,
+                        appendChain = true
+                    )
+                }
+            }
+
+            if (BuildConfig.DEBUG) {
+                val elapsed = SystemClock.elapsedRealtime() - sessionStartMs
+                Log.d(
+                    TAG,
+                    "Session finished in ${elapsed}ms: processedThisSession=$processedThisSession, total=$finalProcessed/$totalImages"
                 )
             }
 
             Result.success(
                 workDataOf(
-                    KEY_PROGRESS to processedCount,
+                    KEY_PROGRESS to finalProcessed,
                     KEY_TOTAL to totalImages
                 )
             )
@@ -226,13 +336,37 @@ class ImageLabelWorker(
         }
     }
 
+    private fun isAppInForeground(): Boolean {
+        return try {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val screenOn = powerManager?.isInteractive != false
+            screenOn && info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isThermalThrottled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return try {
+            val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val status = powerManager?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+            status >= PowerManager.THERMAL_STATUS_MODERATE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
-     * Load bitmap downscaled to target size for efficient ML processing.
-     * Prefers ContentResolver.loadThumbnail on API 29+ (respects EXIF orientation).
+     * Load bitmap downscaled to [targetSize] for ML processing.
+     * Uses ContentResolver.loadThumbnail on API 29+, ImageDecoder single-pass on API 28+,
+     * and RGB_565 BitmapFactory + EXIF fallback on older or unsupported sources.
      */
     private fun loadDownscaledBitmap(uriString: String, targetSize: Int): Bitmap? {
         return try {
-            val uri = android.net.Uri.parse(uriString)
+            val uri = Uri.parse(uriString)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     return applicationContext.contentResolver.loadThumbnail(
@@ -241,7 +375,27 @@ class ImageLabelWorker(
                         null
                     )
                 } catch (_: Exception) {
-                    // Fall back to stream decode when thumbnail provider rejects a format
+                    // Fall back when thumbnail provider declines a format
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val source = ImageDecoder.createSource(applicationContext.contentResolver, uri)
+                    return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.isMutableRequired = false
+                        val srcW = info.size.width
+                        val srcH = info.size.height
+                        if (srcW > targetSize || srcH > targetSize) {
+                            val scale = targetSize.toFloat() / maxOf(srcW, srcH).toFloat()
+                            val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+                            val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+                            decoder.setTargetSize(dstW, dstH)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Fall back to BitmapFactory on formats rejected by ImageDecoder
                 }
             }
 
@@ -263,6 +417,7 @@ class ImageLabelWorker(
 
             val decodeOptions = BitmapFactory.Options().apply {
                 this.inSampleSize = inSampleSize
+                this.inPreferredConfig = Bitmap.Config.RGB_565
                 inJustDecodeBounds = false
             }
             val rawBitmap = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->

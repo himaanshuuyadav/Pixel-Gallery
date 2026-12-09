@@ -5,7 +5,6 @@ import android.net.Uri
 import com.prantiux.pixelgallery.model.Album
 import com.prantiux.pixelgallery.model.CategorizedAlbums
 import com.prantiux.pixelgallery.model.MediaItem
-import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.prantiux.pixelgallery.data.AppDatabase
@@ -41,17 +40,5 @@ class AlbumRepository(private val context: Context) {
                 null
             }
         }.sortedByDescending { it.itemCount }
-    }
-
-    /**
-     * Load ML-based smart albums (used by Search screen only)
-     */
-    suspend fun loadSmartAlbums(): List<Album> = withContext(Dispatchers.IO) {
-        try {
-            SmartAlbumGenerator.generateSmartAlbums(context)
-        } catch (e: Exception) {
-            android.util.Log.e("AlbumRepository", "Error loading smart albums", e)
-            emptyList()
-        }
     }
 }

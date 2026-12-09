@@ -297,25 +297,36 @@ private fun MediaOverlayImpl(
     val editCompletion by com.prantiux.pixelgallery.model.MediaEventBus.editCompletion.collectAsState()
     var pendingEditTargetId by remember { mutableStateOf<Long?>(null) }
 
-    // Notification pill state (favorites, save as copy, replace)
+    // Notification pill state (favorites, save as copy, replace, frame export)
     var showNotificationPill by remember { mutableStateOf(false) }
+    var notificationEventId by remember { mutableLongStateOf(0L) }
     var notificationMessage by remember { mutableStateOf("") }
     var notificationIcon by remember { mutableStateOf(FontIcons.Favorite) }
     var notificationIconFilled by remember { mutableStateOf(true) }
+    var notificationActionLabel by remember { mutableStateOf<String?>(null) }
+    var notificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingExportedFrameUri by remember { mutableStateOf<Uri?>(null) }
 
-    // Auto-hide notification message after 2 seconds
-    LaunchedEffect(showNotificationPill) {
+    // Auto-hide notification message; reset timer whenever a new pill triggers
+    LaunchedEffect(showNotificationPill, notificationEventId) {
         if (showNotificationPill) {
-            kotlinx.coroutines.delay(2000)
+            kotlinx.coroutines.delay(if (notificationActionLabel != null) 3200 else 2000)
             showNotificationPill = false
         }
     }
 
-    val showPillNotification: (message: String, icon: String, filled: Boolean) -> Unit = { msg, icon, filled ->
+    val showPillNotificationWithAction: (message: String, icon: String, filled: Boolean, actionLabel: String?, onAction: (() -> Unit)?) -> Unit = { msg, icon, filled, actionLabel, onAction ->
         notificationMessage = msg
         notificationIcon = icon
         notificationIconFilled = filled
+        notificationActionLabel = actionLabel
+        notificationAction = onAction
+        notificationEventId += 1L
         showNotificationPill = true
+    }
+
+    val showPillNotification: (message: String, icon: String, filled: Boolean) -> Unit = { msg, icon, filled ->
+        showPillNotificationWithAction(msg, icon, filled, null, null)
     }
 
     val editLauncher = rememberLauncherForActivityResult(
@@ -343,6 +354,23 @@ private fun MediaOverlayImpl(
                     currentlyViewedId = savedId
                 }
                 showPillNotification("Image replaced successfully", FontIcons.Check, false)
+            }
+        }
+    }
+
+    // Jump to an exported video frame once Room sync makes it available (or open via external viewer if filtered out of current album)
+    LaunchedEffect(mediaItems, pendingExportedFrameUri) {
+        val targetUri = pendingExportedFrameUri ?: return@LaunchedEffect
+        val idx = mediaItems.indexOfFirst { it.uri == targetUri }
+        if (idx >= 0) {
+            currentIndex = idx
+            currentlyViewedId = mediaItems[idx].id
+            pendingExportedFrameUri = null
+        } else {
+            kotlinx.coroutines.delay(1200)
+            if (pendingExportedFrameUri == targetUri) {
+                pendingExportedFrameUri = null
+                viewModel.openExternalMedia(context, targetUri, "image/jpeg")
             }
         }
     }
@@ -2930,7 +2958,13 @@ unicode = FontIcons.FastForward,
         }
 
 
-        // Notification message pill (favorites, save as copy, replace) - appears below top bar with animation
+        // Notification message pill (favorites, save as copy, replace, frame export)
+        val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val pillTopPadding = if (controlsVisible && !isVideoFullscreen && topBarBounds != null) {
+            with(density) { topBarBounds!!.height.toDp() + 16.dp }
+        } else {
+            statusBarTopPadding + 16.dp
+        }
         AnimatedVisibility(
             visible = showNotificationPill,
             enter = fadeIn(animationSpec = tween(200)) + slideInVertically(
@@ -2943,12 +2977,14 @@ unicode = FontIcons.FastForward,
             ),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = with(density) { (topBarBounds?.height?.toDp() ?: 56.dp) + 16.dp }) // Space below top bar
+                .zIndex(95f)
+                .padding(top = pillTopPadding)
         ) {
             Surface(
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 6.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .animateContentSize(
@@ -2959,7 +2995,12 @@ unicode = FontIcons.FastForward,
                     )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = if (notificationActionLabel != null) 8.dp else 16.dp,
+                        top = if (notificationActionLabel != null) 6.dp else 12.dp,
+                        bottom = if (notificationActionLabel != null) 6.dp else 12.dp
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2982,6 +3023,31 @@ unicode = FontIcons.FastForward,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                    }
+                    val actionText = notificationActionLabel
+                    val actionCallback = notificationAction
+                    if (actionText != null && actionCallback != null) {
+                        Surface(
+                            onClick = {
+                                showNotificationPill = false
+                                actionCallback()
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = actionText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3025,6 +3091,37 @@ unicode = FontIcons.FastForward,
                             },
                             onInteraction = {
                                 lastInteractionTime = System.currentTimeMillis()
+                            },
+                            onFrameExportResult = { savedUri ->
+                                if (savedUri != null) {
+                                    viewModel.refresh(context, showLoader = false, force = true)
+                                    showPillNotificationWithAction(
+                                        "Frame saved to gallery",
+                                        FontIcons.Check,
+                                        false,
+                                        "View"
+                                    ) {
+                                        exoPlayer?.pause()
+                                        isPlaying = false
+                                        if (isVideoFullscreen) {
+                                            isVideoFullscreen = false
+                                            isAnyVideoFullscreen = false
+                                        }
+                                        val existingIdx = mediaItems.indexOfFirst { it.uri == savedUri }
+                                        if (existingIdx >= 0) {
+                                            currentIndex = existingIdx
+                                            currentlyViewedId = mediaItems[existingIdx].id
+                                        } else {
+                                            pendingExportedFrameUri = savedUri
+                                        }
+                                    }
+                                } else {
+                                    showPillNotification(
+                                        "Failed to export frame",
+                                        FontIcons.Close,
+                                        false
+                                    )
+                                }
                             }
                         )
                     }
@@ -3280,7 +3377,8 @@ private fun CustomVideoControls(
     onPlayPauseClick: () -> Unit,
     onFullscreenChange: (Boolean) -> Unit,
     onControlsBoundsChanged: (androidx.compose.ui.geometry.Rect) -> Unit,
-    onInteraction: () -> Unit
+    onInteraction: () -> Unit,
+    onFrameExportResult: (Uri?) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     var isMuted by remember { mutableStateOf(exoPlayer.volume == 0f) }
@@ -3480,9 +3578,9 @@ private fun CustomVideoControls(
                                     if (mediaItem != null) {
                                         val position = exoPlayer.currentPosition
                                         coroutineScope.launch {
-                                            extractAndSaveFrame(context, mediaItem.uri, position, mediaItem.dateAdded * 1000L) { success ->
+                                            extractAndSaveFrame(context, mediaItem.uri, position, mediaItem.dateAdded * 1000L) { savedUri ->
                                                 isExportingFrame = false
-                                                Toast.makeText(context, if (success) "Frame saved to gallery!" else "Failed to save frame", Toast.LENGTH_SHORT).show()
+                                                onFrameExportResult(savedUri)
                                             }
                                         }
                                     } else {
@@ -3656,16 +3754,18 @@ private fun VideoTime(
 }
 
 /**
- * Extracts a frame from a video at a specific time and saves it to the MediaStore.
+ * Extracts a frame from a video at a specific time and saves it to MediaStore.
  */
-private suspend fun extractAndSaveFrame(context: Context, uri: android.net.Uri, positionMs: Long, mediaDateAddedMs: Long, onResult: (Boolean) -> Unit) {
+private suspend fun extractAndSaveFrame(context: Context, uri: android.net.Uri, positionMs: Long, mediaDateAddedMs: Long, onResult: (Uri?) -> Unit) {
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val retriever = android.media.MediaMetadataRetriever()
+        var bitmap: android.graphics.Bitmap? = null
         try {
             retriever.setDataSource(context, uri)
             // Use OPTION_CLOSEST for exact frame extraction instead of closest keyframe
-            val bitmap = retriever.getFrameAtTime(positionMs * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)
-            if (bitmap != null) {
+            bitmap = retriever.getFrameAtTime(positionMs * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST)
+            val capturedBitmap = bitmap
+            if (capturedBitmap != null) {
                 // Use exact timestamp from source video
                 val exactFrameTimeMs = mediaDateAddedMs
                 val exactFrameTimeSeconds = exactFrameTimeMs / 1000
@@ -3685,7 +3785,7 @@ private suspend fun extractAndSaveFrame(context: Context, uri: android.net.Uri, 
                 val imageUri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 if (imageUri != null) {
                     context.contentResolver.openOutputStream(imageUri)?.use { out ->
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 100, out)
+                        capturedBitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 100, out)
                     }
 
                     // Write EXIF Date so MediaStore picks it up on Android Q+
@@ -3721,27 +3821,32 @@ private suspend fun extractAndSaveFrame(context: Context, uri: android.net.Uri, 
                     }
 
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        onResult(true)
+                        onResult(imageUri)
                     }
                 } else {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        onResult(false)
+                        onResult(null)
                     }
                 }
             } else {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    onResult(false)
+                    onResult(null)
                 }
             }
         } catch (e: Exception) {
             e.printStackTrace()
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                onResult(false)
+                onResult(null)
             }
         } finally {
             try {
+                if (bitmap != null && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            } catch (_: Exception) {}
+            try {
                 retriever.release()
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         }
     }
 }

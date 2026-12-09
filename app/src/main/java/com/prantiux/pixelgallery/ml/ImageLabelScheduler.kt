@@ -94,6 +94,29 @@ object ImageLabelScheduler {
             oneTimeWork
         )
     }
+
+    /**
+     * Enqueue user-triggered one-time labeling (runs without requiring a charger
+     * so manual "Index remaining" / "Rebuild index" actions complete cleanly).
+     */
+    fun enqueueManualLabeling(
+        context: Context,
+        delaySeconds: Long = 0L,
+        appendChain: Boolean = false
+    ) {
+        val builder = OneTimeWorkRequestBuilder<ImageLabelWorker>()
+            .setInputData(workDataOf(ImageLabelWorker.KEY_USER_INITIATED to true))
+            .addTag(LABEL_WORK_TAG)
+        if (delaySeconds > 0L) {
+            builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+        }
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            LABEL_WORK_TAG,
+            if (appendChain) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,
+            builder.build()
+        )
+    }
     
     /**
      * Check if device is currently charging

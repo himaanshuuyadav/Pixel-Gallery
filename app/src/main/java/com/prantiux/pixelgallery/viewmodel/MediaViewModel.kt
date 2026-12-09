@@ -250,6 +250,21 @@ class MediaViewModel : ViewModel() {
 
     private val _albumVisibilityFeedback = MutableStateFlow<AlbumVisibilityFeedback?>(null)
     val albumVisibilityFeedback: StateFlow<AlbumVisibilityFeedback?> = _albumVisibilityFeedback.asStateFlow()
+
+    data class SmartLabelVisibilityFeedback(
+        val smartAlbumId: String,
+        val albumName: String,
+        val itemCount: Int,
+        val previousEntities: List<com.prantiux.pixelgallery.data.MediaLabelEntity>,
+        val isRestored: Boolean = false,
+        val eventId: Long = System.nanoTime()
+    )
+
+    private val _smartLabelVisibilityFeedback = MutableStateFlow<SmartLabelVisibilityFeedback?>(null)
+    val smartLabelVisibilityFeedback: StateFlow<SmartLabelVisibilityFeedback?> = _smartLabelVisibilityFeedback.asStateFlow()
+
+    private val _smartAlbumsRevision = MutableStateFlow(0L)
+    val smartAlbumsRevision: StateFlow<Long> = _smartAlbumsRevision.asStateFlow()
     
     // Pinch gesture enabled state
     private val _pinchGestureEnabled = MutableStateFlow(true)
@@ -318,7 +333,8 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val totalImages = database.mediaDao().getImageCount()
-                val processedCount = database.mediaLabelDao().getProcessedCount()
+                val unlabeledImages = database.mediaDao().getUnlabeledImageCount()
+                val processedCount = (totalImages - unlabeledImages).coerceIn(0, totalImages)
                 _indexingStatus.value = Pair(processedCount, totalImages)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -328,14 +344,7 @@ class MediaViewModel : ViewModel() {
 
     fun triggerManualIndexing(context: android.content.Context) {
         viewModelScope.launch {
-            val oneTimeWork = androidx.work.OneTimeWorkRequestBuilder<com.prantiux.pixelgallery.ml.ImageLabelWorker>()
-                .addTag("image_labeling")
-                .build()
-            androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
-                "image_labeling",
-                androidx.work.ExistingWorkPolicy.REPLACE,
-                oneTimeWork
-            )
+            com.prantiux.pixelgallery.ml.ImageLabelScheduler.enqueueManualLabeling(context)
             refreshIndexingStatus()
         }
     }
@@ -347,6 +356,7 @@ class MediaViewModel : ViewModel() {
                 val totalImages = database.mediaDao().getImageCount()
                 _indexingStatus.value = Pair(0, totalImages)
                 _labelingProgress.value = Pair(0, totalImages)
+                _smartAlbumsRevision.value += 1L
             }
             triggerManualIndexing(context.applicationContext)
         }
@@ -379,6 +389,9 @@ class MediaViewModel : ViewModel() {
     
     private val _isSearchBarActive = MutableStateFlow(false)
     val isSearchBarActive: StateFlow<Boolean> = _isSearchBarActive.asStateFlow()
+
+    private val _searchFocusRequestId = MutableStateFlow(0L)
+    val searchFocusRequestId: StateFlow<Long> = _searchFocusRequestId.asStateFlow()
 
     private val _topMlLabels = MutableStateFlow<List<String>>(emptyList())
     val topMlLabels: StateFlow<List<String>> = _topMlLabels.asStateFlow()
@@ -414,6 +427,11 @@ class MediaViewModel : ViewModel() {
 
     fun setSearchBarActive(active: Boolean) {
         _isSearchBarActive.value = active
+    }
+
+    fun activateSearchBarAndFocus() {
+        _isSearchBarActive.value = true
+        _searchFocusRequestId.value += 1L
     }
 
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -1695,7 +1713,6 @@ class MediaViewModel : ViewModel() {
                 isSyncing = true
             }
 
-            val streamedIds = LinkedHashSet<Long>()
             var streamedItemCount = 0
             if (showLoader) {
                 _isLoading.value = true
@@ -1705,80 +1722,17 @@ class MediaViewModel : ViewModel() {
             if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "refresh(): Starting delta MediaStore → Room sync")
 
             try {
-                val existingSignatures = database.mediaDao()
-                    .getAllSyncSignatures()
-                    .associateBy { it.id }
-
-                // Fast path ONLY for cold start when Room cache is still empty
-                if (existingSignatures.isEmpty()) {
+                val syncResult = repository.syncMediaStoreDeltaToRoom(database) {
                     _fastMediaFlow.value = repository.fetchInitialFastBatch(250)
                 }
+                streamedItemCount = syncResult.streamedCount
 
-                val zoneId = java.time.ZoneId.systemDefault()
-                val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
-                val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
-
-                val changedOrNewEntities = ArrayList<MediaEntity>()
-
-                repository.streamAllMediaBatches().collect { mediaBatch ->
-                    streamedItemCount += mediaBatch.size
-                    for (item in mediaBatch) {
-                        streamedIds.add(item.id)
-                        val existing = existingSignatures[item.id]
-                        val changed = existing == null ||
-                            existing.dateAdded != item.dateAdded ||
-                            existing.size != item.size ||
-                            existing.bucketId != item.bucketId ||
-                            existing.displayName != item.displayName ||
-                            existing.dateGroupDay.isEmpty()
-
-                        if (changed) {
-                            val instant = java.time.Instant.ofEpochSecond(item.dateAdded)
-                            val zonedDateTime = instant.atZone(zoneId)
-                            changedOrNewEntities.add(
-                                MediaEntity(
-                                    id = item.id,
-                                    uri = item.uri.toString(),
-                                    displayName = item.displayName,
-                                    dateAdded = item.dateAdded,
-                                    bucketId = item.bucketId,
-                                    bucketName = item.bucketName,
-                                    mimeType = item.mimeType,
-                                    width = item.width,
-                                    height = item.height,
-                                    size = item.size,
-                                    duration = if (item.isVideo) item.duration else null,
-                                    isVideo = item.isVideo,
-                                    path = item.path,
-                                    dateGroupDay = dayFormatter.format(zonedDateTime),
-                                    dateGroupMonth = monthFormatter.format(zonedDateTime)
-                                )
-                            )
-                        }
-                    }
-                }
-
-                val missingIds = existingSignatures.keys.filterNot { it in streamedIds }
-
-                // Only write to Room when MediaStore actually changed, preventing idle PagingSource invalidations
-                if (changedOrNewEntities.isNotEmpty() || missingIds.isNotEmpty()) {
-                    database.withTransaction {
-                        if (changedOrNewEntities.isNotEmpty()) {
-                            changedOrNewEntities.chunked(900).forEach { chunk ->
-                                database.mediaDao().upsertAll(chunk)
-                            }
-                        }
-                        if (missingIds.isNotEmpty()) {
-                            database.mediaDao().deleteByIdsChunked(missingIds)
-                            database.favoriteDao().removeFavoritesChunked(missingIds)
-                            database.mediaLabelDao().deleteLabelsForMediaIdsChunked(missingIds)
-                        }
-                    }
-
+                if (syncResult.changedOrAddedCount > 0 || syncResult.removedCount > 0) {
+                    _smartAlbumsRevision.value += 1L
                     if (com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(context)) {
                         ensureDefaultSelectedAlbums()
                     }
-                    if (allAlbumsFlow.value.isEmpty() && changedOrNewEntities.isNotEmpty()) {
+                    if (allAlbumsFlow.value.isEmpty() && syncResult.changedOrAddedCount > 0) {
                         _albumsRefreshTrigger.value += 1L
                     }
                 }
@@ -1791,11 +1745,11 @@ class MediaViewModel : ViewModel() {
                     val queryDuration = SystemClock.elapsedRealtime() - loadStart
                     android.util.Log.d(
                         "SYNC_ENGINE",
-                        "Delta sync complete in ${queryDuration}ms (scanned=$streamedItemCount, changed=${changedOrNewEntities.size}, removed=${missingIds.size})"
+                        "Delta sync complete in ${queryDuration}ms (scanned=$streamedItemCount, changed=${syncResult.changedOrAddedCount}, removed=${syncResult.removedCount})"
                     )
                 }
 
-                if (changedOrNewEntities.isNotEmpty()) {
+                if (syncResult.changedOrAddedCount > 0) {
                     scheduleDeferredLabelingIfNeeded(context)
                 }
             } catch (e: Exception) {
@@ -2686,62 +2640,112 @@ class MediaViewModel : ViewModel() {
             return
         }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                hideFromSmartAlbum(context, smartAlbumId, selectedIds)
+            val result = withContext(Dispatchers.IO) {
+                hideFromSmartAlbumWithSnapshots(context, smartAlbumId, selectedIds)
             }
             exitSelectionMode()
-            onComplete(selectedIds.size)
+            if (result != null && result.second.isNotEmpty()) {
+                _albumVisibilityFeedback.value = null
+                _smartLabelVisibilityFeedback.value = SmartLabelVisibilityFeedback(
+                    smartAlbumId = smartAlbumId,
+                    albumName = result.first,
+                    itemCount = result.second.size,
+                    previousEntities = result.second,
+                    isRestored = false
+                )
+            }
+            onComplete(result?.second?.size ?: 0)
         }
     }
 
     /**
-     * Hide selected items from a smart album by removing the associated labels
+     * Hide selected items from a smart album by stripping associated labels.
+     * Keeps an empty row rather than deleting so background ML indexing does not re-add them.
      */
     suspend fun hideFromSmartAlbum(context: Context, smartAlbumId: String, items: List<Long>) {
-        try {
+        hideFromSmartAlbumWithSnapshots(context, smartAlbumId, items)
+    }
+
+    private suspend fun hideFromSmartAlbumWithSnapshots(
+        context: Context,
+        smartAlbumId: String,
+        items: List<Long>
+    ): Pair<String, List<com.prantiux.pixelgallery.data.MediaLabelEntity>>? {
+        return try {
             val albumType = com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.fromId(smartAlbumId)
             if (albumType == null) {
                 android.util.Log.e("MediaViewModel", "Invalid smart album ID: $smartAlbumId")
-                return
+                return null
             }
-            
+
             val labelDao = database.mediaLabelDao()
             val labelsToRemove = albumType.positiveLabels.map { it.lowercase() }.toSet()
-            
+            val snapshots = ArrayList<com.prantiux.pixelgallery.data.MediaLabelEntity>(items.size)
+
             items.forEach { mediaItemId ->
-                // Get existing label entity
                 val existingEntity = labelDao.getLabelsForMedia(mediaItemId)
                 if (existingEntity != null) {
-                    // Parse existing labels
                     val parsedLabels = com.prantiux.pixelgallery.search.SearchResultFilter
                         .parseLabelsWithConfidence(existingEntity.labelsWithConfidence)
-                    
-                    // Filter out labels associated with this smart album
                     val filteredLabels = parsedLabels.filter { it.label !in labelsToRemove }
-                    
-                    if (filteredLabels.isEmpty()) {
-                        // Remove the entire entity if no labels remain
-                        labelDao.delete(existingEntity)
-                    } else {
-                        // Rebuild the labelsWithConfidence string
-                        val newLabelsString = filteredLabels.joinToString(",") { 
-                            "${it.label}:${String.format(java.util.Locale.US, "%.2f", it.confidence)}" 
+
+                    if (filteredLabels.size != parsedLabels.size) {
+                        snapshots.add(existingEntity)
+                        val updatedEntity = if (filteredLabels.isEmpty()) {
+                            // Keep empty row so LEFT JOIN ml.mediaId IS NULL won't re-index hidden items.
+                            existingEntity.copy(
+                                labels = "",
+                                labelsWithConfidence = ""
+                            )
+                        } else {
+                            val newLabelsString = filteredLabels.joinToString(",") {
+                                "${it.label}:${String.format(java.util.Locale.US, "%.2f", it.confidence)}"
+                            }
+                            existingEntity.copy(
+                                labels = filteredLabels.joinToString(",") { it.label },
+                                labelsWithConfidence = newLabelsString
+                            )
                         }
-                        
-                        // Update the entity
-                        val updatedEntity = existingEntity.copy(
-                            labels = filteredLabels.joinToString(",") { it.label },
-                            labelsWithConfidence = newLabelsString
-                        )
                         labelDao.update(updatedEntity)
                     }
                 }
             }
-            
-            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Hidden ${items.size} items from smart album: ${albumType.displayName}")
+
+            if (snapshots.isNotEmpty()) {
+                _smartAlbumsRevision.value += 1L
+                refreshIndexingStatus()
+            }
+
+            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                android.util.Log.d(
+                    "MediaViewModel",
+                    "Hidden ${snapshots.size} items from smart album: ${albumType.displayName}"
+                )
+            }
+            albumType.displayName to snapshots
         } catch (e: Exception) {
             android.util.Log.e("MediaViewModel", "Error hiding items from smart album", e)
+            null
         }
+    }
+
+    fun undoSmartLabelRemoval(feedback: SmartLabelVisibilityFeedback) {
+        if (feedback.isRestored || feedback.previousEntities.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                database.mediaLabelDao().insertAll(feedback.previousEntities)
+            }
+            _smartAlbumsRevision.value += 1L
+            refreshIndexingStatus()
+            _smartLabelVisibilityFeedback.value = feedback.copy(
+                isRestored = true,
+                eventId = System.nanoTime()
+            )
+        }
+    }
+
+    fun dismissSmartLabelVisibilityFeedback() {
+        _smartLabelVisibilityFeedback.value = null
     }
     
     fun setSearchQuery(query: String) {
@@ -3511,6 +3515,7 @@ class MediaViewModel : ViewModel() {
         albumName: String,
         animateCardExit: Boolean
     ) {
+        _smartLabelVisibilityFeedback.value = null
         _albumVisibilityFeedback.value = AlbumVisibilityFeedback(
             albumId = albumId,
             albumName = albumName,
@@ -3561,7 +3566,11 @@ class MediaViewModel : ViewModel() {
                     }
                     
                     if (total > 0) {
+                        val previous = _labelingProgress.value
                         _labelingProgress.value = Pair(progress, total)
+                        if (previous != Pair(progress, total) || workToCheck.state == WorkInfo.State.SUCCEEDED) {
+                            _smartAlbumsRevision.value += 1L
+                        }
                     }
                 }
             }
@@ -3893,6 +3902,7 @@ class MediaViewModel : ViewModel() {
                         database.mediaDao().deleteByIdsChunked(missingIds)
                         database.favoriteDao().removeFavoritesChunked(missingIds)
                         database.mediaLabelDao().deleteLabelsForMediaIdsChunked(missingIds)
+                        _smartAlbumsRevision.value += 1L
                     }
                 }
 
@@ -3946,6 +3956,7 @@ class MediaViewModel : ViewModel() {
             database.mediaDao().deleteByIdsChunked(ids)
             database.favoriteDao().removeFavoritesChunked(ids)
             database.mediaLabelDao().deleteLabelsForMediaIdsChunked(ids)
+            _smartAlbumsRevision.value += 1L
         }
     }
 

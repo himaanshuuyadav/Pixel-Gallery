@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.graphics.graphicsLayer
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
 import com.prantiux.pixelgallery.ui.utils.rememberExpressiveFlingBehavior
+import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import kotlinx.coroutines.isActive
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,14 +129,19 @@ fun SmartAlbumViewScreen(
     )
 
     val hiddenAlbumIds by viewModel.hiddenAlbumsFlow.collectAsState()
+    val smartAlbumsRevision by viewModel.smartAlbumsRevision.collectAsState()
     var headerImageUri by remember { mutableStateOf<android.net.Uri?>(viewModel.smartAlbumThumbnailCache[albumId]) }
-    LaunchedEffect(albumType, hiddenAlbumIds) {
-        if (albumType != null) {
+    var lastCoverRevision by remember(albumId) { mutableStateOf(smartAlbumsRevision) }
+    var lastCoverHiddenAlbums by remember(albumId) { mutableStateOf(hiddenAlbumIds) }
+    LaunchedEffect(albumType, hiddenAlbumIds, smartAlbumsRevision) {
+        val revisionChanged = smartAlbumsRevision != lastCoverRevision
+        val hiddenChanged = hiddenAlbumIds != lastCoverHiddenAlbums
+        if (albumType != null && (headerImageUri == null || revisionChanged || hiddenChanged)) {
+            lastCoverRevision = smartAlbumsRevision
+            lastCoverHiddenAlbums = hiddenAlbumIds
             val uri = SmartAlbumGenerator.getCoverUriForSmartAlbum(context, albumType, hiddenAlbumIds)
-            if (uri != null) {
-                headerImageUri = uri
-                viewModel.smartAlbumThumbnailCache[albumId] = uri
-            }
+            headerImageUri = uri
+            viewModel.smartAlbumThumbnailCache[albumId] = uri
         }
     }
 
@@ -189,6 +195,8 @@ fun SmartAlbumViewScreen(
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
+                    } else if (pagedAlbumMedia.loadState.refresh is androidx.paging.LoadState.Loading) {
+                        Box(modifier = Modifier.fillMaxSize().shimmerEffect())
                     } else {
                         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
                     }
@@ -221,15 +229,24 @@ fun SmartAlbumViewScreen(
             }
             
             if (pagedAlbumMedia.itemCount == 0 && pagedAlbumMedia.loadState.refresh is androidx.paging.LoadState.Loading) {
-                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                val skeletonCount = columnCount * 6
+                items(
+                    count = skeletonCount,
+                    key = { idx -> "smart_album_skeleton_$idx" }
+                ) { index ->
+                    val skeletonShape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
+                        index = index,
+                        totalItems = skeletonCount,
+                        columns = columnCount,
+                        cornerType = cornerType
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 64.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator()
-                    }
+                            .aspectRatio(1f)
+                            .clip(skeletonShape)
+                            .shimmerEffect()
+                    )
                 }
             } else if (pagedAlbumMedia.itemCount == 0 && pagedAlbumMedia.loadState.refresh !is androidx.paging.LoadState.Loading) {
                 item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {

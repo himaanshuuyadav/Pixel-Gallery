@@ -32,14 +32,15 @@ class SmartAlbumGeneratorTest {
     }
 
     @Test
-    fun findMatchingLabels_animalsSuppressesFalsePositiveWhenStrongPersonPresent() {
+    fun findMatchingLabels_animalsSuppressesWeakMatchButKeepsStrongPositiveWithPerson() {
         val animals = SmartAlbumGenerator.fromId("${SmartAlbumGenerator.SMART_PREFIX}animals")!!
         val entities = listOf(
-            MediaLabelEntity(1L, "dog,person", "dog:0.80,person:0.92"), // strong negative "person" >= 0.85
-            MediaLabelEntity(2L, "dog,pet", "dog:0.88,pet:0.84")
+            MediaLabelEntity(1L, "dog,person", "dog:0.80,person:0.92"), // weak positive + strong negative >= 0.85 -> suppressed
+            MediaLabelEntity(2L, "dog,pet", "dog:0.88,pet:0.84"),
+            MediaLabelEntity(3L, "dog,person", "dog:0.92,person:0.92") // strong positive >= 0.85 -> kept
         )
 
         val matched = SmartAlbumGenerator.findMatchingLabels(entities, animals)
-        assertEquals(listOf(2L), matched.map { it.mediaId })
+        assertEquals(listOf(2L, 3L), matched.map { it.mediaId })
     }
 }

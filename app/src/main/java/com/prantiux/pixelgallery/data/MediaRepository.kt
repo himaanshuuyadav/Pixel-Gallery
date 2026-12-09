@@ -14,7 +14,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import androidx.room.withTransaction
 import java.io.IOException
 
 private const val GALLERY_PERF_TAG = "GalleryPerf"
@@ -43,7 +46,103 @@ data class DeleteAttemptResult(
     val recoverableIntent: android.app.PendingIntent?
 )
 
+data class MediaDeltaSyncResult(
+    val streamedCount: Int,
+    val changedOrAddedCount: Int,
+    val removedCount: Int
+)
+
 class MediaRepository(private val context: Context) {
+
+    companion object {
+        private val roomSyncMutex = Mutex()
+    }
+
+    /**
+     * Synchronizes MediaStore contents into Room using a lightweight signature diff.
+     * Shared by both foreground ViewModel refresh and background ImageLabelWorker runs.
+     */
+    suspend fun syncMediaStoreDeltaToRoom(
+        database: AppDatabase,
+        onEmptyCacheFastPath: (suspend () -> Unit)? = null
+    ): MediaDeltaSyncResult = roomSyncMutex.withLock {
+        val streamedIds = LinkedHashSet<Long>()
+        var streamedItemCount = 0
+
+        val existingSignatures = database.mediaDao()
+            .getAllSyncSignatures()
+            .associateBy { it.id }
+
+        if (existingSignatures.isEmpty() && onEmptyCacheFastPath != null) {
+            onEmptyCacheFastPath()
+        }
+
+        val zoneId = java.time.ZoneId.systemDefault()
+        val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
+        val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
+        val changedOrNewEntities = ArrayList<MediaEntity>()
+
+        streamAllMediaBatches().collect { mediaBatch ->
+            streamedItemCount += mediaBatch.size
+            for (item in mediaBatch) {
+                streamedIds.add(item.id)
+                val existing = existingSignatures[item.id]
+                val changed = existing == null ||
+                    existing.dateAdded != item.dateAdded ||
+                    existing.size != item.size ||
+                    existing.bucketId != item.bucketId ||
+                    existing.displayName != item.displayName ||
+                    existing.dateGroupDay.isEmpty()
+
+                if (changed) {
+                    val instant = java.time.Instant.ofEpochSecond(item.dateAdded)
+                    val zonedDateTime = instant.atZone(zoneId)
+                    changedOrNewEntities.add(
+                        MediaEntity(
+                            id = item.id,
+                            uri = item.uri.toString(),
+                            displayName = item.displayName,
+                            dateAdded = item.dateAdded,
+                            bucketId = item.bucketId,
+                            bucketName = item.bucketName,
+                            mimeType = item.mimeType,
+                            width = item.width,
+                            height = item.height,
+                            size = item.size,
+                            duration = if (item.isVideo) item.duration else null,
+                            isVideo = item.isVideo,
+                            path = item.path,
+                            dateGroupDay = dayFormatter.format(zonedDateTime),
+                            dateGroupMonth = monthFormatter.format(zonedDateTime)
+                        )
+                    )
+                }
+            }
+        }
+
+        val missingIds = existingSignatures.keys.filterNot { it in streamedIds }
+
+        if (changedOrNewEntities.isNotEmpty() || missingIds.isNotEmpty()) {
+            database.withTransaction {
+                if (changedOrNewEntities.isNotEmpty()) {
+                    changedOrNewEntities.chunked(900).forEach { chunk ->
+                        database.mediaDao().upsertAll(chunk)
+                    }
+                }
+                if (missingIds.isNotEmpty()) {
+                    database.mediaDao().deleteByIdsChunked(missingIds)
+                    database.favoriteDao().removeFavoritesChunked(missingIds)
+                    database.mediaLabelDao().deleteLabelsForMediaIdsChunked(missingIds)
+                }
+            }
+        }
+
+        MediaDeltaSyncResult(
+            streamedCount = streamedItemCount,
+            changedOrAddedCount = changedOrNewEntities.size,
+            removedCount = missingIds.size
+        )
+    }
 
     fun streamAllMediaBatches(batchSize: Int = MEDIASTORE_STREAM_BATCH_SIZE): Flow<List<MediaItem>> = flow {
         val collection = MediaStore.Files.getContentUri("external")
