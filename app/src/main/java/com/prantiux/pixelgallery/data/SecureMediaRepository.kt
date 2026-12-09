@@ -450,69 +450,7 @@ class SecureMediaRepository(private val context: Context) {
                 e.printStackTrace()
             }
         }
-        clearShareCache()
         clearTempPlaybackCache()
-    }
-
-    // --- Secure Media Sharing ---
-    suspend fun decryptToCacheForSharing(
-        item: MediaItem,
-        pin: CharArray?,
-        clearExisting: Boolean = true
-    ): Uri? = withContext(Dispatchers.IO) {
-        try {
-            val shareCacheDir = File(context.cacheDir, "secure_share").apply {
-                if (!exists()) mkdirs()
-            }
-
-            if (clearExisting) {
-                shareCacheDir.listFiles()?.forEach { it.delete() }
-            }
-
-            val encryptedFile = File(item.path)
-            if (!encryptedFile.exists()) return@withContext null
-
-            val ext = item.displayName.substringAfterLast('.', "").ifBlank {
-                if (item.isVideo) "mp4" else "jpg"
-            }
-            val decryptedFileName = "share_${System.currentTimeMillis()}_${item.id}.$ext"
-            val decryptedFile = File(shareCacheDir, decryptedFileName)
-
-            var success = false
-            try {
-                getDecryptedStream(encryptedFile, pin).use { cis ->
-                    FileOutputStream(decryptedFile).use { fos ->
-                        cis.copyTo(fos)
-                    }
-                }
-                success = true
-            } catch (e: Exception) {
-                e.printStackTrace()
-                success = false
-            }
-
-            if (success) {
-                return@withContext FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    decryptedFile
-                )
-            } else {
-                decryptedFile.delete()
-                return@withContext null
-            }
-        } catch (e: Exception) {
-            Log.e("SecureMediaRepo", "Error decrypting for share: ${e.message}", e)
-            return@withContext null
-        }
-    }
-
-    fun clearShareCache() {
-        try {
-            File(context.cacheDir, "secure_share").listFiles()?.forEach { it.delete() }
-        } catch (e: Exception) {
-            Log.e("SecureMediaRepo", "Error clearing share cache: ${e.message}", e)
-        }
     }
 
     // --- Secure Video Temp Playback Cache ---

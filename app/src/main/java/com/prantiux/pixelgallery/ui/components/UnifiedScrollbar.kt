@@ -36,8 +36,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -113,6 +115,7 @@ fun UnifiedScrollbar(
     totalItems: Int = 0,
     targetScrollOffset: Int = 0,
     contentOffsetIndex: Int = 0,
+    columns: Int = 3,
     coroutineScope: CoroutineScope,
     isDarkTheme: Boolean = false,
     onScrollbarVisibilityChanged: (Boolean) -> Unit = {},
@@ -124,16 +127,26 @@ fun UnifiedScrollbar(
     var dragOffset by remember { mutableStateOf(0f) }
     var lastSnappedKey by remember { mutableStateOf("") }
     var activeOverlayText by remember { mutableStateOf("") }
+    val smoothDragChannel = remember { Channel<Float>(Channel.CONFLATED) }
+    val headerHeightCache = remember(contentOffsetIndex) { mutableStateMapOf<Int, Int>() }
+    var lastMediaTileHeight by remember { mutableIntStateOf(360) }
     
     val view = LocalView.current
     val updateOverlayText: (String) -> Unit = { text ->
         activeOverlayText = text
         onOverlayTextChanged(text)
     }
+
+    val isScrollable by remember(gridState) {
+        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+    }
     
     // Auto-hide scrollbar when not scrolling or dragging
-    LaunchedEffect(gridState.isScrollInProgress, isDraggingScrollbar) {
-        if (isDraggingScrollbar || gridState.isScrollInProgress) {
+    LaunchedEffect(gridState.isScrollInProgress, isDraggingScrollbar, isScrollable) {
+        if (!isScrollable && !isDraggingScrollbar) {
+            scrollbarVisible = false
+            onScrollbarVisibilityChanged(false)
+        } else if (isDraggingScrollbar || gridState.isScrollInProgress) {
             scrollbarVisible = true
             onScrollbarVisibilityChanged(true)
         } else {
@@ -150,10 +163,91 @@ fun UnifiedScrollbar(
             .fillMaxWidth()
             .fillMaxHeight()
     ) {
+        // Record observed header and tile pixel sizes cleanly via snapshotFlow
+        val layoutInfo = gridState.layoutInfo
+        LaunchedEffect(gridState, contentOffsetIndex) {
+            snapshotFlow {
+                gridState.layoutInfo.visibleItemsInfo.map { it.index to it.size.height }
+            }.collect { sizes ->
+                sizes.forEach { (idx, h) ->
+                    if (idx < contentOffsetIndex) {
+                        headerHeightCache[idx] = h
+                    } else if (h > 0) {
+                        lastMediaTileHeight = h
+                    }
+                }
+            }
+        }
+
         // Calculate scrollbar position
         val firstVisibleItemIndex = gridState.firstVisibleItemIndex
-        val layoutMediaTotal = (gridState.layoutInfo.totalItemsCount - contentOffsetIndex).coerceAtLeast(0)
+        val layoutMediaTotal = (layoutInfo.totalItemsCount - contentOffsetIndex).coerceAtLeast(0)
         val effectiveTotalItems = if (totalItems > 0) totalItems else layoutMediaTotal
+        val latestTotalItems by rememberUpdatedState(effectiveTotalItems)
+        val effectiveColumns = columns.coerceAtLeast(1)
+        val mainAxisSpacing = layoutInfo.mainAxisItemSpacing
+        val rowStride = (lastMediaTileHeight + mainAxisSpacing).coerceAtLeast(1)
+        val headerTotalPx = (0 until contentOffsetIndex).sumOf { idx ->
+            (headerHeightCache[idx] ?: 0) + mainAxisSpacing
+        }
+        val totalMediaRows = if (effectiveTotalItems > 0) {
+            (effectiveTotalItems + effectiveColumns - 1) / effectiveColumns
+        } else 0
+        val mediaSectionHeightPx = if (totalMediaRows > 0) {
+            totalMediaRows * rowStride - mainAxisSpacing
+        } else 0
+        val viewportHeightPx = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val totalContentHeightPx = layoutInfo.beforeContentPadding +
+            headerTotalPx +
+            mediaSectionHeightPx +
+            layoutInfo.afterContentPadding
+        val maxSmoothScrollPx = (totalContentHeightPx - viewportHeightPx).coerceAtLeast(0)
+
+        // Single serialized collector driving smooth pixel scrolling without coroutine thrashing
+        LaunchedEffect(gridState, contentOffsetIndex, effectiveColumns) {
+            for (percentage in smoothDragChannel) {
+                val itemCountNow = latestTotalItems
+                val infoNow = gridState.layoutInfo
+                val spacingNow = infoNow.mainAxisItemSpacing
+                val tileNow = infoNow.visibleItemsInfo.firstOrNull { it.index >= contentOffsetIndex }?.size?.height
+                    ?: lastMediaTileHeight
+                val strideNow = (tileNow + spacingNow).coerceAtLeast(1)
+                val headersPxNow = (0 until contentOffsetIndex).sumOf { idx ->
+                    (headerHeightCache[idx] ?: 0) + spacingNow
+                }
+                val rowsNow = if (itemCountNow > 0) {
+                    (itemCountNow + effectiveColumns - 1) / effectiveColumns
+                } else 0
+                val mediaHeightNow = if (rowsNow > 0) rowsNow * strideNow - spacingNow else 0
+                val viewportNow = (infoNow.viewportEndOffset - infoNow.viewportStartOffset).coerceAtLeast(1)
+                val maxScrollNow = (infoNow.beforeContentPadding + headersPxNow + mediaHeightNow + infoNow.afterContentPadding - viewportNow)
+                    .coerceAtLeast(0)
+
+                if (maxScrollNow <= 0) continue
+
+                val targetPx = (percentage.coerceIn(0f, 1f) * maxScrollNow).roundToInt()
+                var acc = 0
+                var handled = false
+                for (i in 0 until contentOffsetIndex) {
+                    val h = (headerHeightCache[i] ?: 0) + spacingNow
+                    if (targetPx < acc + h || (i == contentOffsetIndex - 1 && targetPx < headersPxNow)) {
+                        gridState.scrollToItem(i, (targetPx - acc).coerceAtLeast(0))
+                        handled = true
+                        break
+                    }
+                    acc += h
+                }
+                if (!handled && itemCountNow > 0) {
+                    val mediaOffsetPx = (targetPx - headersPxNow).coerceAtLeast(0)
+                    val targetRow = (mediaOffsetPx / strideNow).coerceIn(0, (rowsNow - 1).coerceAtLeast(0))
+                    val offsetInRow = (mediaOffsetPx - targetRow * strideNow).coerceAtLeast(0)
+                    val targetItem = (contentOffsetIndex + targetRow * effectiveColumns)
+                        .coerceAtMost((contentOffsetIndex + itemCountNow - 1).coerceAtLeast(0))
+                    gridState.scrollToItem(targetItem, offsetInRow)
+                }
+            }
+        }
+
         val scrollPercentage = when (mode) {
             ScrollbarMode.DATE_JUMPING -> {
                 val total = dateGroups.sumOf { it.itemCount + 1 }
@@ -164,9 +258,23 @@ fun UnifiedScrollbar(
                 if (total > 0) firstVisibleItemIndex.toFloat() / total.toFloat() else 0f
             }
             ScrollbarMode.SMOOTH_SCROLLING -> {
-                if (effectiveTotalItems > 0) {
-                    (firstVisibleItemIndex - contentOffsetIndex).coerceAtLeast(0).toFloat() / effectiveTotalItems.toFloat()
-                } else 0f
+                if (maxSmoothScrollPx <= 0) {
+                    0f
+                } else if (!gridState.canScrollForward && gridState.canScrollBackward) {
+                    1f
+                } else {
+                    val scrollOffset = gridState.firstVisibleItemScrollOffset
+                    val currentPx = if (firstVisibleItemIndex < contentOffsetIndex) {
+                        val preceding = (0 until firstVisibleItemIndex).sumOf { idx ->
+                            (headerHeightCache[idx] ?: 0) + mainAxisSpacing
+                        }
+                        preceding + scrollOffset
+                    } else {
+                        val mediaRow = (firstVisibleItemIndex - contentOffsetIndex) / effectiveColumns
+                        headerTotalPx + mediaRow * rowStride + scrollOffset
+                    }
+                    (currentPx.toFloat() / maxSmoothScrollPx.toFloat()).coerceIn(0f, 1f)
+                }
             }
         }
         
@@ -321,14 +429,7 @@ fun UnifiedScrollbar(
                                             )
                                         }
                                         ScrollbarMode.SMOOTH_SCROLLING -> {
-                                            handleSmoothScrolling(
-                                                newPercentage = percentage,
-                                                totalItems = currentTotalItems,
-                                                targetScrollOffset = currentTargetScrollOffset,
-                                                contentOffsetIndex = currentContentOffsetIndex,
-                                                coroutineScope = coroutineScope,
-                                                gridState = currentGridState
-                                            )
+                                            smoothDragChannel.trySend(percentage)
                                         }
                                     }
                                 }

@@ -936,17 +936,21 @@ private fun MediaOverlayImpl(
     // Action handlers (defined after currentItem)
     val shareItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
-            if (overlayState.mediaType == "secure") {
-                val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
-                viewModel.shareSingleItem(context, item, isSecure = true, pin = pin)
-            } else {
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = item.mimeType
-                    putExtra(Intent.EXTRA_STREAM, item.uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
-                context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+            if (isSecureMode || overlayState.mediaType == "secure" || item.uri.scheme == "secure") {
+                return@let
+            }
+            val selectedEntry = com.prantiux.pixelgallery.ui.utils.ShareMediaEntry(
+                uri = item.uri,
+                mimeType = item.mimeType,
+                displayName = item.displayName,
+                sizeBytes = item.size
+            )
+            val launched = com.prantiux.pixelgallery.ui.utils.ShareUtils.shareMediaItems(
+                context = context,
+                selectedItems = listOf(selectedEntry)
+            )
+            if (!launched) {
+                showPillNotification("Unable to open share sheet", FontIcons.Close, false)
             }
         }
     }
@@ -1134,18 +1138,20 @@ private fun MediaOverlayImpl(
     val setAsWallpaper: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
             if (item.isVideo) {
-                Toast.makeText(context, "Cannot set video as wallpaper", Toast.LENGTH_SHORT).show()
+                showPillNotification("Cannot set video as wallpaper", FontIcons.Close, false)
                 return@let
             }
-            try {
-                val wallpaperIntent = Intent(Intent.ACTION_ATTACH_DATA).apply {
-                    setDataAndType(item.uri, "image/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
-                context.startActivity(Intent.createChooser(wallpaperIntent, "Set as"))
-            } catch (e: Exception) {
-                Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+            val launched = com.prantiux.pixelgallery.ui.utils.WallpaperUtils.tryLaunchOfficialSystemWallpaper(
+                context = context,
+                uri = item.uri,
+                mimeType = item.mimeType
+            ) || com.prantiux.pixelgallery.ui.utils.WallpaperUtils.launchWallpaperChooserFallback(
+                context = context,
+                uri = item.uri,
+                mimeType = item.mimeType
+            )
+            if (!launched) {
+                showPillNotification("Unable to open system wallpaper picker", FontIcons.Close, false)
             }
         }
     }
@@ -2214,7 +2220,7 @@ unicode = FontIcons.FastForward,
         val detailsContentColor = MaterialTheme.colorScheme.onPrimaryContainer
         val wallpaperTitle = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.set_as_wallpaper)
 
-        val mediaOverlayMoreActions = remember(currentItem?.id, isSecureMode, isExternalMode, copyContainerColor, copyContentColor, moveContainerColor, moveContentColor, detailsContainerColor, detailsContentColor, wallpaperTitle) {
+        val mediaOverlayMoreActions = remember(currentItem?.id, isSecureMode, isExternalMode, isTrashMode, copyContainerColor, copyContentColor, moveContainerColor, moveContentColor, detailsContainerColor, detailsContentColor, wallpaperTitle) {
             buildList {
                 if (!isSecureMode && !isExternalMode) {
                     add(
@@ -2244,7 +2250,7 @@ unicode = FontIcons.FastForward,
                         )
                     )
                 }
-                if (currentItem?.isVideo == false && !isSecureMode) {
+                if (currentItem?.isVideo == false && !isSecureMode && !isTrashMode) {
                     add(
                         QuickActionTileItem(
                             id = "wallpaper",
@@ -3132,6 +3138,20 @@ unicode = FontIcons.FastForward,
         val hasSheetProgress by remember { derivedStateOf { detailsPanelProgress.value > 0f } }
         if (hasSheetProgress) {
             val sheetScrimColor = MaterialTheme.colorScheme.scrim
+            var isDetailsEditing by remember(currentItem?.uri) { mutableStateOf(false) }
+            val latestIsDetailsEditing by rememberUpdatedState(isDetailsEditing)
+            val detailsExpandProgress = remember(currentItem?.uri) { androidx.compose.animation.core.Animatable(0f) }
+            val editExpandTarget by animateFloatAsState(
+                targetValue = if (isDetailsEditing) 1f else 0f,
+                animationSpec = spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
+                label = "detailsEditExpand"
+            )
+            val effectiveExpansion = maxOf(
+                detailsExpandProgress.value.coerceIn(0f, 1f),
+                editExpandTarget.coerceIn(0f, 1f)
+            ).coerceIn(0f, 1f)
+            val detailsTopCorner = (28.dp * (1f - effectiveExpansion)).coerceAtLeast(0.dp)
+            val sheetHeightFraction = (0.55f + 0.45f * effectiveExpansion).coerceIn(0.55f, 1f)
 
             // Scrim — matches ModalBottomSheet scrim behavior (drawn without recomposing per frame)
             Box(
@@ -3142,38 +3162,60 @@ unicode = FontIcons.FastForward,
                         val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
                         drawRect(sheetScrimColor.copy(alpha = 0.32f * progress))
                     }
-                    .pointerInput(Unit) {
+                    .pointerInput(isDetailsEditing) {
                         detectTapGestures(
                             onTap = {
-                                scope.launch {
-                                    detailsPanelProgress.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 300f))
-                                    showControls = true
+                                if (!latestIsDetailsEditing) {
+                                    scope.launch {
+                                        detailsExpandProgress.snapTo(0f)
+                                        detailsPanelProgress.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 300f))
+                                        showControls = true
+                                    }
                                 }
                             }
                         )
                     }
                     .swipe(
-                        enabled = true,
+                        enabled = !isDetailsEditing,
                         onDragStart = {
-                            scope.launch { detailsPanelProgress.stop(); verticalOffset.stop() }
+                            scope.launch { detailsPanelProgress.stop(); detailsExpandProgress.stop(); verticalOffset.stop() }
                         },
                         onDrag = { dragAmount ->
                             scope.launch {
-                                if (detailsPanelProgress.value > 0f) {
-                                    val deltaProgress = dragAmount / (screenHeight * 0.5f)
-                                    detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                                    showControls = detailsPanelProgress.value < 0.1f
+                                if (detailsPanelProgress.value > 0f && !latestIsDetailsEditing) {
+                                    if (dragAmount < 0f && detailsPanelProgress.value >= 0.999f && detailsExpandProgress.value < 1f) {
+                                        val expandDelta = -dragAmount / (screenHeight * 0.45f)
+                                        detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
+                                    } else if (dragAmount > 0f && detailsExpandProgress.value > 0f) {
+                                        val collapseDelta = dragAmount / (screenHeight * 0.45f)
+                                        detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
+                                    } else {
+                                        val deltaProgress = dragAmount / (screenHeight * 0.5f)
+                                        detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
+                                        showControls = detailsPanelProgress.value < 0.1f
+                                    }
                                 }
                             }
                         },
                         onDragEnd = { velocity ->
                             scope.launch {
-                                if (detailsPanelProgress.value > 0f) {
-                                    val shouldOpen = if (velocity < -800f) true 
-                                                     else if (velocity > 800f) false
-                                                     else detailsPanelProgress.value > 0.5f
-                                    detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
-                                    showControls = !shouldOpen
+                                if (detailsPanelProgress.value > 0f && !latestIsDetailsEditing) {
+                                    if (detailsPanelProgress.value < 0.999f) {
+                                        val shouldOpen = if (velocity < -800f) true
+                                            else if (velocity > 800f) false
+                                            else detailsPanelProgress.value > 0.5f
+                                        if (!shouldOpen) detailsExpandProgress.snapTo(0f)
+                                        detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
+                                        showControls = !shouldOpen
+                                    } else if (detailsExpandProgress.value in 0.001f..0.999f) {
+                                        val shouldExpand = if (velocity < -600f) true
+                                            else if (velocity > 600f) false
+                                            else detailsExpandProgress.value > 0.35f
+                                        detailsExpandProgress.animateTo(
+                                            targetValue = if (shouldExpand) 1f else 0f,
+                                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 380f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3185,7 +3227,7 @@ unicode = FontIcons.FastForward,
                     .align(Alignment.BottomCenter)
                     .zIndex(101f)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.55f)
+                    .fillMaxHeight(sheetHeightFraction)
                     .graphicsLayer {
                         val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
                         val panelHeight = size.height
@@ -3195,7 +3237,26 @@ unicode = FontIcons.FastForward,
                     .nestedScroll(remember {
                         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
                             override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                                if (available.y != 0f && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
+                                if (latestIsDetailsEditing) return androidx.compose.ui.geometry.Offset.Zero
+                                // Dragging/scrolling UP while sheet isn't full-screen expands it to full screen first
+                                if (available.y < 0f && detailsPanelProgress.value > 0f) {
+                                    if (detailsPanelProgress.value < 1f) {
+                                        scope.launch {
+                                            val deltaProgress = available.y / (screenHeight * 0.5f)
+                                            detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
+                                            showControls = detailsPanelProgress.value < 0.1f
+                                        }
+                                        return androidx.compose.ui.geometry.Offset(0f, available.y)
+                                    }
+                                    if (detailsExpandProgress.value < 1f) {
+                                        scope.launch {
+                                            val expandDelta = -available.y / (screenHeight * 0.45f)
+                                            detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
+                                        }
+                                        return androidx.compose.ui.geometry.Offset(0f, available.y)
+                                    }
+                                }
+                                if (available.y > 0f && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
                                     scope.launch {
                                         val deltaProgress = available.y / (screenHeight * 0.5f)
                                         detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
@@ -3207,7 +3268,15 @@ unicode = FontIcons.FastForward,
                             }
                             
                             override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                                if (available.y > 0 && detailsPanelProgress.value > 0f) {
+                                if (latestIsDetailsEditing) return androidx.compose.ui.geometry.Offset.Zero
+                                if (available.y > 0f && detailsPanelProgress.value > 0f) {
+                                    if (detailsExpandProgress.value > 0f) {
+                                        scope.launch {
+                                            val collapseDelta = available.y / (screenHeight * 0.45f)
+                                            detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
+                                        }
+                                        return androidx.compose.ui.geometry.Offset(0f, available.y)
+                                    }
                                     scope.launch {
                                         val deltaProgress = available.y / (screenHeight * 0.5f)
                                         detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
@@ -3219,24 +3288,43 @@ unicode = FontIcons.FastForward,
                             }
 
                             override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                                if (detailsPanelProgress.value < 1f) {
-                                    if (detailsPanelProgress.value > 0f) {
-                                        val shouldOpen = if (available.y < -800f) true 
-                                                         else if (available.y > 800f) false
-                                                         else detailsPanelProgress.value > 0.5f
-                                        detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
-                                        showControls = !shouldOpen
-                                    }
+                                if (latestIsDetailsEditing) return androidx.compose.ui.unit.Velocity.Zero
+                                if (detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
+                                    val shouldOpen = if (available.y < -800f) true
+                                        else if (available.y > 800f) false
+                                        else detailsPanelProgress.value > 0.5f
+                                    if (!shouldOpen) detailsExpandProgress.snapTo(0f)
+                                    detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
+                                    showControls = !shouldOpen
+                                    return available
+                                }
+                                if (detailsExpandProgress.value > 0f && detailsExpandProgress.value < 1f) {
+                                    val shouldExpand = if (available.y < -600f) true
+                                        else if (available.y > 600f) false
+                                        else detailsExpandProgress.value > 0.35f
+                                    detailsExpandProgress.animateTo(
+                                        targetValue = if (shouldExpand) 1f else 0f,
+                                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 380f)
+                                    )
                                     return available
                                 }
                                 return androidx.compose.ui.unit.Velocity.Zero
                             }
                             
                             override suspend fun onPostFling(consumed: androidx.compose.ui.unit.Velocity, available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                                if (latestIsDetailsEditing) return androidx.compose.ui.unit.Velocity.Zero
                                 if (available.y > 0f && detailsPanelProgress.value > 0f) {
-                                    val shouldOpen = if (available.y < -800f) true 
-                                                     else if (available.y > 800f) false
-                                                     else detailsPanelProgress.value > 0.5f
+                                    if (detailsExpandProgress.value > 0f) {
+                                        val shouldExpand = if (available.y > 600f) false else detailsExpandProgress.value > 0.5f
+                                        detailsExpandProgress.animateTo(
+                                            targetValue = if (shouldExpand) 1f else 0f,
+                                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 380f)
+                                        )
+                                        return available
+                                    }
+                                    val shouldOpen = if (available.y < -800f) true
+                                        else if (available.y > 800f) false
+                                        else detailsPanelProgress.value > 0.5f
                                     detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
                                     showControls = !shouldOpen
                                     return available
@@ -3250,8 +3338,8 @@ unicode = FontIcons.FastForward,
                     },
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(
-                    topStart = 28.dp,
-                    topEnd = 28.dp,
+                    topStart = detailsTopCorner,
+                    topEnd = detailsTopCorner,
                     bottomStart = 0.dp,
                     bottomEnd = 0.dp
                 ),
@@ -3259,23 +3347,63 @@ unicode = FontIcons.FastForward,
                 shadowElevation = 0.dp
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Drag handle pill — exact Material 3 spec
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 22.dp, bottom = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    // Drag handle pill (interactive vertical drag to expand/collapse sheet)
+                    AnimatedVisibility(visible = !isDetailsEditing) {
                         Box(
                             modifier = Modifier
-                                .width(32.dp)
-                                .height(4.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        .copy(alpha = 0.4f),
-                                    shape = CircleShape
+                                .fillMaxWidth()
+                                .draggable(
+                                    orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                                    state = androidx.compose.foundation.gestures.rememberDraggableState { delta ->
+                                        scope.launch {
+                                            if (delta < 0f && detailsExpandProgress.value < 1f) {
+                                                val expandDelta = -delta / (screenHeight * 0.45f)
+                                                detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
+                                            } else if (delta > 0f && detailsExpandProgress.value > 0f) {
+                                                val collapseDelta = delta / (screenHeight * 0.45f)
+                                                detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
+                                            } else if (delta > 0f) {
+                                                val closeDelta = delta / (screenHeight * 0.5f)
+                                                detailsPanelProgress.snapTo((detailsPanelProgress.value - closeDelta).coerceIn(0f, 1f))
+                                                showControls = detailsPanelProgress.value < 0.1f
+                                            }
+                                        }
+                                    },
+                                    onDragStopped = { velocity ->
+                                        scope.launch {
+                                            if (detailsPanelProgress.value < 0.999f) {
+                                                val shouldOpen = if (velocity < -800f) true
+                                                    else if (velocity > 800f) false
+                                                    else detailsPanelProgress.value > 0.5f
+                                                if (!shouldOpen) detailsExpandProgress.snapTo(0f)
+                                                detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 380f))
+                                                showControls = !shouldOpen
+                                            } else if (detailsExpandProgress.value in 0.001f..0.999f) {
+                                                val shouldExpand = if (velocity < -600f) true
+                                                    else if (velocity > 600f) false
+                                                    else detailsExpandProgress.value > 0.35f
+                                                detailsExpandProgress.animateTo(
+                                                    targetValue = if (shouldExpand) 1f else 0f,
+                                                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 380f)
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
-                        )
+                                .padding(top = 22.dp, bottom = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(32.dp)
+                                    .height(4.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            .copy(alpha = 0.4f),
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
                     }
 
                     currentItem?.let { item ->
@@ -3283,8 +3411,15 @@ unicode = FontIcons.FastForward,
                             mediaItem = item,
                             canEdit = !isSecureMode && !isTrashMode,
                             canPerformExternalActions = !isSecureMode && !isTrashMode,
-                            onEditMetadata = {
-                                if (!isSecureMode && !isTrashMode) {
+                            topExpansionFraction = effectiveExpansion,
+                            onMetadataUpdated = {
+                                viewModel.syncMediaByIds(context, setOf(item.id))
+                            },
+                            onEditModeChanged = { editing ->
+                                isDetailsEditing = editing
+                            },
+                            onSetAsWallpaper = {
+                                if (!isSecureMode && !isTrashMode && !item.isVideo) {
                                     scope.launch {
                                         detailsPanelProgress.animateTo(
                                             targetValue = 0f,
@@ -3295,7 +3430,7 @@ unicode = FontIcons.FastForward,
                                         )
                                         showControls = true
                                     }
-                                    editItem()
+                                    setAsWallpaper()
                                 }
                             }
                         )

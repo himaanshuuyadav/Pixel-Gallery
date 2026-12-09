@@ -137,9 +137,6 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         if (com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs > 0L) {
             com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs = 0L
-            lifecycleScope.launch(Dispatchers.IO) {
-                com.prantiux.pixelgallery.data.SecureMediaRepository(this@MainActivity).clearShareCache()
-            }
         }
         // Ensure gallery stays up-to-date with any changes (e.g. photos taken) that happened while the app was in the background.
         if (uiReady &&

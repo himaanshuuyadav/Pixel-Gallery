@@ -72,6 +72,7 @@ class SettingsDataStore(private val context: Context) {
         private val NAV_BAR_STYLE_KEY = stringPreferencesKey("nav_bar_style")
         private val HIDDEN_ALBUMS_KEY = stringSetPreferencesKey("hidden_albums")
         private val FAVORITE_ALBUMS_KEY = stringSetPreferencesKey("favorite_albums")
+        private val AUTO_CHECK_UPDATES_KEY = booleanPreferencesKey("auto_check_updates")
     }
 
     private inline fun <T> preferenceFlow(
@@ -723,6 +724,16 @@ class SettingsDataStore(private val context: Context) {
             } else {
                 preferences[FAVORITE_ALBUMS_KEY] = current + albumId
             }
+        }
+    }
+
+    val autoCheckUpdatesFlow: Flow<Boolean> = preferenceFlow { preferences ->
+        preferences[AUTO_CHECK_UPDATES_KEY] ?: true
+    }
+
+    suspend fun saveAutoCheckUpdates(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[AUTO_CHECK_UPDATES_KEY] = enabled
         }
     }
 

@@ -2553,82 +2553,31 @@ class MediaViewModel : ViewModel() {
         return repository.createTrashRequest(uris)
     }
     
-    fun shareSelectedItems(context: Context, isSecure: Boolean = false, pin: CharArray? = null) {
+    fun shareSelectedItems(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val selectedIds = _selectedItems.value.toList()
-
-                val items = if (isSecure) {
-                    _secureMediaFlow.value.filter { it.id in selectedIds }
-                } else {
-                    database.mediaDao().getMediaByIdsChunked(selectedIds).map { it.toMediaItem() }
-                }
-
-                val uris = if (isSecure) {
-                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
-                    items.mapIndexedNotNull { idx, media ->
-                        secureRepo.decryptToCacheForSharing(media, pin, clearExisting = idx == 0)
-                    }
-                } else {
-                    items.map { it.uri }
-                }
-
-                withContext(Dispatchers.Main) {
-                    if (uris.isNotEmpty()) {
-                        repository.shareMediaItems(context, uris)
-                    }
-                }
-            } finally {
-                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+            val selectedIds = _selectedItems.value.toList()
+            if (selectedIds.isEmpty()) return@launch
+            val items = database.mediaDao().getMediaByIdsChunked(selectedIds).map { it.toMediaItem() }
+            val shareEntries = items.map { media ->
+                com.prantiux.pixelgallery.ui.utils.ShareMediaEntry(
+                    uri = media.uri,
+                    mimeType = media.mimeType,
+                    displayName = media.displayName,
+                    sizeBytes = media.size
+                )
             }
-        }
-    }
 
-    fun shareSingleItem(context: Context, item: com.prantiux.pixelgallery.model.MediaItem, isSecure: Boolean = false, pin: CharArray? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val uris = if (isSecure) {
-                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
-                    val uri = secureRepo.decryptToCacheForSharing(item, pin)
-                    if (uri != null) listOf(uri) else emptyList()
-                } else {
-                    listOf(item.uri)
-                }
-
-                withContext(Dispatchers.Main) {
-                    if (uris.isNotEmpty()) {
-                        repository.shareMediaItems(context, uris)
-                    }
-                }
-            } finally {
-                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
-            }
-        }
-    }
-    
-    fun setAsWallpaper(context: Context, itemId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val items = database.mediaDao().getMediaByIds(listOf(itemId))
-            val item = items.firstOrNull()
-            
             withContext(Dispatchers.Main) {
-                if (item != null) {
-                    if (!item.isVideo) {
-                        val uri = android.net.Uri.parse(item.uri)
-                        val wallpaperIntent = android.content.Intent(android.content.Intent.ACTION_ATTACH_DATA).apply {
-                            setDataAndType(uri, "image/*")
-                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
-                        context.startActivity(android.content.Intent.createChooser(wallpaperIntent, "Set as"))
-                    } else {
-                        android.widget.Toast.makeText(context, "Cannot set video as wallpaper", android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                if (shareEntries.isNotEmpty()) {
+                    com.prantiux.pixelgallery.ui.utils.ShareUtils.shareMediaItems(
+                        context = context,
+                        selectedItems = shareEntries
+                    )
                 }
             }
         }
     }
-    
+
     fun hideSelectedFromSmartAlbum(
         context: Context,
         smartAlbumId: String,

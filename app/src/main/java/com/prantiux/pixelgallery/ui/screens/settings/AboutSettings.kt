@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -18,17 +17,13 @@ import androidx.compose.runtime.*
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import com.prantiux.pixelgallery.BuildConfig
 import com.prantiux.pixelgallery.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,7 +32,13 @@ import com.prantiux.pixelgallery.ui.icons.FontIcons
 
 @Composable
 fun AboutSettings(
-    onNavigateToDebug: () -> Unit
+    autoCheckUpdates: Boolean,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit,
+    isCheckingForUpdate: Boolean,
+    isLoadingChangelog: Boolean,
+    availableUpdateTag: String?,
+    onCheckForUpdate: () -> Unit,
+    onViewChangelog: () -> Unit
 ) {
     val context = LocalContext.current
     
@@ -48,8 +49,6 @@ fun AboutSettings(
             "1.0"
         }
     }
-    
-    var developerModeEnabled by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -59,8 +58,6 @@ fun AboutSettings(
 
         AppInfoCard(
             versionName = versionName,
-            developerModeEnabled = developerModeEnabled,
-            onDeveloperModeChange = { developerModeEnabled = it },
             shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
                 com.prantiux.pixelgallery.ui.theme.ListItemPosition.TOP
             )
@@ -68,11 +65,11 @@ fun AboutSettings(
 
         DeveloperCard(
             name = "Prantiux",
-            onGithubClick = {
-                openExternalUrl(context, "https://github.com/himaanshuuyadav")
-            },
-            onWebsiteClick = {
+            onRepoClick = {
                 openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery")
+            },
+            onProfileClick = {
+                openExternalUrl(context, "https://github.com/himaanshuuyadav")
             },
             onChatClick = {
                 openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery/issues")
@@ -84,81 +81,61 @@ fun AboutSettings(
 
         AboutActionCard(
             title = stringResource(R.string.check_for_updates),
-            subtitle = stringResource(R.string.check_for_updates_subtitle),
+            subtitle = when {
+                isCheckingForUpdate -> stringResource(R.string.checking_for_updates)
+                availableUpdateTag != null -> stringResource(
+                    R.string.update_available_subtitle,
+                    availableUpdateTag
+                )
+                else -> stringResource(R.string.check_for_updates_subtitle)
+            },
             iconUnicode = FontIcons.Refresh,
             shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
                 com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
             ),
             onClick = {
-                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery/releases")
+                if (!isCheckingForUpdate) {
+                    onCheckForUpdate()
+                }
             }
+        )
+
+        GroupedSettingToggle(
+            title = stringResource(R.string.check_updates_on_start),
+            subtitle = stringResource(R.string.check_updates_on_start_subtitle),
+            iconUnicode = FontIcons.AutoFixHigh,
+            checked = autoCheckUpdates,
+            onCheckedChange = onAutoCheckUpdatesChange,
+            position = SettingPosition.MIDDLE
         )
 
         AboutActionCard(
-            title = stringResource(R.string.view_repository),
-            subtitle = stringResource(R.string.view_repository_subtitle),
-            iconUnicode = FontIcons.Code,
+            title = stringResource(R.string.view_changelog),
+            subtitle = if (isLoadingChangelog) {
+                stringResource(R.string.checking_for_updates)
+            } else {
+                stringResource(R.string.view_changelog_subtitle)
+            },
+            iconUnicode = FontIcons.History,
             shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
-                if (BuildConfig.DEBUG && developerModeEnabled) {
-                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.MIDDLE
-                } else {
-                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
-                }
+                com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
             ),
             onClick = {
-                openExternalUrl(context, "https://github.com/himaanshuuyadav/Pixel-Gallery")
+                if (!isLoadingChangelog) {
+                    onViewChangelog()
+                }
             }
         )
-
-        if (BuildConfig.DEBUG && developerModeEnabled) {
-            AboutActionCard(
-                title = "Debug",
-                subtitle = "Developer tools",
-                iconUnicode = FontIcons.BugReport,
-                shape = com.prantiux.pixelgallery.ui.theme.ExpressiveListShape(
-                    com.prantiux.pixelgallery.ui.theme.ListItemPosition.BOTTOM
-                ),
-                onClick = onNavigateToDebug
-            )
-        }
     }
 }
 
 @Composable
 fun AppInfoCard(
     versionName: String,
-    developerModeEnabled: Boolean,
-    onDeveloperModeChange: (Boolean) -> Unit,
     shape: Shape = RoundedCornerShape(24.dp)
 ) {
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    var clickCount by remember { mutableIntStateOf(0) }
-
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(
-                if (BuildConfig.DEBUG) {
-                    Modifier.clickable {
-                        clickCount++
-                        if (!developerModeEnabled) {
-                            if (clickCount >= 3) {
-                                onDeveloperModeChange(true)
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                Toast.makeText(context, "Developer mode enabled!", Toast.LENGTH_SHORT).show()
-                                clickCount = 0
-                            } else {
-                                val remaining = 3 - clickCount
-                                Toast.makeText(context, "Tap $remaining more times for Developer Mode", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                } else {
-                    Modifier
-                }
-            ),
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -211,8 +188,8 @@ fun AppInfoCard(
 @Composable
 fun DeveloperCard(
     name: String,
-    onGithubClick: () -> Unit,
-    onWebsiteClick: () -> Unit,
+    onRepoClick: () -> Unit,
+    onProfileClick: () -> Unit,
     onChatClick: () -> Unit,
     shape: Shape
 ) {
@@ -262,16 +239,19 @@ fun DeveloperCard(
             ) {
                 QuickLinkButton(
                     iconUnicode = FontIcons.Code,
+                    contentDescription = "Source repository",
                     shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp),
-                    onClick = onGithubClick
+                    onClick = onRepoClick
                 )
                 QuickLinkButton(
-                    iconUnicode = FontIcons.Language,
+                    iconRes = R.drawable.ic_developer_profile,
+                    contentDescription = "Developer profile",
                     shape = RoundedCornerShape(6.dp),
-                    onClick = onWebsiteClick
+                    onClick = onProfileClick
                 )
                 QuickLinkButton(
                     iconUnicode = FontIcons.Chat,
+                    contentDescription = "Feedback and issues",
                     shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp, topStart = 6.dp, bottomStart = 6.dp),
                     onClick = onChatClick
                 )
@@ -340,7 +320,9 @@ fun AboutActionCard(
 
 @Composable
 private fun QuickLinkButton(
-    iconUnicode: String,
+    iconUnicode: String? = null,
+    @androidx.annotation.DrawableRes iconRes: Int? = null,
+    contentDescription: String? = null,
     shape: Shape,
     onClick: () -> Unit
 ) {
@@ -368,23 +350,35 @@ private fun QuickLinkButton(
             }
     ) {
         Box(contentAlignment = Alignment.Center) {
-            FontIcon(
-                unicode = iconUnicode,
-                contentDescription = null,
-                size = 18.sp,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(id = iconRes),
+                    contentDescription = contentDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            } else if (iconUnicode != null) {
+                FontIcon(
+                    unicode = iconUnicode,
+                    contentDescription = contentDescription,
+                    size = 18.sp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
 
 private fun openExternalUrl(context: android.content.Context, url: String) {
+    com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
     try {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         context.startActivity(intent)
     } catch (_: android.content.ActivityNotFoundException) {
+        com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
         Toast.makeText(context, "No browser app found to open link", Toast.LENGTH_SHORT).show()
     } catch (_: Exception) {
+        com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
         Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
     }
 }

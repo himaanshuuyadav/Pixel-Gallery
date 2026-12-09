@@ -1145,35 +1145,20 @@ class MediaRepository(private val context: Context) {
         }
     }
     
-    fun shareMediaItems(context: Context, uris: List<Uri>) {
-        val intent = android.content.Intent().apply {
-            action = if (uris.size == 1) {
-                android.content.Intent.ACTION_SEND
-            } else {
-                android.content.Intent.ACTION_SEND_MULTIPLE
-            }
-            
-            if (uris.size == 1) {
-                putExtra(android.content.Intent.EXTRA_STREAM, uris.first())
-            } else {
-                putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
-            }
-            
-            type = "*/*" // Use generic media type
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            
-            // Essential for granting URI permissions to the target app via Chooser!
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN && uris.isNotEmpty()) {
-                clipData = android.content.ClipData.newRawUri("Media", uris.first())
-                uris.drop(1).forEach { clipData?.addItem(android.content.ClipData.Item(it)) }
-            }
+    fun shareMediaItems(
+        context: Context,
+        uris: List<Uri>
+    ) {
+        val entries = uris.map { uri ->
+            com.prantiux.pixelgallery.ui.utils.ShareMediaEntry(
+                uri = uri,
+                mimeType = context.contentResolver.getType(uri).orEmpty()
+            )
         }
-        
-        val chooser = android.content.Intent.createChooser(intent, "Share via")
-        chooser.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        AppLockCoordinator.suppressNextBackgroundLock = true
-        AppLockCoordinator.lastShareTimestampMs = android.os.SystemClock.elapsedRealtime()
-        context.startActivity(chooser)
+        com.prantiux.pixelgallery.ui.utils.ShareUtils.shareMediaItems(
+            context = context,
+            selectedItems = entries
+        )
     }
     
     // Recycle Bin functions

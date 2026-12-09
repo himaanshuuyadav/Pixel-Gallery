@@ -86,6 +86,8 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.flow.first
 import com.prantiux.pixelgallery.ui.animation.AnimatedRootContent
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
@@ -137,7 +139,6 @@ sealed class Screen(val route: String, val title: String, val iconUnicode: Strin
     object PreviewsSetting : Screen("previews_setting", "Previews")
     object ViewingSetting : Screen("viewing_setting", "Viewing")
     object HiddenAlbums : Screen("hidden_albums", "Hidden Albums")
-    object DebugSetting : Screen("debug_setting", "Debug")
     object ChangePin : Screen("secure_folder_change_pin", "Change PIN")
 }
 
@@ -154,7 +155,6 @@ private object HierarchicalNavMotion {
         Screen.GalleryViewSetting.route,
         Screen.PreviewsSetting.route,
         Screen.ViewingSetting.route,
-        Screen.DebugSetting.route,
         Screen.AlbumDetail.route,
         Screen.SmartAlbumView.route,
         Screen.HiddenAlbums.route,
@@ -1357,6 +1357,37 @@ fun AppNavigation(
     
     var preloadStarted by remember { mutableStateOf(permissionsGranted) }
     val showGalleryShell = permissionsGranted || preloadStarted
+    var hasCheckedUpdatesThisSession by rememberSaveable { mutableStateOf(false) }
+    var startupUpdateRelease by remember {
+        mutableStateOf<com.prantiux.pixelgallery.data.update.GitHubRelease?>(null)
+    }
+    val currentVersionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
+    }
+
+    LaunchedEffect(permissionsGranted) {
+        if (permissionsGranted && !hasCheckedUpdatesThisSession) {
+            hasCheckedUpdatesThisSession = true
+            val autoCheckEnabled = try {
+                settingsDataStore.autoCheckUpdatesFlow.first()
+            } catch (_: Exception) {
+                true
+            }
+            if (autoCheckEnabled) {
+                val manager = com.prantiux.pixelgallery.data.update.GitHubUpdateManager(context)
+                when (val result = manager.checkForUpdates()) {
+                    is com.prantiux.pixelgallery.data.update.UpdateResult.NewUpdate -> {
+                        startupUpdateRelease = result.release
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (showGalleryShell) {
@@ -1906,7 +1937,6 @@ fun AppNavigation(
                             onNavigateToViewing = { navController.navigate(Screen.ViewingSetting.route) },
                             onNavigateToHidden = { navController.navigate(Screen.HiddenAlbums.route) },
                             onNavigateToChangePin = { navController.navigate(Screen.ChangePin.route) },
-                            onNavigateToDebug = { navController.navigate(Screen.DebugSetting.route) },
                             onBackClick = { navController.popBackStack() }
                         )
                     }
@@ -1957,17 +1987,6 @@ fun AppNavigation(
                             settingsDataStore = settingsDataStore,
                             onBackClick = { navController.popBackStack() }
                         )
-                    }
-
-                    if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
-                        composable(
-                            route = Screen.DebugSetting.route
-                        ) {
-                            com.prantiux.pixelgallery.ui.screens.settings.DebugSettingScreen(
-                                onBackClick = { navController.popBackStack() },
-                                viewModel = viewModel
-                            )
-                        }
                     }
 
                     composable(
@@ -2423,7 +2442,6 @@ fun AppNavigation(
                         )
                     } else if (currentRoute == Screen.SecureFolder.route) {
                         listOf(
-                            NavItem("share", stringResource(R.string.share), FontIcons.Share),
                             NavItem("remove_secure", stringResource(R.string.move), FontIcons.Refresh),
                             NavItem("delete", stringResource(R.string.permanently_delete), FontIcons.DeleteForever)
                         )
@@ -2458,10 +2476,7 @@ fun AppNavigation(
                         }
                         "share" -> {
                             showMoreMenu = false
-                            if (currentRoute == Screen.SecureFolder.route) {
-                                val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
-                                viewModel.shareSelectedItems(context, isSecure = true, pin = pin)
-                            } else {
+                            if (currentRoute != Screen.SecureFolder.route) {
                                 viewModel.shareSelectedItems(context)
                             }
                         }
@@ -2801,6 +2816,16 @@ fun AppNavigation(
                     permissionsGranted = true
                 }
             )
+        }
+
+        if (permissionsGranted) {
+            startupUpdateRelease?.let { release ->
+                com.prantiux.pixelgallery.ui.components.UpdateBottomSheet(
+                    release = release,
+                    currentVersion = currentVersionName,
+                    onDismiss = { startupUpdateRelease = null }
+                )
+            }
         }
     }
 }

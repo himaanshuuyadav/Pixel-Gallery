@@ -16,12 +16,10 @@ import kotlinx.coroutines.launch
 class PixelGalleryApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
-        // Scrub any leftover decrypted share/playback cache files from prior sessions
+        // Scrub any leftover decrypted playback/legacy share cache files from prior sessions
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            SecureMediaRepository(this@PixelGalleryApplication).apply {
-                clearShareCache()
-                clearTempPlaybackCache()
-            }
+            SecureMediaRepository(this@PixelGalleryApplication).clearTempPlaybackCache()
+            java.io.File(cacheDir, "secure_share").deleteRecursively()
         }
     }
 

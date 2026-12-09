@@ -9,11 +9,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.carousel.CarouselDefaults
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.prantiux.pixelgallery.model.Album
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.components.SubPageScaffoldGrid
 import com.prantiux.pixelgallery.ui.components.PremiumEmptyState
@@ -34,6 +40,7 @@ import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.gestures.scrollBy
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(
     viewModel: MediaViewModel,
@@ -42,13 +49,16 @@ fun FavoritesScreen(
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore
 ) {
     // ROOM-FIRST: Use Room-based favorites flow
+    val context = LocalContext.current
     val favoriteItems by viewModel.favoritesFlow.collectAsState()
     val allAlbums by viewModel.allAlbumsFlow.collectAsState()
     val favoriteAlbumIds by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbumIds by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
+    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
     val favoriteAlbums = remember(allAlbums, favoriteAlbumIds, hiddenAlbumIds) {
         allAlbums.filter { it.id in favoriteAlbumIds && it.id !in hiddenAlbumIds }
     }
+    var albumActionsSheet by remember { mutableStateOf<Album?>(null) }
     
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
@@ -75,7 +85,10 @@ fun FavoritesScreen(
     val coroutineScope = rememberCoroutineScope()
     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val hasFavoriteAlbums = favoriteAlbums.isNotEmpty()
-    val gridTopOffset = 1 + if (hasFavoriteAlbums) 1 else 0
+    val hasFavoriteMedia = favoriteItems.isNotEmpty()
+    val albumsHeaderCount = if (hasFavoriteAlbums) 3 else 0
+    val mediaHeaderCount = if (hasFavoriteAlbums && hasFavoriteMedia) 1 else 0
+    val gridTopOffset = 1 + albumsHeaderCount + mediaHeaderCount
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
@@ -135,35 +148,57 @@ fun FavoritesScreen(
         ) {
         if (hasFavoriteAlbums) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(favoriteAlbums.size, key = { favoriteAlbums[it].id }) { albumIdx ->
-                        val album = favoriteAlbums[albumIdx]
-                        AssistChip(
+                Text(
+                    text = "Albums (${favoriteAlbums.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                key(favoriteAlbums.size) {
+                    val carouselState = rememberCarouselState { favoriteAlbums.size }
+                    HorizontalMultiBrowseCarousel(
+                        state = carouselState,
+                        preferredItemWidth = 160.dp,
+                        itemSpacing = 4.dp,
+                        flingBehavior = CarouselDefaults.multiBrowseFlingBehavior(state = carouselState),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                    ) { index ->
+                        val album = favoriteAlbums[index]
+                        val visibleFraction = if (carouselItemDrawInfo.maxSize > 0f) {
+                            (carouselItemDrawInfo.size / carouselItemDrawInfo.maxSize).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val isMostlyVisible = visibleFraction > 0.5f
+
+                        OtherAlbumPillButton(
+                            album = album,
                             onClick = {
                                 if (isSelectionMode) viewModel.exitSelectionMode()
                                 onNavigateToAlbum(album.id)
                             },
-                            leadingIcon = {
-                                FontIcon(
-                                    unicode = FontIcons.Favorite,
-                                    contentDescription = null,
-                                    size = 16.sp,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    filled = true
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = "${album.name} (${album.itemCount})",
-                                    maxLines = 1
-                                )
-                            }
+                            onLongPress = null,
+                            onMenuClick = { albumActionsSheet = album },
+                            showTitle = isMostlyVisible,
+                            isFavorite = true,
+                            modifier = Modifier
+                                .width(160.dp)
+                                .height(170.dp)
+                                .maskClip(MaterialTheme.shapes.extraLarge)
                         )
                     }
                 }
+            }
+
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
         if (favoriteItems.isEmpty() && !hasFavoriteAlbums) {
@@ -176,17 +211,18 @@ fun FavoritesScreen(
                     modifier = Modifier.padding(vertical = 64.dp)
                 )
             }
-        } else if (favoriteItems.isEmpty()) {
-            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                PremiumEmptyState(
-                    icon = FontIcons.Favorite,
-                    title = stringResource(R.string.empty_favourites_title),
-                    subtitle = stringResource(R.string.empty_favourites_subtitle),
-                    variant = com.prantiux.pixelgallery.ui.components.EmptyStateVariant.FAVORITES,
-                    modifier = Modifier.padding(vertical = 48.dp)
-                )
+        } else if (favoriteItems.isNotEmpty()) {
+            if (hasFavoriteAlbums) {
+                item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
+                    Text(
+                        text = "Photos & Videos (${favoriteItems.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
             }
-        } else {
             itemsIndexed(favoriteItems, key = { _, item -> item.id }) { index, item ->
                 val gridShape = com.prantiux.pixelgallery.ui.utils.getGridItemCornerShape(
                     index = index,
@@ -221,6 +257,7 @@ fun FavoritesScreen(
             gridState = gridState,
             mode = com.prantiux.pixelgallery.ui.components.ScrollbarMode.SMOOTH_SCROLLING,
             contentOffsetIndex = gridTopOffset,
+            columns = 3,
             topPadding = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
             totalItems = favoriteItems.size,
             dateGroups = emptyList(),
@@ -231,6 +268,31 @@ fun FavoritesScreen(
             },
             onOverlayTextChanged = { }
         )
+
+        albumActionsSheet?.let { album ->
+            AlbumActionsBottomSheet(
+                album = album,
+                onDismiss = { albumActionsSheet = null },
+                isFavorite = album.id in favoriteAlbumIds,
+                isHidden = album.id in hiddenAlbumIds,
+                isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                onAddToFavourite = {
+                    viewModel.toggleFavoriteAlbum(album.id)
+                },
+                onHideAlbum = {
+                    viewModel.hideAlbum(album.id, album.name)
+                },
+                onToggleShowInPhotosTab = {
+                    viewModel.toggleShowInPhotosTab(album.id)
+                },
+                onLoadDetails = {
+                    viewModel.getAlbumDetails(album.id)
+                },
+                onDeleteAlbum = {
+                    viewModel.deleteAlbum(context, album.id, skipConfirmation = true)
+                }
+            )
+        }
         
         // Selection Count Bar - overlay above navigation bar
         val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()

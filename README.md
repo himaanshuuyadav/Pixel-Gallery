@@ -19,9 +19,9 @@ A private, offline Android gallery app built with Jetpack Compose and Kotlin tha
 - **Language**: Kotlin
 - **UI Framework**: Jetpack Compose with Material3
 - **Architecture**: MVVM (Model-View-ViewModel)
-- **Minimum SDK**: 26 (Android 8.0)
-- **Target SDK**: 35 (Android 15)
-- **Package**: com.himanshu.pixelgallery
+- **Minimum SDK**: 31 (Android 12)
+- **Target SDK**: 36 (Android 16)
+- **Package**: `com.prantiux.pixelgallery`
 
 ### Key Dependencies
 
@@ -34,10 +34,11 @@ A private, offline Android gallery app built with Jetpack Compose and Kotlin tha
 
 ### Permissions
 
-The app uses scoped storage and requests appropriate permissions:
-- Android 13+: `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`
-- Android 10-12: `READ_EXTERNAL_STORAGE`
-- Android 9 and below: `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`
+The app uses scoped storage and requests appropriate permissions for Android 12+:
+- Android 14+: `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_VISUAL_USER_SELECTED`, `ACCESS_MEDIA_LOCATION`
+- Android 13: `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `ACCESS_MEDIA_LOCATION`
+- Android 12: `READ_EXTERNAL_STORAGE`, `ACCESS_MEDIA_LOCATION`
+- Optional: `MANAGE_MEDIA` (Android 12+) for in-app delete, trash, edit, and metadata confirmations, plus `REQUEST_INSTALL_PACKAGES` for optional GitHub Releases self-updates
 
 ## Building and Running
 
@@ -45,7 +46,7 @@ The app uses scoped storage and requests appropriate permissions:
 
 - Android Studio Hedgehog (2023.1.1) or later
 - JDK 17
-- Android SDK with API 35
+- Android SDK with API 36
 
 ### Build Steps
 
@@ -129,10 +130,9 @@ Tested on:
 
 ## Privacy
 
-- ✅ No internet permission
-- ✅ No analytics or tracking
-- ✅ No cloud storage
-- ✅ All data stays on your device
+- ✅ No analytics, telemetry, or tracking
+- ✅ No cloud photo storage (media and ML indexing stay 100% on-device)
+- ✅ Internet access is used only for optional GitHub Releases update & changelog checks
 - ✅ No advertisements
 
 ## License

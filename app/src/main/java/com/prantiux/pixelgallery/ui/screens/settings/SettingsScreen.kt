@@ -50,7 +50,6 @@ fun SettingsScreen(
     onNavigateToViewing: () -> Unit = {},
     onNavigateToHidden: () -> Unit = {},
     onNavigateToChangePin: () -> Unit = {},
-    onNavigateToDebug: () -> Unit = {},
     onBackClick: () -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -72,6 +71,77 @@ fun SettingsScreen(
     val isLabelingInProgress by viewModel.isLabelingInProgress.collectAsState()
     val labelingProgress by viewModel.labelingProgress.collectAsState()
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    val autoCheckUpdates by settingsDataStore.autoCheckUpdatesFlow.collectAsState(initial = true)
+    val updateManager = remember(context) {
+        com.prantiux.pixelgallery.data.update.GitHubUpdateManager(context)
+    }
+    var isCheckingForUpdate by remember { mutableStateOf(false) }
+    var isLoadingChangelog by remember { mutableStateOf(false) }
+    var availableUpdateTag by remember { mutableStateOf<String?>(null) }
+    var updateSheetState by remember {
+        mutableStateOf<com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState?>(null)
+    }
+    var changelogReleases by remember {
+        mutableStateOf<List<com.prantiux.pixelgallery.data.update.GitHubRelease>?>(null)
+    }
+    val currentVersionName = remember {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
+    }
+
+    val performUpdateCheck: () -> Unit = {
+        if (!isCheckingForUpdate) {
+            coroutineScope.launch {
+                isCheckingForUpdate = true
+                updateSheetState = com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.Checking
+                try {
+                    updateSheetState = when (val result = updateManager.checkForUpdates()) {
+                        is com.prantiux.pixelgallery.data.update.UpdateResult.NewUpdate -> {
+                            availableUpdateTag = result.release.tagName
+                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.UpdateAvailable(result.release)
+                        }
+                        is com.prantiux.pixelgallery.data.update.UpdateResult.NoUpdate -> {
+                            availableUpdateTag = null
+                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.UpToDate(currentVersionName)
+                        }
+                        is com.prantiux.pixelgallery.data.update.UpdateResult.NoReleasesYet -> {
+                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.NoReleasesYet
+                        }
+                        is com.prantiux.pixelgallery.data.update.UpdateResult.Error -> {
+                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.Error(
+                                context.getString(R.string.update_error_subtitle)
+                            )
+                        }
+                    }
+                } finally {
+                    isCheckingForUpdate = false
+                }
+            }
+        }
+    }
+
+    val openChangelog: () -> Unit = {
+        if (!isLoadingChangelog) {
+            coroutineScope.launch {
+                isLoadingChangelog = true
+                try {
+                    val releases = updateManager.fetchAllReleases()
+                    if (releases == null) {
+                        updateSheetState = com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.Error(
+                            context.getString(R.string.update_changelog_failed)
+                        )
+                    } else {
+                        changelogReleases = releases
+                    }
+                } finally {
+                    isLoadingChangelog = false
+                }
+            }
+        }
+    }
     var canManageMedia by remember {
         mutableStateOf(
             com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasManageMediaPermission(context)
@@ -91,10 +161,11 @@ fun SettingsScreen(
 
     fun calculateTempCacheBytes(): Long {
         val imageCacheSize = context.imageLoader.diskCache?.size ?: 0L
-        val secureShareSize = File(context.cacheDir, "secure_share").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val sharePreparedSize = File(context.cacheDir, "share_prepared").walkTopDown().filter { it.isFile }.sumOf { it.length() }
         val securePlaybackSize = File(context.cacheDir, "secure_playback").walkTopDown().filter { it.isFile }.sumOf { it.length() }
         val motionPreviewSize = File(context.cacheDir, "motion_preview").walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        return imageCacheSize + secureShareSize + securePlaybackSize + motionPreviewSize
+        val appUpdatesSize = File(context.cacheDir, "app_updates").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        return imageCacheSize + sharePreparedSize + securePlaybackSize + motionPreviewSize + appUpdatesSize
     }
 
     LaunchedEffect(Unit) {
@@ -260,9 +331,11 @@ fun SettingsScreen(
                         coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                             context.imageLoader.diskCache?.clear()
                             context.imageLoader.memoryCache?.clear()
+                            File(context.cacheDir, "share_prepared").deleteRecursively()
                             File(context.cacheDir, "secure_share").deleteRecursively()
                             File(context.cacheDir, "secure_playback").deleteRecursively()
                             File(context.cacheDir, "motion_preview").deleteRecursively()
+                            File(context.cacheDir, "app_updates").deleteRecursively()
                             val updatedSize = calculateTempCacheBytes()
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 cacheSizeBytes = updatedSize
@@ -313,7 +386,17 @@ fun SettingsScreen(
         // About Section
         item {
             Spacer(modifier = Modifier.height(16.dp))
-            AboutSettings(onNavigateToDebug = onNavigateToDebug)
+            AboutSettings(
+                autoCheckUpdates = autoCheckUpdates,
+                onAutoCheckUpdatesChange = { enabled ->
+                    coroutineScope.launch { settingsDataStore.saveAutoCheckUpdates(enabled) }
+                },
+                isCheckingForUpdate = isCheckingForUpdate,
+                isLoadingChangelog = isLoadingChangelog,
+                availableUpdateTag = availableUpdateTag,
+                onCheckForUpdate = performUpdateCheck,
+                onViewChangelog = openChangelog
+            )
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -359,6 +442,28 @@ fun SettingsScreen(
                 showAppLockTimeoutSheet = false
             },
             onDismiss = { showAppLockTimeoutSheet = false }
+        )
+    }
+
+    updateSheetState?.let { state ->
+        com.prantiux.pixelgallery.ui.components.UpdateCheckBottomSheet(
+            state = state,
+            currentVersion = currentVersionName,
+            onRetry = performUpdateCheck,
+            onViewChangelog = openChangelog,
+            onDismiss = { updateSheetState = null }
+        )
+    }
+
+    changelogReleases?.let { releases ->
+        com.prantiux.pixelgallery.ui.components.ChangelogBottomSheet(
+            releases = releases,
+            currentVersion = currentVersionName,
+            onDismiss = { changelogReleases = null },
+            onOpenUpdateSheet = { release ->
+                availableUpdateTag = release.tagName
+                updateSheetState = com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.UpdateAvailable(release)
+            }
         )
     }
 

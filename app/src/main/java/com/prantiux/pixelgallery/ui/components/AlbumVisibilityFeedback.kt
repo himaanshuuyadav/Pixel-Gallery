@@ -143,6 +143,40 @@ fun SmartLabelVisibilityFeedbackHost(
     )
 }
 
+data class MetadataFeedback(
+    val eventId: Long,
+    val title: String,
+    val subtitle: String
+)
+
+/**
+ * Floating Material 3 Expressive vector-animated feedback card shown when media metadata
+ * (file name, date/time, description, or GPS location) is updated.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun MetadataSavedFeedbackHost(
+    feedback: MetadataFeedback?,
+    bottomPadding: Dp,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ExpressiveFeedbackCardHost(
+        eventKey = feedback?.eventId,
+        bottomPadding = bottomPadding,
+        isNegativeAction = false,
+        title = feedback?.title.orEmpty(),
+        subtitleIcon = FontIcons.CheckCircle,
+        subtitle = feedback?.subtitle.orEmpty(),
+        showUndo = false,
+        onCardClick = null,
+        onUndo = {},
+        onDismiss = onDismiss,
+        badge = { eventId -> MetadataSavedVectorBadge(eventId = eventId) },
+        modifier = modifier
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ExpressiveFeedbackCardHost(
@@ -156,6 +190,12 @@ private fun ExpressiveFeedbackCardHost(
     onCardClick: (() -> Unit)?,
     onUndo: () -> Unit,
     onDismiss: () -> Unit,
+    badge: @Composable (Long) -> Unit = { activeEventId ->
+        AlbumVisibilityVectorBadge(
+            isHidden = isNegativeAction,
+            eventId = activeEventId
+        )
+    },
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(eventKey) {
@@ -214,10 +254,7 @@ private fun ExpressiveFeedbackCardHost(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AlbumVisibilityVectorBadge(
-                        isHidden = isNegativeAction,
-                        eventId = activeEventId
-                    )
+                    badge(activeEventId)
 
                     Spacer(modifier = Modifier.width(12.dp))
 
@@ -511,6 +548,102 @@ private fun AlbumVisibilityVectorBadge(
                             cap = StrokeCap.Round
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun MetadataSavedVectorBadge(eventId: Long) {
+    val reducedMotion = rememberReducedMotion()
+    val progress = remember(eventId) { Animatable(if (reducedMotion) 1f else 0f) }
+
+    LaunchedEffect(eventId, reducedMotion) {
+        if (!reducedMotion) {
+            progress.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val p = progress.value
+    val primary = MaterialTheme.colorScheme.primary
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val tertiary = MaterialTheme.colorScheme.tertiary
+
+    Box(
+        modifier = Modifier.size(54.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(50.dp)
+                .graphicsLayer {
+                    rotationZ = 18f * p
+                    val popScale = if (p < 0.5f) 0.88f + 0.18f * (p / 0.5f) else 1.06f - 0.06f * ((p - 0.5f) / 0.5f)
+                    scaleX = popScale
+                    scaleY = popScale
+                },
+            shape = MaterialShapes.Cookie6Sided.toShape(),
+            color = primaryContainer
+        ) {}
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val checkProgress = (p / 0.72f).coerceIn(0f, 1f)
+
+            // Draw two-segment checkmark progressively
+            val p1 = Offset(cx - 8.dp.toPx(), cy + 0.5.dp.toPx())
+            val p2 = Offset(cx - 2.dp.toPx(), cy + 6.5.dp.toPx())
+            val p3 = Offset(cx + 9.dp.toPx(), cy - 5.5.dp.toPx())
+
+            val firstSeg = (checkProgress / 0.4f).coerceIn(0f, 1f)
+            val secondSeg = ((checkProgress - 0.4f) / 0.6f).coerceIn(0f, 1f)
+
+            if (firstSeg > 0f) {
+                drawLine(
+                    color = primary,
+                    start = p1,
+                    end = Offset(
+                        p1.x + (p2.x - p1.x) * firstSeg,
+                        p1.y + (p2.y - p1.y) * firstSeg
+                    ),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+            if (secondSeg > 0f) {
+                drawLine(
+                    color = primary,
+                    start = p2,
+                    end = Offset(
+                        p2.x + (p3.x - p2.x) * secondSeg,
+                        p2.y + (p3.y - p2.y) * secondSeg
+                    ),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            if (p > 0.45f) {
+                val rayProgress = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                val rayAlpha = (1f - rayProgress * 0.3f).coerceIn(0f, 1f)
+                listOf(-130.0, -90.0, -50.0).forEach { deg ->
+                    val rad = deg * PI / 180.0
+                    val r0 = 15.dp.toPx() + 3.dp.toPx() * rayProgress
+                    val r1 = r0 + 3.5.dp.toPx()
+                    drawLine(
+                        color = tertiary.copy(alpha = rayAlpha),
+                        start = Offset(cx + (cos(rad) * r0).toFloat(), cy + (sin(rad) * r0).toFloat()),
+                        end = Offset(cx + (cos(rad) * r1).toFloat(), cy + (sin(rad) * r1).toFloat()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
                 }
             }
         }
