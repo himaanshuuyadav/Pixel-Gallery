@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280" role="img" aria-label="Pixel Gallery — Material 3 Expressive Android Gallery">
+  <defs>
+    <linearGradient id="bgDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111316" />
+      <stop offset="55%" stop-color="#191B1F" />
+      <stop offset="100%" stop-color="#1E2025" />
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="82%" cy="32%" r="48%">
+      <stop offset="0%" stop-color="#0842A0" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#0842A0" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowTeal" cx="70%" cy="85%" r="42%">
+      <stop offset="0%" stop-color="#004F58" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#004F58" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cookieGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A8C7FA" />
+      <stop offset="100%" stop-color="#7CD3E1" />
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#282A30" />
+      <stop offset="100%" stop-color="#1E2025" />
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Expressive Container -->
+  <rect x="4" y="4" width="952" height="272" rx="36" fill="url(#bgDark)" stroke="#33353C" stroke-width="2" />
+  <rect x="4" y="4" width="952" height="272" rx="36" fill="url(#glowBlue)" />
+  <rect x="4" y="4" width="952" height="272" rx="36" fill="url(#glowTeal)" />
+
+  <!-- Decorative Expressive Shapes (Right Side) -->
+  <!-- Soft Pill Frame -->
+  <rect x="640" y="34" width="276" height="212" rx="40" fill="url(#cardGrad)" stroke="#44474E" stroke-width="1.5" opacity="0.92" />
+
+  <!-- Scalloped Cookie / Flower Shape -->
+  <g transform="translate(822, 114)">
+    <path d="M0,-62 C13,-62 19,-51 30,-54 C42,-57 52,-44 50,-32 C48,-21 60,-13 60,0 C60,13 48,21 50,32 C52,44 42,57 30,54 C19,51 13,62 0,62 C-13,62 -19,51 -30,54 C-42,57 -52,44 -50,32 C-48,21 -60,13 -60,0 C-60,-13 -48,-21 -50,-32 C-52,-44 -42,-57 -30,-54 C-19,-51 -13,-62 0,-62 Z" fill="url(#cookieGrad)" opacity="0.92" />
+    <!-- Inner Expressive Landscape Glyph -->
+    <rect x="-22" y="-22" width="44" height="44" rx="14" fill="#062E6F" />
+    <circle cx="8" cy="-8" r="4.5" fill="#9EEFFD" />
+    <path d="M-15,12 L-4,-1 L5,8 L11,2 L16,12 Z" fill="#D3E3FD" />
+  </g>
+
+  <!-- Secondary Clover / Squircle Tile -->
+  <rect x="668" y="58" width="84" height="84" rx="26" fill="#0842A0" opacity="0.9" />
+  <circle cx="710" cy="100" r="18" fill="#D3E3FD" opacity="0.28" />
+  <path d="M694,114 L705,98 L715,109 L721,102 L728,114 Z" fill="#D3E3FD" />
+
+  <!-- Expressive Wavy Line & Pill Bar -->
+  <path d="M670,174 Q686,162 702,174 T734,174 T766,174 T798,174 T830,174 T862,174 T888,174" fill="none" stroke="#7CD3E1" stroke-width="4.5" stroke-linecap="round" />
+  <rect x="670" y="198" width="132" height="24" rx="12" fill="#384858" />
+  <rect x="676" y="204" width="64" height="12" rx="6" fill="#A8C7FA" />
+  <rect x="812" y="198" width="76" height="24" rx="12" fill="#004F58" />
+  <rect x="826" y="206" width="48" height="8" rx="4" fill="#9EEFFD" />
+
+  <!-- Left Content: Pill Tag, Title, Subtitle, Chips -->
+  <!-- Top Expressive Tag -->
+  <rect x="44" y="42" width="214" height="32" rx="16" fill="#0842A0" />
+  <circle cx="62" cy="58" r="5" fill="#7CD3E1" />
+  <text x="76" y="63" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" letter-spacing="0.4" fill="#D3E3FD">MATERIAL 3 EXPRESSIVE</text>
+
+  <!-- Headline -->
+  <text x="44" y="128" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="48" font-weight="800" letter-spacing="-0.8" fill="#E3E2E6">Pixel Gallery</text>
+
+  <!-- Subtitle -->
+  <text x="46" y="164" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400" fill="#C4C6D0">Private, offline-first Android 12+ gallery with fluid spring motion,</text>
+  <text x="46" y="189" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400" fill="#C4C6D0">on-device ML search, built-in editor, and encrypted Secure Folder.</text>
+
+  <!-- Bottom Expressive Pill Chips -->
+  <rect x="44" y="214" width="144" height="32" rx="16" fill="#282A30" stroke="#44474E" stroke-width="1" />
+  <text x="116" y="235" text-anchor="middle" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#A8C7FA">Dynamic Color</text>
+
+  <rect x="198" y="214" width="166" height="32" rx="16" fill="#282A30" stroke="#44474E" stroke-width="1" />
+  <text x="281" y="235" text-anchor="middle" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#7CD3E1">On-Device ML &amp; OCR</text>
+
+  <rect x="374" y="214" width="164" height="32" rx="16" fill="#282A30" stroke="#44474E" stroke-width="1" />
+  <text x="456" y="235" text-anchor="middle" font-family="Segoe UI, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#D4E4F6">Zero Cloud · Private</text>
+</svg>
