@@ -28,41 +28,33 @@
 
 ## Screenshots
 
-> **Attach your screenshots:** Drag and drop images directly into this table using GitHub's web editor, or save them inside [`screenshots/`](screenshots/) using the filenames below and uncomment the `<img>` tags.
-
 <table>
   <tr>
     <td align="center" width="33%">
-      <strong>Photos &amp; Timeline</strong><br/>
-      <!-- <img src="screenshots/photos_grid.png" width="240" alt="Photos grid view" /> -->
-      <sub>Drop image here (<code>screenshots/photos_grid.png</code>)</sub>
+      <strong>Photos &amp; Timeline</strong><br/><br/>
+      <img src="screenshots/photos_grid.jpg" width="250" alt="Photos & Timeline grid view" />
     </td>
     <td align="center" width="33%">
-      <strong>Albums &amp; Favourites</strong><br/>
-      <!-- <img src="screenshots/albums_smart.png" width="240" alt="Albums and Favourites" /> -->
-      <sub>Drop image here (<code>screenshots/albums_smart.png</code>)</sub>
+      <strong>Albums &amp; Favourites</strong><br/><br/>
+      <img src="screenshots/albums_smart.jpg" width="250" alt="Albums and Favourites" />
     </td>
     <td align="center" width="33%">
-      <strong>Viewer &amp; Inline EXIF</strong><br/>
-      <!-- <img src="screenshots/media_viewer.png" width="240" alt="Full-screen viewer and EXIF editor" /> -->
-      <sub>Drop image here (<code>screenshots/media_viewer.png</code>)</sub>
+      <strong>Viewer &amp; Inline EXIF</strong><br/><br/>
+      <img src="screenshots/media_viewer.jpg" width="250" alt="Full-screen viewer and EXIF editor" />
     </td>
   </tr>
   <tr>
     <td align="center" width="33%">
-      <strong>On-Device Search &amp; OCR</strong><br/>
-      <!-- <img src="screenshots/search_ml.png" width="240" alt="On-device search and OCR" /> -->
-      <sub>Drop image here (<code>screenshots/search_ml.png</code>)</sub>
+      <strong>On-Device Search &amp; OCR</strong><br/><br/>
+      <img src="screenshots/search_ml.jpg" width="250" alt="On-device search and OCR" />
     </td>
     <td align="center" width="33%">
-      <strong>Photo Editor &amp; Cropper</strong><br/>
-      <!-- <img src="screenshots/photo_editor.png" width="240" alt="Photo editor and cropper" /> -->
-      <sub>Drop image here (<code>screenshots/photo_editor.png</code>)</sub>
+      <strong>Photo Editor &amp; Cropper</strong><br/><br/>
+      <img src="screenshots/photo_editor.jpg" width="250" alt="Photo editor and cropper" />
     </td>
     <td align="center" width="33%">
-      <strong>Secure Folder &amp; Settings</strong><br/>
-      <!-- <img src="screenshots/secure_folder.png" width="240" alt="Secure Folder and Material 3 Settings" /> -->
-      <sub>Drop image here (<code>screenshots/secure_folder.png</code>)</sub>
+      <strong>Privacy &amp; Settings</strong><br/><br/>
+      <img src="screenshots/secure_folder.jpg" width="250" alt="Privacy, App Lock, and Material 3 Expressive Settings" />
     </td>
   </tr>
 </table>
