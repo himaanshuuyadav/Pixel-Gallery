@@ -2,13 +2,17 @@ package com.prantiux.pixelgallery.ui.utils
 
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -34,6 +38,13 @@ data class ShareMediaEntry(
     val mimeType: String = "",
     val displayName: String = "",
     val sizeBytes: Long = 0L
+)
+
+data class ShareAppTarget(
+    val packageName: String,
+    val activityName: String,
+    val label: String,
+    val icon: Drawable
 )
 
 internal enum class ShareCustomActionKind {
@@ -140,7 +151,8 @@ object ShareUtils {
         context: Context,
         selectedItems: List<ShareMediaEntry>,
         isLocationHidden: Boolean = false,
-        isResized: Boolean = false
+        isResized: Boolean = false,
+        includeCustomActions: Boolean = true
     ): Boolean {
         if (selectedItems.isEmpty()) return false
 
@@ -189,7 +201,7 @@ object ShareUtils {
                 clipData = sendIntent.clipData
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && normalizedSelected.size <= 50) {
+            if (includeCustomActions && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && normalizedSelected.size <= 50) {
                 runCatching {
                     buildChooserActions(
                         context = context,
@@ -236,6 +248,172 @@ object ShareUtils {
             android.util.Log.e("ShareUtils", "Unexpected error preparing share intent", t)
             AppLockCoordinator.suppressNextBackgroundLock = false
             AppLockCoordinator.lastShareTimestampMs = 0L
+            false
+        }
+    }
+
+    private val EXCLUDED_SHARE_PACKAGES = setOf(
+        "com.google.android.apps.walletnfcrel",
+        "com.google.android.apps.nbu.paisa.user",
+        "com.google.android.apps.nbu.paisa.merchant",
+        "com.samsung.android.spay",
+        "com.phonepe.app",
+        "net.one97.paytm"
+    )
+
+    suspend fun queryShareAppTargets(
+        context: Context,
+        entries: List<ShareMediaEntry>,
+        maxTargets: Int = 28
+    ): List<ShareAppTarget> = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext emptyList()
+        val (primaryMime, _) = resolveSharedMimeType(entries.map { it.mimeType })
+        val action = if (entries.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE
+        val probeIntent = Intent(action).apply {
+            type = primaryMime
+        }
+        val pm = context.packageManager
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(probeIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(probeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+
+        val priorityPackages = listOf(
+            "com.google.android.gms",
+            "com.whatsapp",
+            "com.google.android.gm",
+            "com.instagram.android",
+            "org.telegram.messenger",
+            "com.android.bluetooth"
+        )
+
+        resolved
+            .asSequence()
+            .filter { info ->
+                val pkg = info.activityInfo?.packageName
+                pkg != null &&
+                    pkg != context.packageName &&
+                    pkg !in EXCLUDED_SHARE_PACKAGES &&
+                    info.activityInfo.exported
+            }
+            .distinctBy { "${it.activityInfo.packageName}/${it.activityInfo.name}" }
+            .sortedWith(
+                compareBy<android.content.pm.ResolveInfo> { info ->
+                    val pkg = info.activityInfo.packageName
+                    val idx = priorityPackages.indexOf(pkg)
+                    if (idx >= 0) idx else priorityPackages.size
+                }.thenBy { it.loadLabel(pm).toString().lowercase(Locale.getDefault()) }
+            )
+            .take(maxTargets)
+            .mapNotNull { info ->
+                runCatching {
+                    ShareAppTarget(
+                        packageName = info.activityInfo.packageName,
+                        activityName = info.activityInfo.name,
+                        label = info.loadLabel(pm).toString(),
+                        icon = info.loadIcon(pm)
+                    )
+                }.getOrNull()
+            }
+            .toList()
+    }
+
+    fun launchShareTarget(
+        context: Context,
+        target: ShareAppTarget,
+        selectedItems: List<ShareMediaEntry>,
+        isLocationHidden: Boolean = false,
+        isResized: Boolean = false
+    ): Boolean {
+        if (selectedItems.isEmpty()) return false
+        return try {
+            val normalizedSelected = selectedItems.map { entry ->
+                val shareableUri = WallpaperUtils.prepareShareableWallpaperUri(context, entry.uri)
+                val resolvedMime = entry.mimeType.ifBlank {
+                    context.contentResolver.getType(shareableUri).orEmpty()
+                }
+                entry.copy(uri = shareableUri, mimeType = resolvedMime)
+            }
+            val (primaryMime, extraMimeTypes) = resolveSharedMimeType(normalizedSelected.map { it.mimeType })
+            val uris = normalizedSelected.map { it.uri }
+            val sendIntent = Intent().apply {
+                action = if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE
+                if (uris.size == 1) {
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                } else {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                }
+                type = primaryMime
+                if (!extraMimeTypes.isNullOrEmpty()) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, extraMimeTypes)
+                }
+                putExtra(
+                    Intent.EXTRA_TITLE,
+                    buildChooserTitle(
+                        itemCount = normalizedSelected.size,
+                        firstDisplayName = normalizedSelected.first().displayName,
+                        totalBytes = normalizedSelected.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                        isLocationHidden = isLocationHidden,
+                        isResized = isResized
+                    )
+                )
+                component = ComponentName(target.packageName, target.activityName)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val dataClip = ClipData.newRawUri("Media", uris.first()).apply {
+                    uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                }
+                clipData = dataClip
+            }
+            uris.forEach { uri ->
+                runCatching {
+                    context.grantUriPermission(
+                        target.packageName,
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            val activity = context.findActivity()
+            val launcherContext = activity ?: context
+            if (activity == null) {
+                sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            AppLockCoordinator.suppressNextBackgroundLock = true
+            AppLockCoordinator.lastShareTimestampMs = SystemClock.elapsedRealtime()
+            launcherContext.startActivity(sendIntent)
+            true
+        } catch (t: Throwable) {
+            android.util.Log.e("ShareUtils", "Direct app target share failed, falling back to system chooser", t)
+            shareMediaItems(
+                context = context,
+                selectedItems = selectedItems,
+                isLocationHidden = isLocationHidden,
+                isResized = isResized,
+                includeCustomActions = false
+            )
+        }
+    }
+
+    fun copyEntriesToClipboard(
+        context: Context,
+        entries: List<ShareMediaEntry>
+    ): Boolean {
+        if (entries.isEmpty()) return false
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            val uris = entries.map { entry ->
+                WallpaperUtils.prepareShareableWallpaperUri(context, entry.uri)
+            }
+            val clip = ClipData.newUri(context.contentResolver, "Media", uris.first()).apply {
+                uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+            }
+            clipboard.setPrimaryClip(clip)
+            true
+        } catch (t: Throwable) {
+            android.util.Log.e("ShareUtils", "Clipboard copy failed", t)
             false
         }
     }
@@ -437,14 +615,42 @@ object ShareUtils {
         outDir: File,
         index: Int
     ): ShareMediaEntry? {
-        return reencodeWithoutMetadata(
+        val originalBytes = if (entry.sizeBytes > 0L) {
+            entry.sizeBytes
+        } else {
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(entry.uri, "r")?.use { it.length } ?: 0L
+            }.getOrDefault(0L)
+        }
+
+        val medium = reencodeWithoutMetadata(
             context = context,
             entry = entry,
             outDir = outDir,
             index = index,
             maxDim = RESIZED_MAX_DIM_PX,
-            quality = 85
+            quality = 82
         )
+        if (medium != null && (originalBytes <= 0L || medium.sizeBytes < originalBytes)) {
+            return medium
+        }
+        medium?.uri?.lastPathSegment?.let { File(outDir, it).delete() }
+
+        val lighter = reencodeWithoutMetadata(
+            context = context,
+            entry = entry,
+            outDir = outDir,
+            index = index,
+            maxDim = RESIZED_MAX_DIM_PX,
+            quality = 62
+        )
+        if (lighter != null && (originalBytes <= 0L || lighter.sizeBytes < originalBytes)) {
+            return lighter
+        }
+        lighter?.uri?.lastPathSegment?.let { File(outDir, it).delete() }
+
+        // Already smaller than any re-encode; preserve original entry cleanly
+        return entry
     }
 
     private fun reencodeWithoutMetadata(

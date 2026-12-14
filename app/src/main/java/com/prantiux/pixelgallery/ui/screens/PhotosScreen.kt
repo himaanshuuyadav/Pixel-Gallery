@@ -15,8 +15,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -70,6 +68,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import com.prantiux.pixelgallery.ui.utils.pinchToResizeGrid
 
 @OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -167,79 +166,7 @@ fun PhotosContent(
     val density = LocalDensity.current
     var contentTopPx by remember { mutableStateOf<Float?>(null) }
     var firstHeaderTopPx by remember { mutableStateOf<Float?>(null) }
-    
-    // Pinch gesture state
-    var cumulativeScale by remember { mutableStateOf(1f) }
-    var gestureInProgress by remember { mutableStateOf(false) }
-    var totalPanDistance by remember { mutableStateOf(0f) }
-    
-    // Log initial gesture state
-    // Removed verbose gesture logs
-    
-    // Transformable state for pinch gesture detection
-    @Suppress("DEPRECATION")
-    val transformableState = rememberTransformableState { zoomChange, panChange, _ ->
-        if (pinchGestureEnabled && !isSelectionMode) {
-            // Track pan distance to distinguish pinch from scroll
-            val panMagnitude = kotlin.math.sqrt(panChange.x * panChange.x + panChange.y * panChange.y)
-            totalPanDistance += panMagnitude
-            
-            cumulativeScale *= zoomChange
-            gestureInProgress = true
-        }
-    }
-    
-    // Handle grid type change based on pinch gesture
-    LaunchedEffect(gestureInProgress, cumulativeScale, totalPanDistance) {
-        if (gestureInProgress && pinchGestureEnabled) {
-            val isPinchGesture = totalPanDistance < 100f
-            
-            if (isPinchGesture) {
-                // Zoom out (pinch in) -> go to a smaller/more-column grid
-                if (cumulativeScale < 0.8f) {
-                    val next = when (gridType) {
-                        com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> com.prantiux.pixelgallery.viewmodel.GridType.DAY_4
-                        com.prantiux.pixelgallery.viewmodel.GridType.DAY_4 -> com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6
-                        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6 -> com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9
-                        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> null
-                    }
-                    if (next != null) {
-                        viewModel.setGridType(next)
-                        cumulativeScale = 1f
-                        gestureInProgress = false
-                        totalPanDistance = 0f
-                    }
-                }
-                // Zoom in (spread) -> go to a larger/fewer-column grid
-                else if (cumulativeScale > 1.2f) {
-                    val prev = when (gridType) {
-                        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6
-                        com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6 -> com.prantiux.pixelgallery.viewmodel.GridType.DAY_4
-                        com.prantiux.pixelgallery.viewmodel.GridType.DAY_4 -> com.prantiux.pixelgallery.viewmodel.GridType.DAY_3
-                        com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> null
-                    }
-                    if (prev != null) {
-                        viewModel.setGridType(prev)
-                        cumulativeScale = 1f
-                        gestureInProgress = false
-                        totalPanDistance = 0f
-                    }
-                }
-            }
-        }
-    }
-    
-    // Reset scale when touch is released
-    LaunchedEffect(transformableState.isTransformInProgress) {
-        if (!transformableState.isTransformInProgress && gestureInProgress) {
-            cumulativeScale = 1f
-            gestureInProgress = false
-            totalPanDistance = 0f
-        }
-    }
-    
 
-    
     // Scrollbar state for overlay
     var scrollbarOverlayText by remember { mutableStateOf("") }
     var showScrollbarOverlay by remember { mutableStateOf(false) }
@@ -488,9 +415,10 @@ fun PhotosContent(
                         state = gridState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .transformable(
-                                state = transformableState,
-                                enabled = pinchGestureEnabled && !isSelectionMode
+                            .pinchToResizeGrid(
+                                enabled = pinchGestureEnabled && !isSelectionMode,
+                                currentGridType = gridType,
+                                onGridTypeChange = { viewModel.setGridType(it) }
                             )
                             .let {
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
@@ -796,16 +724,14 @@ fun PhotosContent(
             )
             
             // Selection Top Bar - overlay above navigation bar
-            val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
-            val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
             val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
             com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-                isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
+                isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
                 selectedCount = selectedItems.size,
                 navBarStyle = navBarStyle,
                 onCancelSelection = { viewModel.exitSelectionMode() },
                 onSelectAll = { viewModel.selectAllMedia() },
-                successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
+                successMessage = deleteSuccessMessage,
                 view = view,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

@@ -162,9 +162,7 @@ fun CopyToAlbumDialog(
                                             isCopying = true
                                             val success = viewModel.copyToAlbum(context, album)
                                             isCopying = false
-                                            if (success) {
-                                                onDismiss()
-                                            }
+                                            onDismiss()
                                         }
                                     }
                                 )
@@ -192,9 +190,7 @@ fun CopyToAlbumDialog(
                                             isCopying = true
                                             val success = viewModel.copyToAlbum(context, album)
                                             isCopying = false
-                                            if (success) {
-                                                onDismiss()
-                                            }
+                                            onDismiss()
                                         }
                                     }
                                 )

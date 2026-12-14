@@ -31,12 +31,19 @@ data class MovedMediaUpdate(
     val path: String
 )
 
+data class CopyResult(
+    val success: Boolean,
+    val copiedUris: List<Uri> = emptyList()
+)
+
 // Result class for move operations
 data class MoveResult(
     val success: Boolean,
     val message: String = "",
     val updatedInPlace: List<MovedMediaUpdate> = emptyList(),
     val copiedAndDeletedIds: List<Long> = emptyList(),
+    val pendingDeletionPairs: List<Pair<MediaItem, Uri>> = emptyList(),
+    val rollbackEntries: List<com.prantiux.pixelgallery.ui.components.MovedRollbackEntry> = emptyList(),
     val failedItems: List<String> = emptyList()
 )
 
@@ -1431,7 +1438,20 @@ class MediaRepository(private val context: Context) {
             ""
         }
 
-        val contentUri = if (item.isVideo) {
+        val safeRelPathNormalized = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
+                if (it.endsWith("/")) it else "$it/"
+            }
+        } else null
+
+        val isDownloadsTarget = safeRelPathNormalized != null &&
+            (safeRelPathNormalized.startsWith("Download/", ignoreCase = true) ||
+             safeRelPathNormalized.equals("Download/", ignoreCase = true) ||
+             safeRelPathNormalized.startsWith("Downloads/", ignoreCase = true))
+
+        val contentUri = if (isDownloadsTarget && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Downloads.getContentUri(volumeName)
+        } else if (item.isVideo) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 MediaStore.Video.Media.getContentUri(volumeName)
             } else {
@@ -1456,6 +1476,12 @@ class MediaRepository(private val context: Context) {
             java.io.File(dir, item.displayName)
         }
 
+        val safeRelPathForInsert = if (isDownloadsTarget && safeRelPathNormalized!!.startsWith("Downloads/", ignoreCase = true)) {
+            "Download/" + safeRelPathNormalized.substringAfter("/")
+        } else {
+            safeRelPathNormalized
+        }
+
         val values = android.content.ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, item.displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
@@ -1463,10 +1489,7 @@ class MediaRepository(private val context: Context) {
             put(MediaStore.MediaColumns.DATE_TAKEN, originalDateTaken)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val safeRelPath = (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
-                    if (it.endsWith("/")) it else "$it/"
-                }
-                put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPath)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, safeRelPathForInsert ?: "Pictures/${targetAlbum.name}/")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             } else {
                 put(MediaStore.MediaColumns.DATE_ADDED, originalDateAdded)
@@ -1476,7 +1499,24 @@ class MediaRepository(private val context: Context) {
             }
         }
 
-        val newUri = context.contentResolver.insert(contentUri, values) ?: return null
+        val newUri = try {
+            context.contentResolver.insert(contentUri, values)
+        } catch (e: Exception) {
+            // Retry with a unique display name if MediaStore rejected a duplicate or path quirk
+            val stem = item.displayName.substringBeforeLast('.', item.displayName)
+            val ext = item.displayName.substringAfterLast('.', "")
+            val fallbackName = if (ext.isNotEmpty() && stem != item.displayName) {
+                "${stem}_${System.currentTimeMillis() % 10000}.$ext"
+            } else {
+                "${item.displayName}_${System.currentTimeMillis() % 10000}"
+            }
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fallbackName)
+            try {
+                context.contentResolver.insert(contentUri, values)
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return null
         return try {
             var copied = false
             context.contentResolver.openInputStream(item.uri)?.use { inputStream ->
@@ -1519,8 +1559,9 @@ class MediaRepository(private val context: Context) {
     suspend fun copyMediaToAlbum(
         mediaItems: List<MediaItem>,
         targetAlbum: Album
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): CopyResult = withContext(Dispatchers.IO) {
         var allSuccess = true
+        val copiedUris = mutableListOf<Uri>()
         val targetRelativePath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             resolveTargetRelativePath(targetAlbum)
         } else {
@@ -1529,7 +1570,10 @@ class MediaRepository(private val context: Context) {
 
         mediaItems.forEach { item ->
             try {
-                if (copySingleMediaItemToAlbum(item, targetAlbum, targetRelativePath) == null) {
+                val created = copySingleMediaItemToAlbum(item, targetAlbum, targetRelativePath)
+                if (created != null) {
+                    copiedUris.add(created)
+                } else {
                     allSuccess = false
                 }
             } catch (e: Exception) {
@@ -1537,7 +1581,10 @@ class MediaRepository(private val context: Context) {
                 android.util.Log.e("MediaRepository", "Error copying ${item.displayName}", e)
             }
         }
-        allSuccess
+        CopyResult(
+            success = allSuccess && copiedUris.isNotEmpty(),
+            copiedUris = copiedUris
+        )
     }
 
     private fun queryUpdatedMediaLocation(uri: Uri, targetAlbum: Album, fallbackPath: String): MovedMediaUpdate? {
@@ -1610,23 +1657,45 @@ class MediaRepository(private val context: Context) {
         var allSuccess = true
         val updatedInPlace = mutableListOf<MovedMediaUpdate>()
         val copiedAndDeletedIds = mutableListOf<Long>()
+        val pendingDeletionPairs = mutableListOf<Pair<MediaItem, Uri>>()
+        val rollbackEntries = mutableListOf<com.prantiux.pixelgallery.ui.components.MovedRollbackEntry>()
         val failedItems = mutableListOf<String>()
+        val canSilentDelete = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)
+
+        fun sourceRelativePathFor(item: MediaItem): String? {
+            if (item.path.isBlank()) return null
+            val rel = item.path.removePrefix("/storage/emulated/0/").substringBeforeLast('/', "")
+            if (rel.isBlank() || rel == item.path) return null
+            return "$rel/"
+        }
 
         mediaItems.forEach { item ->
             try {
+                if (item.bucketId == targetAlbum.id) {
+                    // Already in target album; treat as clean no-op without duplicating
+                    updatedInPlace.add(MovedMediaUpdate(item.id, targetAlbum.id, targetAlbum.name, item.path))
+                    return@forEach
+                }
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val destRelativePath = (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
+                    val rawRelPath = (targetRelativePath ?: "Pictures/${targetAlbum.name}").let {
                         if (it.endsWith("/")) it else "$it/"
                     }
+                    val destRelativePath = if (rawRelPath.startsWith("Downloads/", ignoreCase = true)) {
+                        "Download/" + rawRelPath.substringAfter("/")
+                    } else {
+                        rawRelPath
+                    }
 
-                    // 1. Try Scoped Storage RELATIVE_PATH update (succeeds if owned or MANAGE_MEDIA)
+                    // 1. Try Scoped Storage RELATIVE_PATH update first (fast in-place move when allowed)
                     var movedViaMediaStore = false
                     try {
                         val updateValues = android.content.ContentValues().apply {
                             put(MediaStore.MediaColumns.RELATIVE_PATH, destRelativePath)
                         }
                         movedViaMediaStore = context.contentResolver.update(item.uri, updateValues, null, null) > 0
-                    } catch (e: SecurityException) {
+                    } catch (e: Exception) {
                         android.util.Log.w("MediaRepository", "MediaStore RELATIVE_PATH update needs fallback: ${e.message}")
                     }
 
@@ -1636,19 +1705,41 @@ class MediaRepository(private val context: Context) {
                             targetAlbum,
                             "/storage/emulated/0/$destRelativePath${item.displayName}"
                         )?.let { updatedInPlace.add(it) }
+                        rollbackEntries.add(
+                            com.prantiux.pixelgallery.ui.components.MovedRollbackEntry(
+                                destUri = item.uri,
+                                sourceAlbumId = item.bucketId,
+                                sourceAlbumName = item.bucketName,
+                                sourceRelativePath = sourceRelativePathFor(item)
+                            )
+                        )
                     } else {
-                        // 2. Fallback: copy into target MediaStore collection and delete source if permitted
-                        val copiedUri = copySingleMediaItemToAlbum(item, targetAlbum, targetRelativePath)
+                        // 2. Fallback: copy into target MediaStore collection and delete source
+                        val copiedUri = copySingleMediaItemToAlbum(item, targetAlbum, destRelativePath)
                         if (copiedUri != null) {
-                            val deleted = try {
-                                context.contentResolver.delete(item.uri, null, null) > 0
-                            } catch (e: Exception) {
-                                false
+                            val deleted = if (canSilentDelete) {
+                                deleteMediaItemsDirectly(context, listOf(item.uri))
+                            } else {
+                                try {
+                                    context.contentResolver.delete(item.uri, null, null) > 0
+                                } catch (_: Exception) {
+                                    false
+                                }
                             }
                             if (deleted) {
                                 copiedAndDeletedIds.add(item.id)
+                                rollbackEntries.add(
+                                    com.prantiux.pixelgallery.ui.components.MovedRollbackEntry(
+                                        destUri = copiedUri,
+                                        sourceAlbumId = item.bucketId,
+                                        sourceAlbumName = item.bucketName,
+                                        sourceRelativePath = sourceRelativePathFor(item)
+                                    )
+                                )
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                // Hand off source URI to MediaStore.createDeleteRequest confirmation flow
+                                pendingDeletionPairs.add(item to copiedUri)
                             } else {
-                                // Clean up the new copy so we don't leave duplicates behind
                                 try { context.contentResolver.delete(copiedUri, null, null) } catch (_: Exception) {}
                                 allSuccess = false
                                 failedItems.add(item.displayName)
@@ -1730,11 +1821,123 @@ class MediaRepository(private val context: Context) {
         }
 
         MoveResult(
-            success = allSuccess && (updatedInPlace.isNotEmpty() || copiedAndDeletedIds.isNotEmpty()),
+            success = allSuccess && (updatedInPlace.isNotEmpty() || copiedAndDeletedIds.isNotEmpty() || pendingDeletionPairs.isNotEmpty()),
             message = if (allSuccess) "All files moved" else "Some files failed to move",
             updatedInPlace = updatedInPlace,
             copiedAndDeletedIds = copiedAndDeletedIds,
+            pendingDeletionPairs = pendingDeletionPairs,
+            rollbackEntries = rollbackEntries,
             failedItems = failedItems
         )
+    }
+
+    suspend fun moveEntriesBackToOriginals(
+        entries: List<com.prantiux.pixelgallery.ui.components.MovedRollbackEntry>
+    ): Int = withContext(Dispatchers.IO) {
+        if (entries.isEmpty()) return@withContext 0
+        var movedBack = 0
+        val canSilentDelete = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)
+
+        entries.forEach { entry ->
+            try {
+                val targetRel = entry.sourceRelativePath
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !targetRel.isNullOrBlank()) {
+                    val values = android.content.ContentValues().apply {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, targetRel)
+                    }
+                    val updated = try {
+                        context.contentResolver.update(entry.destUri, values, null, null) > 0
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (updated) {
+                        movedBack++
+                        return@forEach
+                    }
+
+                    // Fallback copy back to source relative path + delete destUri
+                    val queried = querySingleMediaByUri(entry.destUri)
+                    if (queried != null) {
+                        val stubAlbum = Album(
+                            id = entry.sourceAlbumId,
+                            name = entry.sourceAlbumName,
+                            coverUri = entry.destUri,
+                            itemCount = 0
+                        )
+                        val restoredUri = copySingleMediaItemToAlbum(queried, stubAlbum, targetRel)
+                        if (restoredUri != null) {
+                            val removed = if (canSilentDelete) {
+                                deleteMediaItemsDirectly(context, listOf(entry.destUri))
+                            } else {
+                                try {
+                                    context.contentResolver.delete(entry.destUri, null, null) > 0
+                                } catch (_: Exception) {
+                                    false
+                                }
+                            }
+                            if (removed) {
+                                movedBack++
+                            } else {
+                                try { context.contentResolver.delete(restoredUri, null, null) } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        movedBack
+    }
+
+    private fun querySingleMediaByUri(uri: Uri): MediaItem? {
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.BUCKET_ID,
+            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+            MediaStore.MediaColumns.DURATION
+        )
+        return try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
+                    val name = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)) ?: "file"
+                    val mime = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)) ?: "image/*"
+                    val size = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE))
+                    val dateAdded = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED))
+                    val bucketId = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_ID)) ?: ""
+                    val bucketName = cursor.getString(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)) ?: ""
+                    val durIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                    val duration = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                    MediaItem(
+                        id = id,
+                        uri = uri,
+                        displayName = name,
+                        dateAdded = dateAdded,
+                        size = size,
+                        mimeType = mime,
+                        bucketId = bucketId,
+                        bucketName = bucketName,
+                        isVideo = mime.startsWith("video/", ignoreCase = true),
+                        duration = duration
+                    )
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun deleteTemporaryCopiedUris(uris: List<Uri>) = withContext(Dispatchers.IO) {
+        uris.forEach { copiedUri ->
+            try {
+                context.contentResolver.delete(copiedUri, null, null)
+            } catch (_: Exception) {}
+        }
     }
 }

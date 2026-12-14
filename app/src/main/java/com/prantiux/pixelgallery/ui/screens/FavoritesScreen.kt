@@ -295,11 +295,9 @@ fun FavoritesScreen(
         }
         
         // Selection Count Bar - overlay above navigation bar
-        val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
-        val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         SelectionCountBar(
-            isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
+            isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
@@ -311,7 +309,7 @@ fun FavoritesScreen(
                     viewModel.setSelectedItems(allIds)
                 }
             },
-            successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
+            successMessage = deleteSuccessMessage,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)

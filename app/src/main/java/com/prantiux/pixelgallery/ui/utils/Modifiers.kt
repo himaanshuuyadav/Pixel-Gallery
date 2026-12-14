@@ -13,7 +13,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import com.prantiux.pixelgallery.viewmodel.GridType
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -281,4 +287,115 @@ fun <T> Modifier.dragToSelect(
             }
         }
     }
+}
+
+/**
+ * Intercepts two-finger pinch gestures at [PointerEventPass.Initial] so pinch-to-resize works
+ * seamlessly even when fingers touch clickable/long-clickable media thumbnails.
+ */
+fun Modifier.pinchToResizeGrid(
+    enabled: Boolean,
+    currentGridType: GridType,
+    onGridTypeChange: (GridType) -> Unit
+): Modifier = composed {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val latestGridType by rememberUpdatedState(currentGridType)
+    val latestOnGridTypeChange by rememberUpdatedState(onGridTypeChange)
+    val haptic = LocalHapticFeedback.current
+    var targetVisualScale by remember { mutableFloatStateOf(1f) }
+    val animatedScale by animateFloatAsState(
+        targetValue = targetVisualScale,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "GridPinchScale"
+    )
+
+    this
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                var baseSpan = 0f
+                var pinchActivated = false
+                var stepTriggeredThisGesture = false
+
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressed = event.changes.filter { it.pressed }
+
+                    if (!currentEnabled) {
+                        if (pinchActivated) {
+                            targetVisualScale = 1f
+                            pinchActivated = false
+                            stepTriggeredThisGesture = false
+                            baseSpan = 0f
+                        }
+                        if (pressed.isEmpty()) break
+                        continue
+                    }
+
+                    if (pressed.size >= 2) {
+                        pinchActivated = true
+                        val span = (pressed[0].position - pressed[1].position).getDistance()
+                        if (baseSpan <= 0f) {
+                            if (span > 24f) {
+                                baseSpan = span
+                            }
+                        } else if (!stepTriggeredThisGesture && span > 24f) {
+                            val ratio = span / baseSpan
+                            val grid = latestGridType
+                            val canPinchOutMoreCols = grid != GridType.MONTH_9
+                            val canPinchInFewerCols = grid != GridType.DAY_3
+
+                            targetVisualScale = when {
+                                ratio < 1f && !canPinchOutMoreCols -> ratio.coerceIn(0.95f, 1f)
+                                ratio > 1f && !canPinchInFewerCols -> ratio.coerceIn(1f, 1.05f)
+                                else -> ratio.coerceIn(0.86f, 1.14f)
+                            }
+
+                            if (ratio < 0.80f && canPinchOutMoreCols) {
+                                val next = when (grid) {
+                                    GridType.DAY_3 -> GridType.DAY_4
+                                    GridType.DAY_4 -> GridType.MONTH_6
+                                    GridType.MONTH_6 -> GridType.MONTH_9
+                                    GridType.MONTH_9 -> null
+                                }
+                                if (next != null) {
+                                    latestOnGridTypeChange(next)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    stepTriggeredThisGesture = true
+                                    targetVisualScale = 1f
+                                }
+                            } else if (ratio > 1.24f && canPinchInFewerCols) {
+                                val prev = when (grid) {
+                                    GridType.MONTH_9 -> GridType.MONTH_6
+                                    GridType.MONTH_6 -> GridType.DAY_4
+                                    GridType.DAY_4 -> GridType.DAY_3
+                                    GridType.DAY_3 -> null
+                                }
+                                if (prev != null) {
+                                    latestOnGridTypeChange(prev)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    stepTriggeredThisGesture = true
+                                    targetVisualScale = 1f
+                                }
+                            }
+                        }
+                        event.changes.forEach { it.consume() }
+                    } else if (pinchActivated) {
+                        event.changes.forEach { it.consume() }
+                        if (pressed.isEmpty()) {
+                            targetVisualScale = 1f
+                            stepTriggeredThisGesture = false
+                            break
+                        }
+                    } else if (pressed.isEmpty()) {
+                        targetVisualScale = 1f
+                        stepTriggeredThisGesture = false
+                        break
+                    }
+                }
+            }
+        }
+        .graphicsLayer {
+            scaleX = animatedScale
+            scaleY = animatedScale
+        }
 }

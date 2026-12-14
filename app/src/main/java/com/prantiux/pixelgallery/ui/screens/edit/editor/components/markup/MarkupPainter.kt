@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -89,6 +90,10 @@ fun MarkupPainter(
     // Tracks whether a multi-touch (pinch/pan) gesture is in progress,
     // used to suppress accidental drawing from the first finger of a pinch
     var isZooming by remember { mutableStateOf(false) }
+    var hadMultiTouch by remember { mutableStateOf(false) }
+    var pendingDownPos by remember { mutableStateOf<Offset?>(null) }
+    var strokeVersion by remember { mutableIntStateOf(0) }
+    var liveStrokePath by remember { mutableStateOf(Path()) }
 
     // Text annotation drag state
     var isDraggingText by remember { mutableStateOf(false) }
@@ -101,6 +106,10 @@ fun MarkupPainter(
     var canvasLayoutSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Keep fresh references for pointer-input lambdas (captured once per key change)
+    val latestDrawMode by rememberUpdatedState(drawMode)
+    val latestCurrentPosition by rememberUpdatedState(currentPosition)
+    val latestPreviousPosition by rememberUpdatedState(previousPosition)
+    val latestCurrentPathProperty by rememberUpdatedState(currentPathProperty)
     val latestTextAnnotations by rememberUpdatedState(textAnnotations)
     val latestOnTextAnnotationsChange by rememberUpdatedState(onTextAnnotationsChange)
     val latestSelectedTextIndex by rememberUpdatedState(selectedTextIndex)
@@ -117,7 +126,8 @@ fun MarkupPainter(
             if (painterMotionEvent != PainterMotionEvent.Idle) {
                 painterMotionEvent = PainterMotionEvent.Idle
             }
-            delay(100)
+            androidx.compose.runtime.withFrameNanos { }
+            delay(50)
             mutex.withLock {
                 val image = graphicsLayer.toImageBitmap().asAndroidBitmap()
                 applyDrawing(image) {
@@ -137,18 +147,21 @@ fun MarkupPainter(
         modifier = Modifier
             .wrapContentSize()
             .onSizeChanged { canvasLayoutSize = it }
-            // Pinch-to-zoom, two-finger pan, and two-finger text rotation
+            // Pinch-to-zoom, two-finger pan, single-finger Touch pan, and two-finger text rotation
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     var isTextTwoFingerRotating = false
+                    hadMultiTouch = false
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
                         if (pointerCount >= 2) {
+                            hadMultiTouch = true
+                            pendingDownPos = null
                             if (!isZooming && !isTextTwoFingerRotating) {
                                 // Decide: rotate selected text or zoom canvas
-                                if (drawMode == DrawMode.Text &&
+                                if (latestDrawMode == DrawMode.Text &&
                                     latestSelectedTextIndex in latestTextAnnotations.indices
                                 ) {
                                     val pressed = event.changes.filter { it.pressed }
@@ -180,8 +193,11 @@ fun MarkupPainter(
                                 if (!isTextTwoFingerRotating) {
                                     isZooming = true
                                     currentPath.reset()
+                                    liveStrokePath = Path()
                                     painterMotionEvent = PainterMotionEvent.Idle
                                     setCurrentPosition(Offset.Unspecified)
+                                    setPreviousPosition(Offset.Unspecified)
+                                    strokeVersion++
                                 }
                             }
 
@@ -208,18 +224,22 @@ fun MarkupPainter(
                             } else {
                                 val zoom = event.calculateZoom()
                                 val pan = event.calculatePan()
-                                canvasScale = (canvasScale * zoom).coerceIn(1f, 5f)
-                                canvasOffset = if (canvasScale == 1f) {
-                                    Offset.Zero
-                                } else {
-                                    canvasOffset + pan
-                                }
+                                val newScale = (canvasScale * zoom).coerceIn(1f, 5f)
+                                canvasScale = newScale
+                                canvasOffset = clampCanvasOffset(canvasOffset + pan, newScale, canvasLayoutSize)
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (pointerCount == 1 && latestDrawMode == DrawMode.Touch && !isZooming) {
+                            val pan = event.calculatePan()
+                            if (pan != Offset.Zero) {
+                                canvasOffset = clampCanvasOffset(canvasOffset + pan, canvasScale, canvasLayoutSize)
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                     } while (event.changes.any { it.pressed })
                     // Reset once all fingers are lifted
                     isZooming = false
+                    hadMultiTouch = false
                 }
             }
             .graphicsLayer {
@@ -286,17 +306,19 @@ fun MarkupPainter(
                             }
                         }
                         pointerInputChange.consume()
-                    } else if (drawMode == DrawMode.Touch || isZooming) {
-                        pointerInputChange.consume()
+                    } else if (drawMode == DrawMode.Touch || isZooming || hadMultiTouch) {
+                        pendingDownPos = null
+                        if (pointerInputChange.pressed != pointerInputChange.previousPressed) pointerInputChange.consume()
                     } else {
-                        painterMotionEvent = PainterMotionEvent.Down
-                        val pos = pointerInputChange.position
-                        setCurrentPosition(pos)
+                        // Hold initial position until touchSlop or clean tap to avoid stray dots on 2-finger pinch
+                        pendingDownPos = pointerInputChange.position
+                        setCurrentPosition(pointerInputChange.position)
                         if (pointerInputChange.pressed != pointerInputChange.previousPressed) pointerInputChange.consume()
                     }
                 },
                 onDrag = { pointerInputChange ->
-                    if (isZooming) {
+                    if (isZooming || hadMultiTouch) {
+                        pendingDownPos = null
                         pointerInputChange.consume()
                     } else if (drawMode == DrawMode.Text && isRotatingText && latestSelectedTextIndex >= 0) {
                         // Rotate the selected text annotation via the top-right handle
@@ -358,111 +380,115 @@ fun MarkupPainter(
                         latestOnTextAnnotationsChange(updated)
                         pointerInputChange.consume()
                     } else if (drawMode == DrawMode.Touch || (drawMode == DrawMode.Text && !isResizingText && !isDraggingText && !isRotatingText)) {
-                        val change = pointerInputChange.positionChange()
-                        canvasOffset += change * canvasScale
+                        // Touch pan is handled cleanly in outer screen-space pointerInput without translation feedback
                         pointerInputChange.consume()
                     } else {
-                        painterMotionEvent = PainterMotionEvent.Move
                         val pos = pointerInputChange.position
+                        val startAnchor = pendingDownPos
+                        if (startAnchor != null) {
+                            currentPath.reset()
+                            currentPath.moveTo(startAnchor.x, startAnchor.y)
+                            setPreviousPosition(startAnchor)
+                            pendingDownPos = null
+                        }
+                        val prev = if (latestPreviousPosition != Offset.Unspecified) latestPreviousPosition else pos
+                        currentPath.quadraticTo(
+                            prev.x,
+                            prev.y,
+                            (prev.x + pos.x) / 2f,
+                            (prev.y + pos.y) / 2f
+                        )
+                        // Re-snapshot live path so Compose/Skia renders every drag frame immediately
+                        liveStrokePath = Path().apply {
+                            addPath(currentPath)
+                            lineTo(pos.x, pos.y)
+                        }
+                        setPreviousPosition(pos)
                         setCurrentPosition(pos)
+                        painterMotionEvent = PainterMotionEvent.Move
+                        strokeVersion++
                         if (pointerInputChange.positionChange() != Offset.Zero) pointerInputChange.consume()
                     }
                 },
                 onDragEnd = { pointerInputChange ->
-                    if (isZooming) {
+                    val tapPos = pendingDownPos
+                    pendingDownPos = null
+                    if (isZooming || hadMultiTouch) {
                         currentPath.reset()
+                        liveStrokePath = Path()
                         setCurrentPath(Path())
                         painterMotionEvent = PainterMotionEvent.Idle
                         setCurrentPosition(Offset.Unspecified)
+                        setPreviousPosition(Offset.Unspecified)
+                        strokeVersion++
                     } else if (drawMode == DrawMode.Text) {
                         isDraggingText = false
                         isResizingText = false
                         isRotatingText = false
                     } else if (drawMode != DrawMode.Touch) {
-                        painterMotionEvent = PainterMotionEvent.Up
+                        if (tapPos != null) {
+                            // Single tap without drag: commit a crisp single dot
+                            val committedPath = Path().apply {
+                                moveTo(tapPos.x, tapPos.y)
+                                lineTo(tapPos.x + 0.1f, tapPos.y + 0.1f)
+                            }
+                            addPath(committedPath, latestCurrentPathProperty.copy())
+                            clearPathsUndone()
+                        } else if (painterMotionEvent == PainterMotionEvent.Move) {
+                            val endPos = when {
+                                latestCurrentPosition != Offset.Unspecified -> latestCurrentPosition
+                                latestPreviousPosition != Offset.Unspecified -> latestPreviousPosition
+                                else -> null
+                            }
+                            if (endPos != null) {
+                                currentPath.lineTo(endPos.x, endPos.y)
+                                val committedPath = Path().apply { addPath(currentPath) }
+                                addPath(committedPath, latestCurrentPathProperty.copy())
+                                clearPathsUndone()
+                            }
+                        }
+                        currentPath.reset()
+                        liveStrokePath = Path()
+                        setCurrentPath(Path())
+                        setCurrentPathProperty(latestCurrentPathProperty.copy())
+                        setCurrentPosition(Offset.Unspecified)
+                        setPreviousPosition(Offset.Unspecified)
+                        painterMotionEvent = PainterMotionEvent.Idle
+                        strokeVersion++
                     }
                     if (pointerInputChange.pressed != pointerInputChange.previousPressed) pointerInputChange.consume()
                 }
             )
             .drawWithCache {
-                when (painterMotionEvent) {
-
-                    PainterMotionEvent.Down -> {
-                        if (drawMode != DrawMode.Touch && currentPosition != Offset.Unspecified) {
-                            currentPath.moveTo(currentPosition.x, currentPosition.y)
-                            setPreviousPosition(currentPosition)
-                        }
-                    }
-
-                    PainterMotionEvent.Move -> {
-                        if (drawMode != DrawMode.Touch && currentPosition != Offset.Unspecified) {
-                            val prev = if (previousPosition != Offset.Unspecified) previousPosition else currentPosition
-                            currentPath.quadraticTo(
-                                prev.x,
-                                prev.y,
-                                (prev.x + currentPosition.x) / 2,
-                                (prev.y + currentPosition.y) / 2
-                            )
-                            setPreviousPosition(currentPosition)
-                        }
-                    }
-
-                    PainterMotionEvent.Up -> {
-                        if (drawMode != DrawMode.Touch) {
-                            val endPos = when {
-                                currentPosition != Offset.Unspecified -> currentPosition
-                                previousPosition != Offset.Unspecified -> previousPosition
-                                else -> null
-                            }
-                            if (endPos != null) {
-                                currentPath.lineTo(endPos.x, endPos.y)
-                                addPath(currentPath, currentPathProperty)
-                            }
-
-                            setCurrentPath(Path())
-
-                            setCurrentPathProperty(
-                                PathProperties(
-                                    strokeWidth = currentPathProperty.strokeWidth,
-                                    color = currentPathProperty.color,
-                                    strokeCap = currentPathProperty.strokeCap,
-                                    strokeJoin = currentPathProperty.strokeJoin,
-                                    eraseMode = currentPathProperty.eraseMode
-                                )
+                if (requestApply) {
+                    graphicsLayer = obtainGraphicsLayer().apply {
+                        record {
+                            drawMarkupLayer(
+                                paths = paths,
+                                painterMotionEvent = PainterMotionEvent.Idle,
+                                currentPath = liveStrokePath,
+                                currentPathProperty = currentPathProperty,
+                                textAnnotations = textAnnotations,
+                                canvasSize = size
                             )
                         }
-
-                        clearPathsUndone()
-
-                        setCurrentPosition(Offset.Unspecified)
-                        setPreviousPosition(Offset.Unspecified)
-                        painterMotionEvent = PainterMotionEvent.Idle
                     }
-
-                    else -> Unit
                 }
-                graphicsLayer = obtainGraphicsLayer().apply {
-                    record {
+                onDrawWithContent {
+                    // Track live stroke version and path snapshot inside onDrawWithContent
+                    val currentVersion = strokeVersion
+                    val activePath = liveStrokePath
+                    if (currentVersion >= 0) {
+                        drawContent()
                         drawMarkupLayer(
                             paths = paths,
                             painterMotionEvent = painterMotionEvent,
-                            currentPath = currentPath,
+                            currentPath = activePath,
                             currentPathProperty = currentPathProperty,
                             textAnnotations = textAnnotations,
                             canvasSize = size
                         )
                     }
-                }
-                onDrawWithContent {
-                    drawContent()
-                    drawMarkupLayer(
-                        paths = paths,
-                        painterMotionEvent = painterMotionEvent,
-                        currentPath = currentPath,
-                        currentPathProperty = currentPathProperty,
-                        textAnnotations = textAnnotations,
-                        canvasSize = size
-                    )
 
                     // Draw selection bounding box + handles for selected text
                     if (selectedTextIndex in textAnnotations.indices && drawMode == DrawMode.Text) {
@@ -809,7 +835,7 @@ private fun DrawScope.drawStroke(path: Path, property: PathProperties) {
                 join = property.strokeJoin
             )
         )
-    } else {
+        } else {
         drawPath(
             color = Color.Transparent,
             path = path,
@@ -821,4 +847,14 @@ private fun DrawScope.drawStroke(path: Path, property: PathProperties) {
             blendMode = BlendMode.Clear
         )
     }
+}
+
+private fun clampCanvasOffset(offset: Offset, scale: Float, layoutSize: IntSize): Offset {
+    if (scale <= 1f || layoutSize.width <= 0 || layoutSize.height <= 0) return Offset.Zero
+    val maxX = (layoutSize.width * (scale - 1f)) / 2f
+    val maxY = (layoutSize.height * (scale - 1f)) / 2f
+    return Offset(
+        x = offset.x.coerceIn(-maxX, maxX),
+        y = offset.y.coerceIn(-maxY, maxY)
+    )
 }

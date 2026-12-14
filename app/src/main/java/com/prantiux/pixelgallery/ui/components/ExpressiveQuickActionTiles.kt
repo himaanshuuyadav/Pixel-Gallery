@@ -71,7 +71,7 @@ fun ExpressiveQuickActionTiles(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier.zIndex(80f),
     containerModifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     view: View? = null
 ) {
     val animProgress by animateFloatAsState(
@@ -108,9 +108,9 @@ fun ExpressiveQuickActionTiles(
     val isBrightLight = containerLuminance > 0.95
 
     val tileColor = when {
-        isAmoledDark -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-        isBrightLight -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+        isAmoledDark -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        isBrightLight -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
 
     val tileTextColor = MaterialTheme.colorScheme.onSurface
@@ -118,7 +118,7 @@ fun ExpressiveQuickActionTiles(
     val containerBorder = BorderStroke(
         1.dp,
         when {
-            isAmoledDark -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            isAmoledDark -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             isBrightLight -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
         }
@@ -158,13 +158,13 @@ fun ExpressiveQuickActionTiles(
             shape = SmoothCornerShape(24.dp, 60),
             color = containerColor,
             shadowElevation = 8.dp,
-            tonalElevation = if (isAmoledDark || isBrightLight) 0.dp else 8.dp,
+            tonalElevation = 0.dp,
             border = containerBorder
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(84.dp)
+                    .height(92.dp)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -210,10 +210,13 @@ fun ExpressiveQuickActionTiles(
                             Spacer(modifier = Modifier.height(5.dp))
                             Text(
                                 text = action.title,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 12.sp
+                                ),
                                 fontWeight = FontWeight.Medium,
                                 color = tileTextColor,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
                             )

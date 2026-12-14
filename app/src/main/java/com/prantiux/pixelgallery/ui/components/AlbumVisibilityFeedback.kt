@@ -58,8 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
+import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
+import java.io.File
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -173,6 +176,82 @@ fun MetadataSavedFeedbackHost(
         onUndo = {},
         onDismiss = onDismiss,
         badge = { eventId -> MetadataSavedVectorBadge(eventId = eventId) },
+        modifier = modifier
+    )
+}
+
+data class MovedRollbackEntry(
+    val destUri: Uri,
+    val sourceAlbumId: String,
+    val sourceAlbumName: String,
+    val sourceRelativePath: String?
+)
+
+data class VaultRestoredRollbackEntry(
+    val restoredUri: Uri,
+    val sourceItem: MediaItem
+)
+
+sealed interface OperationUndoPayload {
+    data class RestoreTrashedUris(val uris: List<Uri>) : OperationUndoPayload
+    data class DeleteCopiedUris(val uris: List<Uri>) : OperationUndoPayload
+    data class UndoMovedItems(val entries: List<MovedRollbackEntry>) : OperationUndoPayload
+    data class UndoVaultMoveIn(val vaultedFiles: List<File>) : OperationUndoPayload
+    data class UndoVaultMoveOut(val restoredEntries: List<VaultRestoredRollbackEntry>) : OperationUndoPayload
+}
+
+data class OperationFeedback(
+    val eventId: Long,
+    val title: String,
+    val subtitle: String,
+    val isError: Boolean = false,
+    val undoPayload: OperationUndoPayload? = null
+)
+
+/**
+ * Floating Material 3 Expressive feedback card shown after Copy, Move, Trash, and Secure Vault actions.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun OperationFeedbackHost(
+    feedback: OperationFeedback?,
+    bottomPadding: Dp,
+    onUndo: (OperationUndoPayload) -> Unit = {},
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isError = feedback?.isError == true
+    ExpressiveFeedbackCardHost(
+        eventKey = feedback?.eventId,
+        bottomPadding = bottomPadding,
+        isNegativeAction = isError,
+        title = feedback?.title.orEmpty(),
+        subtitleIcon = if (isError) FontIcons.Close else FontIcons.CheckCircle,
+        subtitle = feedback?.subtitle.orEmpty(),
+        showUndo = !isError && feedback?.undoPayload != null,
+        onCardClick = null,
+        onUndo = { feedback?.undoPayload?.let(onUndo) },
+        onDismiss = onDismiss,
+        badge = { eventId ->
+            if (isError) {
+                Surface(
+                    shape = MaterialShapes.Cookie6Sided.toShape(),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FontIcon(
+                            unicode = FontIcons.Close,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            size = 24.sp
+                        )
+                    }
+                }
+            } else {
+                MetadataSavedVectorBadge(eventId = eventId)
+            }
+        },
         modifier = modifier
     )
 }

@@ -115,6 +115,7 @@ import androidx.activity.compose.BackHandler
 import androidx.navigation.compose.rememberNavController
 import com.prantiux.pixelgallery.domain.model.editor.Adjustment
 import com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.Crop
+import com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.Markup
 import com.prantiux.pixelgallery.domain.model.editor.CropState
 import com.prantiux.pixelgallery.domain.model.editor.DrawMode
 import com.prantiux.pixelgallery.domain.model.editor.DrawType
@@ -174,6 +175,8 @@ fun EditScreen2(
         )
     },
     extractLastCrop: suspend () -> Crop?,
+    extractLastMarkup: suspend () -> Markup? = { null },
+    restoreMarkupBackup: (Markup) -> Unit = {},
     addPath: (Path, PathProperties) -> Unit,
     clearPathsUndone: () -> Unit,
     setCurrentPosition: (Offset) -> Unit,
@@ -182,7 +185,7 @@ fun EditScreen2(
     setDrawType: (DrawType) -> Unit,
     setCurrentPath: (Path) -> Unit,
     setCurrentPathProperty: (PathProperties) -> Unit,
-    applyDrawing: (Bitmap, () -> Unit) -> Unit,
+    applyDrawing: (Bitmap, List<TextAnnotation>, () -> Unit) -> Unit,
     undoLastPath: () -> Unit,
     redoLastPath: () -> Unit,
     clearDrawing: () -> Unit = {},
@@ -237,11 +240,18 @@ fun EditScreen2(
 
     var requestMarkupApply by remember { mutableStateOf(false) }
 
-    // Auto-apply markup when leaving drawing mode
+    // Auto-apply markup when leaving drawing mode, and restore previous editable markup on entry
     var wasDrawing by remember { mutableStateOf(false) }
     var textAnnotations by remember { mutableStateOf<List<TextAnnotation>>(emptyList()) }
+    var entryMarkupBackup by remember { mutableStateOf<Markup?>(null) }
     LaunchedEffect(isMarkupDrawing) {
-        if (wasDrawing && !isMarkupDrawing && (paths.isNotEmpty() || textAnnotations.isNotEmpty())) {
+        if (isMarkupDrawing && !wasDrawing) {
+            val extracted = extractLastMarkup()
+            entryMarkupBackup = extracted
+            if (extracted != null) {
+                textAnnotations = extracted.sessionTextAnnotations
+            }
+        } else if (wasDrawing && !isMarkupDrawing && (paths.isNotEmpty() || textAnnotations.isNotEmpty())) {
             requestMarkupApply = true
         }
         wasDrawing = isMarkupDrawing
@@ -524,7 +534,7 @@ fun EditScreen2(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (canSave || appliedAdjustments.isNotEmpty() || previewMatrix != null) {
+                        if (canSave || appliedAdjustments.isNotEmpty() || previewMatrix != null || vignetteIntensity > 0f || blurRadius > 0f || sharpnessValue > 0f) {
                             Surface(
                                 shape = CircleShape,
                                 color = if (isComparingOriginal) {
@@ -958,7 +968,8 @@ fun EditScreen2(
                             setCurrentPath = setCurrentPath,
                             setCurrentPathProperty = setCurrentPathProperty,
                             applyDrawing = { bitmap, onFinish ->
-                                applyDrawing(bitmap) {
+                                entryMarkupBackup = null
+                                applyDrawing(bitmap, textAnnotations) {
                                     textAnnotations = emptyList()
                                     selectedTextIndex = -1
                                     onFinish()
@@ -1095,6 +1106,10 @@ fun EditScreen2(
                                     clearDrawing()
                                     textAnnotations = emptyList()
                                     selectedTextIndex = -1
+                                    entryMarkupBackup?.let { backup ->
+                                        restoreMarkupBackup(backup)
+                                        entryMarkupBackup = null
+                                    }
                                     navController.popBackStack()
                                 },
                                 shape = CircleShape,

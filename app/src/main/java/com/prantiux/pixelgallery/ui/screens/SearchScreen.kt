@@ -1179,11 +1179,9 @@ fun SearchScreen(
             } // End of let
     } // End of Column
 
-    val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
-    val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
     val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     SelectionCountBar(
-        isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
+        isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
         selectedCount = selectedItems.size,
         navBarStyle = navBarStyle,
         onCancelSelection = { viewModel.exitSelectionMode() },
@@ -1195,7 +1193,7 @@ fun SearchScreen(
                 viewModel.setSelectedItems(filteredIds)
             }
         },
-        successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
+        successMessage = deleteSuccessMessage,
         view = view,
         modifier = Modifier
             .align(Alignment.BottomCenter)

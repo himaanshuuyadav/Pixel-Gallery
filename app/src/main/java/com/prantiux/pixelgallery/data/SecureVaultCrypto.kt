@@ -313,7 +313,9 @@ object AppLockCoordinator {
 
     private fun applyWindowSecureFlag(activity: android.app.Activity?) {
         val window = activity?.window ?: return
-        if (appLockEnabled || activeSecureScreens > 0) {
+        // Restrict FLAG_SECURE strictly to Secure Folder / PIN setup & entry screens
+        // so normal gallery screens remain screenshot-friendly even when App Lock is enabled.
+        if (activeSecureScreens > 0) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)

@@ -765,7 +765,13 @@ class EditViewModel : ViewModel() {
         applyAdjustment(Flip(horizontal = true))
     }
 
-    fun applyDrawing(graphicsImage: Bitmap, onFinish: () -> Unit) {
+    fun applyDrawing(
+        graphicsImage: Bitmap,
+        sessionTextAnnotations: List<com.prantiux.pixelgallery.domain.model.editor.TextAnnotation> = emptyList(),
+        onFinish: () -> Unit
+    ) {
+        val capturedPaths = _paths.value.toList()
+        val capturedUndone = _pathsUndone.value.toList()
         applyDrawingJob?.cancel()
         applyDrawingJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -778,7 +784,7 @@ class EditViewModel : ViewModel() {
                 ) {
                     val safeCopy = graphicsImage.copy(Bitmap.Config.ARGB_8888, false)
                     val hasDrawnPixels = hasNonTransparentPixels(safeCopy)
-                    if (hasDrawnPixels) {
+                    if (hasDrawnPixels || capturedPaths.isNotEmpty() || sessionTextAnnotations.isNotEmpty()) {
                         val scaledOverlay = if (
                             safeCopy.width == baseBitmap.width && safeCopy.height == baseBitmap.height
                         ) {
@@ -787,7 +793,12 @@ class EditViewModel : ViewModel() {
                             safeCopy.scale(baseBitmap.width, baseBitmap.height)
                         }
                         mutex.withLock {
-                            val updated = _appliedAdjustments.value + Markup(scaledOverlay)
+                            val updated = _appliedAdjustments.value + Markup(
+                                overlayBitmap = scaledOverlay,
+                                sessionPaths = capturedPaths,
+                                sessionPathsUndone = capturedUndone,
+                                sessionTextAnnotations = sessionTextAnnotations
+                            )
                             commitAdjustmentsLocked(updated, recordUndo = true)
                         }
                     }
@@ -799,6 +810,58 @@ class EditViewModel : ViewModel() {
                     clearDrawingBoard()
                     onFinish()
                 }
+            }
+        }
+    }
+
+    /**
+     * Extracts the latest Markup adjustment back into live editable vector strokes & text
+     * if no geometry-changing transform (crop, rotate, flip, borders) happened after it.
+     */
+    suspend fun extractLastMarkupIfEditable(): Markup? = mutex.withLock {
+        val currentList = _appliedAdjustments.value
+        val lastMarkupIdx = currentList.indexOfLast { it is Markup }
+        if (lastMarkupIdx == -1) return@withLock null
+        val trailingAdjustments = currentList.subList(lastMarkupIdx + 1, currentList.size)
+        val hasGeometryAfter = trailingAdjustments.any {
+            it is Crop ||
+                it is com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.Rotate90CW ||
+                it is com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.varfilter.Rotate ||
+                it is Flip ||
+                it is com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.varfilter.Borders
+        }
+        if (hasGeometryAfter) return@withLock null
+        val markup = currentList[lastMarkupIdx] as? Markup ?: return@withLock null
+        val updated = currentList.toMutableList().apply { removeAt(lastMarkupIdx) }
+        stateRevision++
+        scrubBaseCache = null
+        previewBaseCache = null
+
+        val orig = _originalBitmap.value
+        val restored = if (orig != null) {
+            withContext(Dispatchers.Default) {
+                replayAdjustments(orig, updated)
+            }
+        } else null
+        if (restored != null) {
+            committedPreviewCache = stateRevision to restored
+        }
+        withContext(Dispatchers.Main) {
+            _appliedAdjustments.value = updated
+            _currentBitmap.value = restored
+            _targetBitmap.value = restored
+            _paths.value = markup.sessionPaths
+            _pathsUndone.value = markup.sessionPathsUndone
+            updateUndoRedoAndSaveState()
+        }
+        markup
+    }
+
+    fun restoreMarkupBackup(markup: Markup) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutex.withLock {
+                val updated = _appliedAdjustments.value + markup
+                commitAdjustmentsLocked(updated, recordUndo = false)
             }
         }
     }

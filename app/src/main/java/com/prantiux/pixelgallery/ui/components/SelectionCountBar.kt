@@ -167,16 +167,26 @@ private fun SelectionCountBarContent(
             RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
         }
 
+        val hasSuccessMessage = successMessage != null
+        val targetSurfaceWidth = when {
+            hasSuccessMessage -> 340.dp
+            navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING && (isRecycleBin || isSecureFolder) -> 152.dp
+            navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING -> 296.dp
+            else -> 360.dp
+        }
+        val animatedWidth by animateDpAsState(
+            targetValue = targetSurfaceWidth,
+            animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
+            label = "SelectionCountBarWidth"
+        )
+
         Surface(
-            modifier = if (navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING) {
+            modifier = if (navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING || hasSuccessMessage) {
                 Modifier
-                    .width(
-                        when {
-                            isRecycleBin || isSecureFolder -> 152.dp // 2 icons
-                            else -> 296.dp // 4 icons
-                        }
-                    )
-                    .height(60.dp)
+                    .padding(horizontal = 16.dp)
+                    .widthIn(max = animatedWidth)
+                    .then(if (hasSuccessMessage) Modifier.wrapContentWidth() else Modifier.width(animatedWidth))
+                    .defaultMinSize(minHeight = 58.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
@@ -184,14 +194,21 @@ private fun SelectionCountBarContent(
             },
             shape = barShape,
             color = MaterialTheme.colorScheme.surfaceContainer, // Match navigation bar color
-            tonalElevation = 3.dp,
+            tonalElevation = 0.dp,
             shadowElevation = if (navBarStyle == NavBarStyle.STANDARD_BOTTOM_BAR) 8.dp else 4.dp
         ) {
             Row(
-                modifier = if (navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING) {
+                modifier = if (navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING || hasSuccessMessage) {
                     Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isRecycleBin || isSecureFolder) 8.dp else 16.dp)
+                        .then(if (hasSuccessMessage) Modifier.wrapContentWidth() else Modifier.fillMaxWidth())
+                        .padding(
+                            horizontal = when {
+                                hasSuccessMessage -> 14.dp
+                                isRecycleBin || isSecureFolder -> 8.dp
+                                else -> 16.dp
+                            },
+                            vertical = 6.dp
+                        )
                 } else {
                     Modifier
                         .fillMaxWidth()
@@ -202,7 +219,7 @@ private fun SelectionCountBarContent(
             ) {
                 // Dynamic sizing for Recycle Bin / Secure Folder Expressive mode based on digit count
                 val digitCount = selectedCount.toString().length
-                val isCompactMode = (isRecycleBin || isSecureFolder) && navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING
+                val isCompactMode = (isRecycleBin || isSecureFolder) && navBarStyle == NavBarStyle.EXPRESSIVE_FLOATING && !hasSuccessMessage
                 
                 val iconContainerSize = if (isCompactMode) {
                     when (digitCount) {
@@ -229,14 +246,14 @@ private fun SelectionCountBarContent(
                 // Left side: Selected count or success message
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isCompactMode) 4.dp else 8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactMode) 4.dp else 10.dp),
+                    modifier = if (hasSuccessMessage) Modifier.wrapContentWidth() else Modifier.weight(1f)
                 ) {
                     // Icon (Checkmark for selection, Check circle for success) inside a 48dp touch target
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(if (hasSuccessMessage) 40.dp else 48.dp)
                             .then(
                                 if (successMessage == null) {
                                     Modifier.clickable {
@@ -290,12 +307,20 @@ private fun SelectionCountBarContent(
                     
                     Text(
                         text = displayText,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.ExtraBold
-                        ),
+                        style = if (hasSuccessMessage) {
+                            MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        } else {
+                            MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        },
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        maxLines = if (hasSuccessMessage) 2 else 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = if (hasSuccessMessage) Modifier.padding(end = 6.dp) else Modifier
                     )
                 }
                 

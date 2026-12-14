@@ -162,13 +162,6 @@ fun MoveToAlbumDialog(
                                             isMoving = true
                                             val success = viewModel.moveToAlbum(context, album)
                                             isMoving = false
-                                            if (!success) {
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Couldn't move selected items to ${album.name}",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
                                             onDismiss()
                                         }
                                     }
@@ -197,13 +190,6 @@ fun MoveToAlbumDialog(
                                             isMoving = true
                                             val success = viewModel.moveToAlbum(context, album)
                                             isMoving = false
-                                            if (!success) {
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "Couldn't move selected items to ${album.name}",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
                                             onDismiss()
                                         }
                                     }

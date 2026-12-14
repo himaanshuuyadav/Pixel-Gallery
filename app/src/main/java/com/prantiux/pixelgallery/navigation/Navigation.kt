@@ -1,4 +1,9 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalAnimationApi::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalSharedTransitionApi::class
+)
 
 package com.prantiux.pixelgallery.navigation
 
@@ -12,7 +17,9 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
@@ -1001,7 +1008,7 @@ fun ExpressiveStyleFloatingNavBar(
                                             if (screen.route == "more") {
                                                 MenuToCloseIcon(
                                                     isClose = selected,
-                                                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier
                                                         .size(24.dp)
                                                         .graphicsLayer {
@@ -1165,7 +1172,7 @@ private fun PixelNavBarItem(
             if (item.route == "more") {
                 MenuToCloseIcon(
                     isClose = selected,
-                    tint = iconColor,
+                    tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(24.dp)
                         .graphicsLayer {
@@ -1476,9 +1483,10 @@ fun AppNavigation(
                 )
             }
             
-            // Media overlay state
+            // Media overlay & share sheet state
             val overlayState by viewModel.overlayState.collectAsState()
             val isOverlayVisible = overlayState.isVisible
+            val shareSheetState by viewModel.shareSheetState.collectAsState()
             var finalOverlayMediaItems by remember {
                 mutableStateOf<List<com.prantiux.pixelgallery.model.MediaItem>>(emptyList())
             }
@@ -2044,8 +2052,10 @@ fun AppNavigation(
                 }
             }
 
-            androidx.compose.runtime.LaunchedEffect(isOverlayVisible) {
-                com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(isOverlayVisible)
+            androidx.compose.runtime.LaunchedEffect(isOverlayVisible, shareSheetState.isVisible) {
+                com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(
+                    isOverlayVisible || shareSheetState.isVisible
+                )
             }
             androidx.compose.runtime.DisposableEffect(Unit) {
                 onDispose {
@@ -2053,7 +2063,7 @@ fun AppNavigation(
                 }
             }
 
-            if (isOverlayVisible) {
+            if (isOverlayVisible || shareSheetState.isVisible) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2068,48 +2078,96 @@ fun AppNavigation(
                 )
             }
 
-            AnimatedVisibility(
-                visible = isOverlayVisible,
-                enter = fadeIn(
-                    animationSpec = tween(
-                        durationMillis = 240,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+            SharedTransitionLayout(modifier = Modifier.fillMaxSize().zIndex(100f)) {
+                AnimatedVisibility(
+                    visible = isOverlayVisible && !shareSheetState.isVisible,
+                    enter = fadeIn(
+                        animationSpec = tween(
+                            durationMillis = 240,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                        )
+                    ) + scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = tween(
+                            durationMillis = 260,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                        )
+                    ),
+                    exit = fadeOut(
+                        animationSpec = tween(
+                            durationMillis = 180,
+                            easing = FastOutLinearInEasing
+                        )
+                    ) + scaleOut(
+                        targetScale = 0.94f,
+                        animationSpec = tween(
+                            durationMillis = 180,
+                            easing = FastOutLinearInEasing
+                        )
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    com.prantiux.pixelgallery.ui.overlay.MediaOverlay(
+                        viewModel = viewModel,
+                        overlayState = overlayState,
+                        mediaItems = finalOverlayMediaItems,
+                        settingsDataStore = settingsDataStore,
+                        videoPositionDataStore = videoPositionDataStore,
+                        onDismiss = {
+                            val wasExternal = overlayState.mediaType == "external"
+                            viewModel.hideMediaOverlay()
+                            if (wasExternal) {
+                                onExternalViewDismissed()
+                            }
+                        },
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this
                     )
-                ) + scaleIn(
-                    initialScale = 0.92f,
-                    animationSpec = tween(
-                        durationMillis = 260,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                }
+
+                AnimatedVisibility(
+                    visible = shareSheetState.isVisible,
+                    enter = if (shareSheetState.fromOverlay) {
+                        fadeIn(animationSpec = tween(220))
+                    } else {
+                        slideInVertically(
+                            initialOffsetY = { it / 6 },
+                            animationSpec = tween(260)
+                        ) + fadeIn(animationSpec = tween(220))
+                    },
+                    exit = if (shareSheetState.fromOverlay) {
+                        fadeOut(animationSpec = tween(190))
+                    } else {
+                        slideOutVertically(
+                            targetOffsetY = { it / 6 },
+                            animationSpec = tween(220)
+                        ) + fadeOut(animationSpec = tween(180))
+                    },
+                    modifier = Modifier.fillMaxSize().zIndex(10f)
+                ) {
+                    com.prantiux.pixelgallery.ui.screens.ShareScreen(
+                        shareState = shareSheetState,
+                        onDismiss = { viewModel.dismissShareSheet() },
+                        onOpenEdit = { item ->
+                            viewModel.dismissShareSheet()
+                            val intent = android.content.Intent(
+                                context,
+                                com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java
+                            ).apply {
+                                data = item.uri
+                            }
+                            val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
+                                context,
+                                com.prantiux.pixelgallery.R.anim.editor_enter,
+                                com.prantiux.pixelgallery.R.anim.gallery_exit
+                            )
+                            com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
+                            context.startActivity(intent, options.toBundle())
+                        },
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this
                     )
-                ),
-                exit = fadeOut(
-                    animationSpec = tween(
-                        durationMillis = 180,
-                        easing = FastOutLinearInEasing
-                    )
-                ) + scaleOut(
-                    targetScale = 0.94f,
-                    animationSpec = tween(
-                        durationMillis = 180,
-                        easing = FastOutLinearInEasing
-                    )
-                ),
-                modifier = Modifier.fillMaxSize().zIndex(100f)
-            ) {
-                com.prantiux.pixelgallery.ui.overlay.MediaOverlay(
-                    viewModel = viewModel,
-                    overlayState = overlayState,
-                    mediaItems = finalOverlayMediaItems,
-                    settingsDataStore = settingsDataStore,
-                    videoPositionDataStore = videoPositionDataStore,
-                    onDismiss = {
-                        val wasExternal = overlayState.mediaType == "external"
-                        viewModel.hideMediaOverlay()
-                        if (wasExternal) {
-                            onExternalViewDismissed()
-                        }
-                    }
-                )
+                }
             }
 
             // Copy to Album Dialog
@@ -2134,100 +2192,27 @@ fun AppNavigation(
             
             // Secure Folder Dialogs
             val isSecureFolderSetup by settingsDataStore.secureFolderSetupCompletedFlow.collectAsState(initial = false)
-            val secureFolderUseCustomPin by settingsDataStore.secureFolderUseCustomPinFlow.collectAsState(initial = false)
-            val savedPinVerifier by settingsDataStore.secureFolderPinVerifierFlow.collectAsState(initial = null)
-            val legacyPinHash by settingsDataStore.secureFolderPinHashFlow.collectAsState(initial = null)
-            val secureLockoutUntil by settingsDataStore.secureFolderLockoutUntilFlow.collectAsState(initial = 0L)
-            var showPinPromptForSecureMove by remember { mutableStateOf(false) }
-            var pinPromptError by remember { mutableStateOf(false) }
-            var pinPromptErrorMessage by remember { mutableStateOf<String?>(null) }
-            var pinPromptVerifying by remember { mutableStateOf(false) }
             var showSetupRequiredDialog by remember { mutableStateOf(false) }
             val secureMediaRepository = remember { com.prantiux.pixelgallery.data.SecureMediaRepository(context) }
-            val pinDialogScope = rememberCoroutineScope()
 
-            if (showPinPromptForSecureMove) {
-                com.prantiux.pixelgallery.ui.components.PinPromptDialog(
-                    isError = pinPromptError,
-                    errorMessage = pinPromptErrorMessage,
-                    isVerifying = pinPromptVerifying,
-                    onPinValueChange = {
-                        pinPromptError = false
-                        pinPromptErrorMessage = null
-                    },
-                    onConfirm = { enteredPin ->
-                        val now = System.currentTimeMillis()
-                        if (now < secureLockoutUntil) {
-                            val rem = ((secureLockoutUntil - now) / 1000L).coerceAtLeast(1L)
-                            pinPromptError = true
-                            pinPromptErrorMessage = "Locked out. Try again in ${rem}s"
-                            return@PinPromptDialog
-                        }
-                        pinPromptVerifying = true
-                        pinDialogScope.launch {
-                            val pinChars = enteredPin.toCharArray()
-                            var handedOffToMove = false
-                            try {
-                                val (valid, needsUpgrade) = withContext(Dispatchers.Default) {
-                                    com.prantiux.pixelgallery.data.SecureVaultCrypto.verifyPin(
-                                        pin = pinChars,
-                                        encryptedVerifier = savedPinVerifier,
-                                        legacySha256Hex = legacyPinHash
-                                    )
-                                }
-                                if (valid) {
-                                    if (needsUpgrade) {
-                                        val newVerifier = withContext(Dispatchers.Default) {
-                                            com.prantiux.pixelgallery.data.SecureVaultCrypto.createEncryptedPinVerifier(pinChars)
-                                        }
-                                        settingsDataStore.upgradeSecureFolderPinVerifier(newVerifier)
-                                    }
-                                    settingsDataStore.resetFailedAttempts()
-                                    showPinPromptForSecureMove = false
-                                    pinPromptError = false
-                                    pinPromptErrorMessage = null
-                                    handedOffToMove = true
-                                    viewModel.moveSelectedToSecureFolder(context, secureMediaRepository, pinChars) { success ->
-                                        com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pinChars)
-                                        if (!success) {
-                                            android.widget.Toast.makeText(context, "Failed to move items", android.widget.Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                } else {
-                                    settingsDataStore.recordFailedAttempt()
-                                    pinPromptError = true
-                                    pinPromptErrorMessage = "Incorrect PIN"
-                                }
-                            } finally {
-                                pinPromptVerifying = false
-                                if (!handedOffToMove) {
-                                    com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pinChars)
-                                }
-                            }
-                        }
-                    },
-                    onDismiss = {
-                        showPinPromptForSecureMove = false
-                        pinPromptError = false
-                        pinPromptErrorMessage = null
+            com.prantiux.pixelgallery.ui.components.ExpressiveConfirmationDialog(
+                visible = showSetupRequiredDialog,
+                title = "Set up Secure Folder?",
+                subtitle = "Set up your offline encrypted vault before moving photos and videos into Secure Folder.",
+                confirmText = "Set up now",
+                iconUnicode = FontIcons.Lock,
+                iconTint = MaterialTheme.colorScheme.primary,
+                onConfirm = {
+                    showSetupRequiredDialog = false
+                    viewModel.exitSelectionMode()
+                    navController.navigate(Screen.SecureFolderSetup.route) {
+                        launchSingleTop = true
                     }
-                )
-            }
-        
-            if (showSetupRequiredDialog) {
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { showSetupRequiredDialog = false },
-                    title = { androidx.compose.material3.Text("Setup Required") },
-                    text = { androidx.compose.material3.Text("You need to set up the Secure Folder before you can move items into it. Please set it up via the Albums tab.") },
-                    confirmButton = {
-                        androidx.compose.material3.TextButton(onClick = { showSetupRequiredDialog = false }) {
-                            androidx.compose.material3.Text("OK")
-                        }
-                    }
-                )
-            }
+                },
+                onDismiss = { showSetupRequiredDialog = false }
+            )
             
-            val showNavBar = (!isOverlayVisible && isTabRoute) || anySelectionMode
+            val showNavBar = !shareSheetState.isVisible && ((!isOverlayVisible && isTabRoute) || anySelectionMode)
             var isDelayed by remember { mutableStateOf(showNavBar) }
             
             androidx.compose.runtime.LaunchedEffect(showNavBar) {
@@ -2644,14 +2629,31 @@ fun AppNavigation(
                     SmartAlbumGenerator.isSmartAlbum(it) 
                 } ?: false
 
-                val moveContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                val moveContentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                val secureContainerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                val secureContentColor = MaterialTheme.colorScheme.onErrorContainer
-                val hideContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
-                val hideContentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                val unifiedTileBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                val unifiedTileFg = MaterialTheme.colorScheme.onPrimaryContainer
+                var singleSelectedMedia by remember { mutableStateOf<com.prantiux.pixelgallery.model.MediaItem?>(null) }
+                LaunchedEffect(anySelectionMode, selectedItems, currentRoute) {
+                    if (anySelectionMode && selectedItems.size == 1 &&
+                        currentRoute != Screen.SecureFolder.route &&
+                        currentRoute != Screen.RecycleBin.route
+                    ) {
+                        singleSelectedMedia = viewModel.getMediaItemById(selectedItems.first())
+                    } else {
+                        singleSelectedMedia = null
+                    }
+                }
+                val selectionWallpaperTitle = stringResource(R.string.set_as_wallpaper)
 
-                val selectionMoreActions = remember(currentRoute, isInSmartAlbum, selectedItems, isSecureFolderSetup, secureFolderUseCustomPin, moveContainerColor, moveContentColor, secureContainerColor, secureContentColor, hideContainerColor, hideContentColor) {
+                val selectionMoreActions = remember(
+                    currentRoute,
+                    isInSmartAlbum,
+                    selectedItems,
+                    singleSelectedMedia,
+                    isSecureFolderSetup,
+                    unifiedTileBg,
+                    unifiedTileFg,
+                    selectionWallpaperTitle
+                ) {
                     buildList {
                         if (currentRoute != Screen.SecureFolder.route) {
                             add(
@@ -2659,8 +2661,8 @@ fun AppNavigation(
                                     id = "move_to_album",
                                     title = "Move to album",
                                     iconUnicode = FontIcons.Move,
-                                    containerColor = moveContainerColor,
-                                    contentColor = moveContentColor,
+                                    containerColor = unifiedTileBg,
+                                    contentColor = unifiedTileFg,
                                     onClick = {
                                         showMoreMenu = false
                                         viewModel.showMoveToAlbumDialog(selectedItems.toList())
@@ -2668,13 +2670,42 @@ fun AppNavigation(
                                 )
                             )
                         }
+                        if (singleSelectedMedia != null && !singleSelectedMedia!!.isVideo &&
+                            currentRoute != Screen.SecureFolder.route &&
+                            currentRoute != Screen.RecycleBin.route
+                        ) {
+                            val targetMedia = singleSelectedMedia!!
+                            add(
+                                QuickActionTileItem(
+                                    id = "set_as_wallpaper",
+                                    title = selectionWallpaperTitle,
+                                    iconUnicode = FontIcons.Wallpaper,
+                                    containerColor = unifiedTileBg,
+                                    contentColor = unifiedTileFg,
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val launched = com.prantiux.pixelgallery.ui.utils.WallpaperUtils.tryLaunchOfficialSystemWallpaper(
+                                            context = context,
+                                            uri = targetMedia.uri,
+                                            mimeType = targetMedia.mimeType
+                                        )
+                                        if (!launched) {
+                                            viewModel.showOperationFeedback(
+                                                title = "Wallpaper picker unavailable",
+                                                isError = true
+                                            )
+                                        }
+                                    }
+                                )
+                            )
+                        }
                         add(
                             QuickActionTileItem(
                                 id = "secure_folder",
-                                title = if (currentRoute == Screen.SecureFolder.route) "Move out" else "Secure Folder",
+                                title = if (currentRoute == Screen.SecureFolder.route) "Move out" else "Move to Secure Folder",
                                 iconUnicode = if (currentRoute == Screen.SecureFolder.route) FontIcons.Restore else FontIcons.Lock,
-                                containerColor = secureContainerColor,
-                                contentColor = secureContentColor,
+                                containerColor = unifiedTileBg,
+                                contentColor = unifiedTileFg,
                                 onClick = {
                                     showMoreMenu = false
                                     if (currentRoute == Screen.SecureFolder.route) {
@@ -2682,12 +2713,12 @@ fun AppNavigation(
                                     } else {
                                         if (!isSecureFolderSetup) {
                                             showSetupRequiredDialog = true
-                                        } else if (secureFolderUseCustomPin) {
-                                            showPinPromptForSecureMove = true
                                         } else {
-                                            viewModel.moveSelectedToSecureFolder(context, secureMediaRepository, null) { success ->
+                                            val activePin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                                            viewModel.moveSelectedToSecureFolder(context, secureMediaRepository, activePin) { success ->
+                                                com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(activePin)
                                                 if (!success) {
-                                                    android.widget.Toast.makeText(context, "Failed to move items", android.widget.Toast.LENGTH_SHORT).show()
+                                                    viewModel.showOperationFeedback("Couldn't move items to Secure Folder", isError = true)
                                                 }
                                             }
                                         }
@@ -2701,8 +2732,8 @@ fun AppNavigation(
                                     id = "hide_from_label",
                                     title = "Hide from label",
                                     iconUnicode = FontIcons.VisibilityOff,
-                                    containerColor = hideContainerColor,
-                                    contentColor = hideContentColor,
+                                    containerColor = unifiedTileBg,
+                                    contentColor = unifiedTileFg,
                                     onClick = {
                                         showMoreMenu = false
                                         currentAlbumId?.let { albumId ->
@@ -2755,6 +2786,7 @@ fun AppNavigation(
 
             val albumVisibilityFeedback by viewModel.albumVisibilityFeedback.collectAsState()
             val smartLabelVisibilityFeedback by viewModel.smartLabelVisibilityFeedback.collectAsState()
+            val operationFeedback by viewModel.operationFeedback.collectAsState()
             val feedbackBottomPadding = if (effectiveShowNavBar) {
                 com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding() + 8.dp
             } else {
@@ -2791,6 +2823,17 @@ fun AppNavigation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(61f)
+            )
+            com.prantiux.pixelgallery.ui.components.OperationFeedbackHost(
+                feedback = operationFeedback,
+                bottomPadding = feedbackBottomPadding,
+                onUndo = { payload ->
+                    viewModel.undoOperationFeedback(context, payload)
+                },
+                onDismiss = { viewModel.dismissOperationFeedback() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(62f)
             )
         }
     }
@@ -2954,7 +2997,7 @@ fun StandardBottomNavBar(
                                     if (item.route == "more") {
                                         MenuToCloseIcon(
                                             isClose = selected,
-                                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(24.dp)
                                         )
                                     } else {

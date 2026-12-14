@@ -295,12 +295,228 @@ class MediaViewModel : ViewModel() {
     
     private val _restoreSuccessMessage = MutableStateFlow<String?>(null)
     val restoreSuccessMessage: StateFlow<String?> = _restoreSuccessMessage.asStateFlow()
+
+    private val _operationFeedback = MutableStateFlow<com.prantiux.pixelgallery.ui.components.OperationFeedback?>(null)
+    val operationFeedback: StateFlow<com.prantiux.pixelgallery.ui.components.OperationFeedback?> = _operationFeedback.asStateFlow()
+
+    fun showOperationFeedback(
+        title: String,
+        subtitle: String = "",
+        isError: Boolean = false,
+        undoPayload: com.prantiux.pixelgallery.ui.components.OperationUndoPayload? = null
+    ) {
+        _operationFeedback.value = com.prantiux.pixelgallery.ui.components.OperationFeedback(
+            eventId = System.nanoTime(),
+            title = title,
+            subtitle = subtitle,
+            isError = isError,
+            undoPayload = if (isError) null else undoPayload
+        )
+    }
+
+    fun dismissOperationFeedback() {
+        _operationFeedback.value = null
+    }
+
+    fun undoOperationFeedback(
+        context: Context,
+        payload: com.prantiux.pixelgallery.ui.components.OperationUndoPayload
+    ) {
+        dismissOperationFeedback()
+        viewModelScope.launch {
+            when (payload) {
+                is com.prantiux.pixelgallery.ui.components.OperationUndoPayload.RestoreTrashedUris -> {
+                    val uris = payload.uris
+                    if (uris.isEmpty()) return@launch
+                    val canSilent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)
+                    if (canSilent) {
+                        val ok = repository.performRestore(context, uris)
+                        if (ok) {
+                            markLocalMutation()
+                            refresh(context, showLoader = false, force = true)
+                            loadTrashedItems(context)
+                            val word = if (uris.size == 1) "item" else "items"
+                            showOperationFeedback(
+                                title = "Restored ${uris.size} $word",
+                                subtitle = "Back in your library"
+                            )
+                        } else {
+                            showOperationFeedback(
+                                title = "Couldn't undo trash",
+                                subtitle = "Failed to restore items",
+                                isError = true
+                            )
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        pendingRestoreUris = uris
+                        val pendingIntent = repository.createRestoreRequest(uris)
+                        if (pendingIntent != null && restoreRequestLauncher != null) {
+                            restoreRequestLauncher?.invoke(pendingIntent)
+                        } else {
+                            pendingRestoreUris = emptyList()
+                            showOperationFeedback(
+                                title = "Couldn't undo trash",
+                                subtitle = "Enable Media management access in Settings",
+                                isError = true
+                            )
+                        }
+                    }
+                }
+
+                is com.prantiux.pixelgallery.ui.components.OperationUndoPayload.DeleteCopiedUris -> {
+                    val uris = payload.uris
+                    if (uris.isEmpty()) return@launch
+                    val canSilent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)
+                    if (canSilent) {
+                        val deleted = repository.deleteMediaItemsDirectly(context, uris)
+                        if (deleted) {
+                            markLocalMutation()
+                            refresh(context, showLoader = false, force = true)
+                            val word = if (uris.size == 1) "item" else "items"
+                            showOperationFeedback(
+                                title = "Copy undone",
+                                subtitle = "Removed ${uris.size} copied $word"
+                            )
+                        } else {
+                            showOperationFeedback(
+                                title = "Couldn't undo copy",
+                                subtitle = "Failed removing copied files",
+                                isError = true
+                            )
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val pendingIntent = repository.createPermanentDeleteRequest(uris)
+                        if (pendingIntent != null && permanentDeleteRequestLauncher != null) {
+                            pendingDeleteUris = uris
+                            pendingDeleteIds = emptyList()
+                            permanentDeleteRequestLauncher?.invoke(pendingIntent)
+                        } else {
+                            showOperationFeedback(
+                                title = "Couldn't undo copy",
+                                subtitle = "Enable Media management access in Settings",
+                                isError = true
+                            )
+                        }
+                    }
+                }
+
+                is com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoMovedItems -> {
+                    val entries = payload.entries
+                    if (entries.isEmpty()) return@launch
+                    val movedBack = repository.moveEntriesBackToOriginals(entries)
+                    if (movedBack > 0) {
+                        markLocalMutation()
+                        refresh(context, showLoader = false, force = true)
+                        val word = if (movedBack == 1) "item" else "items"
+                        showOperationFeedback(
+                            title = "Move undone",
+                            subtitle = "Returned $movedBack $word to original album"
+                        )
+                    } else {
+                        showOperationFeedback(
+                            title = "Couldn't undo move",
+                            subtitle = "Original location unavailable",
+                            isError = true
+                        )
+                    }
+                }
+
+                is com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveIn -> {
+                    val files = payload.vaultedFiles
+                    if (files.isEmpty()) return@launch
+                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                    val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                    val restored = try {
+                        secureRepo.restoreVaultFiles(files, pin)
+                    } finally {
+                        com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+                    }
+                    if (restored.isNotEmpty()) {
+                        updateSecureMediaCount(context)
+                        markLocalMutation()
+                        refresh(context, showLoader = false, force = true)
+                        val word = if (restored.size == 1) "item" else "items"
+                        showOperationFeedback(
+                            title = "Lock undone",
+                            subtitle = "Returned ${restored.size} $word from Secure Folder"
+                        )
+                    } else {
+                        showOperationFeedback(
+                            title = "Couldn't undo Secure Folder",
+                            subtitle = "Failed to restore items",
+                            isError = true
+                        )
+                    }
+                }
+
+                is com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveOut -> {
+                    val entries = payload.restoredEntries
+                    if (entries.isEmpty()) return@launch
+                    val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                    val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                    val reSecuredFiles = mutableListOf<File>()
+                    val urisToDelete = mutableListOf<android.net.Uri>()
+                    try {
+                        for (entry in entries) {
+                            val vaulted = secureRepo.moveToSecureFolder(entry.sourceItem, pin)
+                            if (vaulted != null) {
+                                reSecuredFiles.add(vaulted)
+                                urisToDelete.add(entry.restoredUri)
+                            }
+                        }
+                    } finally {
+                        com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
+                    }
+                    if (reSecuredFiles.isNotEmpty() && urisToDelete.isNotEmpty()) {
+                        val canSilent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context)
+                        if (canSilent && repository.deleteMediaItemsDirectly(context, urisToDelete)) {
+                            loadSecureMedia(context)
+                            updateSecureMediaCount(context)
+                            markLocalMutation()
+                            refresh(context, showLoader = false, force = true)
+                            val word = if (reSecuredFiles.size == 1) "item" else "items"
+                            showOperationFeedback(
+                                title = "Move out undone",
+                                subtitle = "Moved ${reSecuredFiles.size} $word back to Secure Folder"
+                            )
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            isDeletingForSecureMove = true
+                            pendingDeleteUris = urisToDelete
+                            pendingDeleteIds = emptyList()
+                            pendingSecureFilesToRollback = reSecuredFiles
+                            val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, urisToDelete)
+                            if (permanentDeleteRequestLauncher != null) {
+                                permanentDeleteRequestLauncher?.invoke(pendingIntent)
+                            } else {
+                                withContext(Dispatchers.IO) { reSecuredFiles.forEach { if (it.exists()) it.delete() } }
+                                pendingSecureFilesToRollback = emptyList()
+                                isDeletingForSecureMove = false
+                            }
+                        }
+                    } else {
+                        showOperationFeedback(
+                            title = "Couldn't undo move out",
+                            subtitle = "Unable to return items to Secure Folder",
+                            isError = true
+                        )
+                    }
+                }
+            }
+        }
+    }
     
     // Store URIs being processed
     private var pendingRestoreUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteUris: List<android.net.Uri> = emptyList()
     private var pendingDeleteIds: List<Long> = emptyList()
     private var pendingSecureFilesToRollback: List<File> = emptyList()
+    private var pendingAlbumMoveCopiedUris: List<android.net.Uri> = emptyList()
+    private var pendingAlbumMoveRollbackEntries: List<com.prantiux.pixelgallery.ui.components.MovedRollbackEntry> = emptyList()
+    private var pendingAlbumMoveTargetName: String = ""
+    private var isDeletingForAlbumMove = false
     
     // Secure media list & count
     private val _secureMediaFlow = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -489,6 +705,40 @@ class MediaViewModel : ViewModel() {
 
     private val _overlayState = MutableStateFlow(MediaOverlayState())
     val overlayState: StateFlow<MediaOverlayState> = _overlayState.asStateFlow()
+
+    data class ShareSheetState(
+        val isVisible: Boolean = false,
+        val items: List<MediaItem> = emptyList(),
+        val fromOverlay: Boolean = false,
+        val heroItemId: Long? = null
+    )
+
+    private val _shareSheetState = MutableStateFlow(ShareSheetState())
+    val shareSheetState: StateFlow<ShareSheetState> = _shareSheetState.asStateFlow()
+
+    fun openShareForItems(
+        items: List<MediaItem>,
+        fromOverlay: Boolean = false,
+        heroItemId: Long? = items.firstOrNull()?.id
+    ) {
+        val shareable = items.filter { it.uri.scheme != "secure" }
+        if (shareable.isEmpty()) return
+        _shareSheetState.value = ShareSheetState(
+            isVisible = true,
+            items = shareable,
+            fromOverlay = fromOverlay,
+            heroItemId = heroItemId
+        )
+    }
+
+    fun dismissShareSheet() {
+        _shareSheetState.value = ShareSheetState()
+    }
+
+    suspend fun getMediaItemById(id: Long): MediaItem? = withContext(Dispatchers.IO) {
+        if (!::database.isInitialized) return@withContext null
+        database.mediaDao().getMediaByIdsChunked(listOf(id)).firstOrNull()?.toMediaItem()
+    }
 
     private val _externalMediaItem = MutableStateFlow<MediaItem?>(null)
     val externalMediaItem: StateFlow<MediaItem?> = _externalMediaItem.asStateFlow()
@@ -1931,6 +2181,13 @@ class MediaViewModel : ViewModel() {
         )
     }
 
+    fun updateOverlaySelectedIndex(index: Int, itemId: Long?) {
+        _overlayState.value = _overlayState.value.copy(
+            selectedIndex = index.coerceAtLeast(0),
+            selectedItemId = itemId ?: _overlayState.value.selectedItemId
+        )
+    }
+
     fun showEditor() {
         _overlayState.value = _overlayState.value.copy(
             isEditing = true
@@ -2213,6 +2470,15 @@ class MediaViewModel : ViewModel() {
                     ) {
                         removeMediaFromRoom(idsToDelete)
                         markLocalMutation()
+                        updateSecureMediaCount(context)
+                        val itemWord = if (successCount == 1) "item" else "items"
+                        showOperationFeedback(
+                            title = "$successCount $itemWord locked",
+                            subtitle = "Moved to Secure Folder",
+                            undoPayload = com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveIn(
+                                createdSecureFiles.toList()
+                            )
+                        )
                         exitSelectionMode()
                         onComplete(true)
                         return@launch
@@ -2259,12 +2525,15 @@ class MediaViewModel : ViewModel() {
                             return@launch
                         }
                         if (attempt.allDeleted) {
-                            _moveSuccessMessage.value = "$successCount items moved to Secure Folder"
+                            val itemWord = if (successCount == 1) "item" else "items"
+                            showOperationFeedback(
+                                title = "$successCount $itemWord locked",
+                                subtitle = "Moved to Secure Folder",
+                                undoPayload = com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveIn(
+                                    createdSecureFiles.toList()
+                                )
+                            )
                             updateSecureMediaCount(context)
-                            launch {
-                                kotlinx.coroutines.delay(2000)
-                                _moveSuccessMessage.value = null
-                            }
                         } else {
                             withContext(Dispatchers.IO) {
                                 remainingRollback.forEach { if (it.exists()) it.delete() }
@@ -2298,12 +2567,12 @@ class MediaViewModel : ViewModel() {
             
             withContext(Dispatchers.Main) {
                 if (successCount > 0) {
-                    _deleteSuccessMessage.value = "$successCount items deleted permanently"
+                    val itemWord = if (successCount == 1) "item" else "items"
+                    showOperationFeedback(
+                        title = "Deleted $successCount $itemWord",
+                        subtitle = "Permanently removed from Secure Folder"
+                    )
                     loadSecureMedia(context)
-                    launch {
-                        kotlinx.coroutines.delay(2000)
-                        _deleteSuccessMessage.value = null
-                    }
                 }
                 exitSelectionMode()
             }
@@ -2319,11 +2588,17 @@ class MediaViewModel : ViewModel() {
             val items = _secureMediaFlow.value.filter { it.id in selectedIds }
             val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
             
-            var successCount = 0
+            val restoredEntries = mutableListOf<com.prantiux.pixelgallery.ui.components.VaultRestoredRollbackEntry>()
             try {
                 for (item in items) {
-                    if (secureRepo.restoreFromSecureFolder(item, pin)) {
-                        successCount++
+                    val result = secureRepo.restoreFromSecureFolder(item, pin)
+                    if (result != null) {
+                        restoredEntries.add(
+                            com.prantiux.pixelgallery.ui.components.VaultRestoredRollbackEntry(
+                                restoredUri = result.uri,
+                                sourceItem = result.sourceItem
+                            )
+                        )
                     }
                 }
             } finally {
@@ -2331,16 +2606,24 @@ class MediaViewModel : ViewModel() {
             }
             
             withContext(Dispatchers.Main) {
+                val successCount = restoredEntries.size
                 if (successCount > 0) {
-                    _moveSuccessMessage.value = "$successCount items removed from Secure Folder"
+                    val itemWord = if (successCount == 1) "item" else "items"
+                    showOperationFeedback(
+                        title = "$successCount $itemWord restored",
+                        subtitle = "Moved out of Secure Folder",
+                        undoPayload = com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveOut(
+                            restoredEntries
+                        )
+                    )
                     loadSecureMedia(context)
                     refresh(context, showLoader = false, force = true)
-                    launch {
-                        kotlinx.coroutines.delay(2000)
-                        _moveSuccessMessage.value = null
-                    }
                 } else {
-                    android.widget.Toast.makeText(context, "Failed to move out", android.widget.Toast.LENGTH_SHORT).show()
+                    showOperationFeedback(
+                        title = "Couldn't move items out",
+                        subtitle = "Unable to restore from Secure Folder",
+                        isError = true
+                    )
                 }
                 exitSelectionMode()
             }
@@ -2353,12 +2636,11 @@ class MediaViewModel : ViewModel() {
             val success = secureRepo.deleteSecureMedia(item)
             withContext(Dispatchers.Main) {
                 if (success) {
-                    _deleteSuccessMessage.value = "1 item deleted permanently"
+                    showOperationFeedback(
+                        title = "Deleted 1 item",
+                        subtitle = "Permanently removed from Secure Folder"
+                    )
                     loadSecureMedia(context)
-                    launch {
-                        kotlinx.coroutines.delay(2000)
-                        _deleteSuccessMessage.value = null
-                    }
                 }
                 onComplete(success)
             }
@@ -2369,24 +2651,35 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
             val pin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
-            val success = try {
+            val result = try {
                 secureRepo.restoreFromSecureFolder(item, pin)
             } finally {
                 com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
             }
             withContext(Dispatchers.Main) {
-                if (success) {
-                    _moveSuccessMessage.value = "1 item removed from Secure Folder"
+                if (result != null) {
+                    showOperationFeedback(
+                        title = "1 item restored",
+                        subtitle = "Moved out of Secure Folder",
+                        undoPayload = com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveOut(
+                            listOf(
+                                com.prantiux.pixelgallery.ui.components.VaultRestoredRollbackEntry(
+                                    restoredUri = result.uri,
+                                    sourceItem = result.sourceItem
+                                )
+                            )
+                        )
+                    )
                     loadSecureMedia(context)
                     refresh(context, showLoader = false, force = true)
-                    launch {
-                        kotlinx.coroutines.delay(2000)
-                        _moveSuccessMessage.value = null
-                    }
                 } else {
-                    android.widget.Toast.makeText(context, "Failed to move out", android.widget.Toast.LENGTH_SHORT).show()
+                    showOperationFeedback(
+                        title = "Couldn't move item out",
+                        subtitle = "Unable to restore from Secure Folder",
+                        isError = true
+                    )
                 }
-                onComplete(success)
+                onComplete(result != null)
             }
         }
     }
@@ -2506,13 +2799,26 @@ class MediaViewModel : ViewModel() {
             pendingDirectDeleteIds = null
             val deletedIds = directIds ?: _selectedItems.value.toList()
             val itemCount = deletedIds.size
-            
+            val trashedUris = if (deletedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    database.mediaDao().getMediaByIdsChunked(deletedIds).map { android.net.Uri.parse(it.uri) }
+                }
+            } else emptyList()
+
             val itemType = if (itemCount == 1) "item" else "items"
-            _deleteSuccessMessage.value = "$itemCount $itemType moved to trash"
-            
+            if (itemCount > 0) {
+                showOperationFeedback(
+                    title = "Moved $itemCount $itemType to bin",
+                    subtitle = "Recycle Bin",
+                    undoPayload = if (trashedUris.isNotEmpty()) {
+                        com.prantiux.pixelgallery.ui.components.OperationUndoPayload.RestoreTrashedUris(trashedUris)
+                    } else null
+                )
+            }
+
             removeMediaFromRoom(deletedIds)
             markLocalMutation()
-            
+
             val cb = pendingDeleteCallback
             pendingDeleteCallback = null
             try {
@@ -2524,9 +2830,6 @@ class MediaViewModel : ViewModel() {
             if (directIds == null) {
                 exitSelectionMode()
             }
-            
-            kotlinx.coroutines.delay(2000)
-            _deleteSuccessMessage.value = null
         }
     }
     
@@ -2557,22 +2860,13 @@ class MediaViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val selectedIds = _selectedItems.value.toList()
             if (selectedIds.isEmpty()) return@launch
-            val items = database.mediaDao().getMediaByIdsChunked(selectedIds).map { it.toMediaItem() }
-            val shareEntries = items.map { media ->
-                com.prantiux.pixelgallery.ui.utils.ShareMediaEntry(
-                    uri = media.uri,
-                    mimeType = media.mimeType,
-                    displayName = media.displayName,
-                    sizeBytes = media.size
-                )
-            }
+            val items = database.mediaDao().getMediaByIdsChunked(selectedIds)
+                .map { it.toMediaItem() }
+                .filter { it.uri.scheme != "secure" }
 
             withContext(Dispatchers.Main) {
-                if (shareEntries.isNotEmpty()) {
-                    com.prantiux.pixelgallery.ui.utils.ShareUtils.shareMediaItems(
-                        context = context,
-                        selectedItems = shareEntries
-                    )
+                if (items.isNotEmpty()) {
+                    openShareForItems(items = items, fromOverlay = false)
                 }
             }
         }
@@ -3060,15 +3354,12 @@ class MediaViewModel : ViewModel() {
             val success = repository.performRestore(context, pendingRestoreUris)
             if (success) {
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Successfully restored $itemCount items")
-                
+
                 val itemType = if (itemCount == 1) "item" else "items"
-                _restoreSuccessMessage.value = "$itemCount $itemType restored"
-                
-                // Auto-dismiss after 2 seconds
-                viewModelScope.launch {
-                    kotlinx.coroutines.delay(2000)
-                    _restoreSuccessMessage.value = null
-                }
+                showOperationFeedback(
+                    title = "Restored $itemCount $itemType",
+                    subtitle = "Back in your gallery"
+                )
             }
             pendingRestoreUris = emptyList()
             exitTrashSelectionMode()
@@ -3098,13 +3389,12 @@ class MediaViewModel : ViewModel() {
             val allSuccess = deletedUris.size == uris.size && uris.isNotEmpty()
             val deletedCount = deletedUris.size
 
-            if (deletedCount > 0 && !isDeletingForSecureMove) {
+            if (deletedCount > 0 && !isDeletingForSecureMove && !isDeletingForAlbumMove) {
                 val itemType = if (deletedCount == 1) "item" else "items"
-                _deleteSuccessMessage.value = "$deletedCount $itemType permanently deleted"
-                viewModelScope.launch {
-                    kotlinx.coroutines.delay(2000)
-                    _deleteSuccessMessage.value = null
-                }
+                showOperationFeedback(
+                    title = "Deleted $deletedCount $itemType",
+                    subtitle = "Permanently removed"
+                )
             } else if (isDeletingForSecureMove) {
                 if (secureRollbackFiles.isNotEmpty() && deletedUris.size < uris.size) {
                     val failedFiles = uris.zip(secureRollbackFiles).filter { (uri, _) -> uri !in deletedUriSet }.map { it.second }
@@ -3116,29 +3406,55 @@ class MediaViewModel : ViewModel() {
                 }
                 if (deletedCount > 0) {
                     val itemType = if (deletedCount == 1) "item" else "items"
-                    _moveSuccessMessage.value = "$deletedCount $itemType moved to Secure Folder"
+                    val vaultedSucceeded = uris.zip(secureRollbackFiles)
+                        .filter { (uri, _) -> uri in deletedUriSet }
+                        .map { it.second }
+                    showOperationFeedback(
+                        title = "$deletedCount $itemType locked",
+                        subtitle = "Moved to Secure Folder",
+                        undoPayload = if (vaultedSucceeded.isNotEmpty()) {
+                            com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoVaultMoveIn(vaultedSucceeded)
+                        } else null
+                    )
                     updateSecureMediaCount(context)
-                    viewModelScope.launch {
-                        kotlinx.coroutines.delay(2000)
-                        _moveSuccessMessage.value = null
-                    }
+                }
+            } else if (isDeletingForAlbumMove) {
+                if (deletedCount > 0) {
+                    val itemType = if (deletedCount == 1) "item" else "items"
+                    val targetName = pendingAlbumMoveTargetName.ifBlank { "album" }
+                    val rollbackEntries = pendingAlbumMoveRollbackEntries.toList()
+                    showOperationFeedback(
+                        title = "Moved $deletedCount $itemType",
+                        subtitle = "To $targetName",
+                        undoPayload = if (rollbackEntries.isNotEmpty()) {
+                            com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoMovedItems(rollbackEntries)
+                        } else null
+                    )
+                    refresh(context, showLoader = false, force = true)
                 }
             }
 
             if (deletedIds.isNotEmpty()) {
                 removeMediaFromRoom(deletedIds)
                 markLocalMutation()
+            } else if (deletedCount > 0) {
+                markLocalMutation()
+                refresh(context, showLoader = false, force = true)
             }
             pendingDeleteUris = emptyList()
             pendingDeleteIds = emptyList()
             pendingSecureFilesToRollback = emptyList()
+            pendingAlbumMoveCopiedUris = emptyList()
+            pendingAlbumMoveRollbackEntries = emptyList()
+            pendingAlbumMoveTargetName = ""
 
-            if (!isDeletingForSecureMove) {
+            if (!isDeletingForSecureMove && !isDeletingForAlbumMove) {
                 if (_isTrashSelectionMode.value) exitTrashSelectionMode() else exitSelectionMode()
             } else {
                 exitSelectionMode()
             }
             isDeletingForSecureMove = false
+            isDeletingForAlbumMove = false
 
             pendingPermanentDeleteCallback?.invoke(allSuccess)
             pendingPermanentDeleteCallback = null
@@ -3164,6 +3480,18 @@ class MediaViewModel : ViewModel() {
             }
             exitSelectionMode()
             isDeletingForSecureMove = false
+        } else if (isDeletingForAlbumMove) {
+            val copiedToClean = pendingAlbumMoveCopiedUris
+            pendingAlbumMoveCopiedUris = emptyList()
+            pendingAlbumMoveRollbackEntries = emptyList()
+            pendingAlbumMoveTargetName = ""
+            viewModelScope.launch(Dispatchers.IO) {
+                if (::repository.isInitialized) {
+                    repository.deleteTemporaryCopiedUris(copiedToClean)
+                }
+            }
+            exitSelectionMode()
+            isDeletingForAlbumMove = false
         }
         pendingPermanentDeleteCallback?.invoke(false)
         pendingPermanentDeleteCallback = null
@@ -3372,11 +3700,10 @@ class MediaViewModel : ViewModel() {
                     }
                     if (attempt.allDeleted) {
                         val itemWord = if (ids.size == 1) "item" else "items"
-                        _deleteSuccessMessage.value = "${ids.size} $itemWord deleted"
-                        launch {
-                            kotlinx.coroutines.delay(2000)
-                            _deleteSuccessMessage.value = null
-                        }
+                        showOperationFeedback(
+                            title = "Deleted ${ids.size} $itemWord",
+                            subtitle = "Permanently removed"
+                        )
                     }
                     onComplete(attempt.allDeleted)
                 }
@@ -3558,30 +3885,36 @@ class MediaViewModel : ViewModel() {
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Copying ${itemIds.size} items to ${targetAlbum.name}")
                 val favIds = database.favoriteDao().getAllFavoriteIds().toSet()
                 val items = database.mediaDao().getMediaByIdsChunked(itemIds).toMediaItems(favIds)
-                val success = repository.copyMediaToAlbum(items, targetAlbum)
-                
+                val copyResult = repository.copyMediaToAlbum(items, targetAlbum)
+                val success = copyResult.success
+
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Copy operation result: $success")
-                
+
                 if (success) {
-                    // Show success message
                     val itemType = if (items.size == 1) {
                         if (items.first().isVideo) "video" else "image"
                     } else {
                         "items"
                     }
-                    _copySuccessMessage.value = "Copied ${items.size} $itemType to ${targetAlbum.name}"
-                    
-                    // Mark as mutated and dismiss selection
+                    showOperationFeedback(
+                        title = "Copied ${items.size} $itemType",
+                        subtitle = "To ${targetAlbum.name}",
+                        undoPayload = if (copyResult.copiedUris.isNotEmpty()) {
+                            com.prantiux.pixelgallery.ui.components.OperationUndoPayload.DeleteCopiedUris(copyResult.copiedUris)
+                        } else null
+                    )
                     markLocalMutation()
                     exitSelectionMode()
-                    
-                    // Trigger a refresh after a small delay to let MediaStore update
-                    kotlinx.coroutines.delay(500)
-                    refresh(context, showLoader = false)
-                    
-                    // Auto-dismiss after 2 seconds
-                    kotlinx.coroutines.delay(2000)
-                    _copySuccessMessage.value = null
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(500)
+                        refresh(context, showLoader = false)
+                    }
+                } else {
+                    showOperationFeedback(
+                        title = "Couldn't copy items",
+                        subtitle = "Failed copying to ${targetAlbum.name}",
+                        isError = true
+                    )
                 }
                 success
             } else {
@@ -3632,6 +3965,46 @@ class MediaViewModel : ViewModel() {
                     markLocalMutation()
                 }
 
+                if (result.pendingDeletionPairs.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val sourceUris = result.pendingDeletionPairs.map { it.first.uri }
+                    val sourceIds = result.pendingDeletionPairs.map { it.first.id }
+                    val copiedUris = result.pendingDeletionPairs.map { it.second }
+                    val launcher = permanentDeleteRequestLauncher
+                    val pendingIntent = repository.createPermanentDeleteRequest(sourceUris)
+                    if (pendingIntent != null && launcher != null) {
+                        isDeletingForAlbumMove = true
+                        pendingDeleteUris = sourceUris
+                        pendingDeleteIds = sourceIds
+                        pendingAlbumMoveCopiedUris = copiedUris
+                        pendingAlbumMoveRollbackEntries = result.pendingDeletionPairs.map { (srcItem, destUri) ->
+                            val rel = srcItem.path.removePrefix("/storage/emulated/0/").substringBeforeLast('/', "")
+                            com.prantiux.pixelgallery.ui.components.MovedRollbackEntry(
+                                destUri = destUri,
+                                sourceAlbumId = srcItem.bucketId,
+                                sourceAlbumName = srcItem.bucketName,
+                                sourceRelativePath = if (rel.isNotBlank() && rel != srcItem.path) "$rel/" else null
+                            )
+                        }
+                        pendingAlbumMoveTargetName = targetAlbum.name
+                        hideMoveToAlbumDialog()
+                        launcher.invoke(pendingIntent)
+                        return true
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            copiedUris.forEach { uri ->
+                                try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                            }
+                        }
+                        showOperationFeedback(
+                            title = "Couldn't move items",
+                            subtitle = "Enable Media management access in Settings or try again",
+                            isError = true
+                        )
+                        hideMoveToAlbumDialog()
+                        return false
+                    }
+                }
+
                 val movedCount = result.updatedInPlace.size + result.copiedAndDeletedIds.size
                 if (result.success) {
                     val itemType = if (movedCount == 1) {
@@ -3639,18 +4012,25 @@ class MediaViewModel : ViewModel() {
                     } else {
                         "items"
                     }
-                    _moveSuccessMessage.value = "$movedCount $itemType moved to ${targetAlbum.name}"
+                    showOperationFeedback(
+                        title = "Moved $movedCount $itemType",
+                        subtitle = "To ${targetAlbum.name}",
+                        undoPayload = if (result.rollbackEntries.isNotEmpty()) {
+                            com.prantiux.pixelgallery.ui.components.OperationUndoPayload.UndoMovedItems(result.rollbackEntries)
+                        } else null
+                    )
                     exitSelectionMode()
                     hideMoveToAlbumDialog()
-                    viewModelScope.launch {
-                        kotlinx.coroutines.delay(2000)
-                        _moveSuccessMessage.value = null
-                    }
                     true
                 } else {
                     if (movedCount > 0) {
                         exitSelectionMode()
                     }
+                    showOperationFeedback(
+                        title = "Couldn't move items",
+                        subtitle = "Failed moving to ${targetAlbum.name}",
+                        isError = true
+                    )
                     hideMoveToAlbumDialog()
                     false
                 }

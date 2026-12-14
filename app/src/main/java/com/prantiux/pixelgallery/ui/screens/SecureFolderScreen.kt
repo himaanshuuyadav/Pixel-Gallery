@@ -14,11 +14,13 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -36,9 +38,10 @@ import com.prantiux.pixelgallery.data.AppLockCoordinator
 import com.prantiux.pixelgallery.data.SecureMediaRepository
 import com.prantiux.pixelgallery.data.SecureVaultCrypto
 import com.prantiux.pixelgallery.data.SettingsDataStore
-import androidx.compose.ui.window.Dialog
 import com.prantiux.pixelgallery.ui.components.CustomPinPad
+import com.prantiux.pixelgallery.ui.components.ExpressiveConfirmationDialog
 import com.prantiux.pixelgallery.ui.components.ExpressiveSubHeader
+import com.prantiux.pixelgallery.ui.components.OperationFeedbackHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator
@@ -376,46 +379,26 @@ fun SecureFolderScreen(
                 onNavigateBack = onNavigateBack,
                 modifier = Modifier.align(Alignment.TopCenter)
             )
-            if (showNoDeviceLockResetDialog) {
-                AlertDialog(
-                    onDismissRequest = { showNoDeviceLockResetDialog = false },
-                    title = { Text("No Device Lock Set") },
-                    text = {
-                        Text("This device does not have a screen lock or biometrics configured. You can enroll a device lock in Settings, or reset Secure Folder (which permanently erases all encrypted files).")
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showNoDeviceLockResetDialog = false
-                                coroutineScope.launch {
-                                    SecureMediaRepository.clearSessionPin()
-                                    repository.clearAllSecureData()
-                                    settingsDataStore.clearSecureFolderSetup()
-                                    onNavigateBack()
-                                }
-                            },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) {
-                            Text("Reset & Erase Data")
-                        }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton(
-                                onClick = {
-                                    showNoDeviceLockResetDialog = false
-                                    context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
-                                }
-                            ) {
-                                Text("Device Settings")
-                            }
-                            TextButton(onClick = { showNoDeviceLockResetDialog = false }) {
-                                Text("Cancel")
-                            }
-                        }
+            ExpressiveConfirmationDialog(
+                visible = showNoDeviceLockResetDialog,
+                title = "No Device Lock Set",
+                subtitle = "No screen lock or biometrics configured. Resetting Secure Folder permanently erases all encrypted files.",
+                confirmText = "Reset & Erase",
+                confirmButtonColor = MaterialTheme.colorScheme.error,
+                confirmTextColor = MaterialTheme.colorScheme.onError,
+                iconUnicode = FontIcons.DeleteForever,
+                iconTint = MaterialTheme.colorScheme.error,
+                onConfirm = {
+                    showNoDeviceLockResetDialog = false
+                    coroutineScope.launch {
+                        SecureMediaRepository.clearSessionPin()
+                        repository.clearAllSecureData()
+                        settingsDataStore.clearSecureFolderSetup()
+                        onNavigateBack()
                     }
-                )
-            }
+                },
+                onDismiss = { showNoDeviceLockResetDialog = false }
+            )
         }
     } else {
         // Unlocked Secure Grid View
@@ -551,50 +534,106 @@ private fun SecureFolderGrid(
         }
         
         // Selection Count Bar - overlay above navigation bar
+        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
+        val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
+        val operationFeedback by viewModel.operationFeedback.collectAsState()
+
         SelectionCountBar(
-            isVisible = isSelectionMode,
+            isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
             onSelectAll = { 
                 viewModel.setSelectedItems(secureItems.map { it.id }.toSet()) 
             },
+            successMessage = deleteSuccessMessage,
             isSecureFolder = true,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = effectiveSelectionPadding) // Connects directly to nav bar
         )
+
+        OperationFeedbackHost(
+            feedback = operationFeedback,
+            bottomPadding = effectiveSelectionPadding + 8.dp,
+            onUndo = { payload ->
+                viewModel.undoOperationFeedback(context, payload)
+            },
+            onDismiss = { viewModel.dismissOperationFeedback() },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(62f)
+        )
         
-        // Warning Popup
+        // Expressive Important Warning Bottom Sheet
         val hasSeenWarning by settingsDataStore.secureFolderWarningSeenFlow.collectAsState(initial = null)
         if (hasSeenWarning == false) {
-            Dialog(
-                onDismissRequest = { /* Force explicit dismiss */ }
+            @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+            ModalBottomSheet(
+                onDismissRequest = { /* Require explicit acknowledge */ },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                dragHandle = { BottomSheetDefaults.DragHandle() }
             ) {
-                Surface(
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(modifier = Modifier.padding(24.dp)) {
-                        Text("Important", style = MaterialTheme.typography.headlineSmall)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            "If you uninstall this app or clear its data, all items in the Secure Folder will be permanently deleted.", 
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    settingsDataStore.saveSecureFolderWarningSeen()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("I understood")
+                    Surface(
+                        shape = MaterialShapes.Cookie9Sided.toShape(),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            FontIcon(
+                                unicode = FontIcons.PrivacyTip,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                size = 28.sp
+                            )
                         }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Keep your vault safe",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Items in Secure Folder are encrypted offline on this device. Uninstalling Pixel Gallery or clearing app data will permanently erase them.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                settingsDataStore.saveSecureFolderWarningSeen()
+                            }
+                        },
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                    ) {
+                        Text(
+                            text = "I understand",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

@@ -328,30 +328,38 @@ fun ImageViewer(
                         }
                     }
                 } else {
-                    MarkupPainter(
-                        bitmap = resizedBitmap!!,
-                        paths = paths,
-                        addPath = addPath,
-                        clearPathsUndone = clearPathsUndone,
-                        currentPosition = currentPosition,
-                        setCurrentPosition = setCurrentPosition,
-                        previousPosition = previousPosition,
-                        setPreviousPosition = setPreviousPosition,
-                        drawMode = drawMode,
-                        currentPath = currentPath,
-                        setCurrentPath = setCurrentPath,
-                        currentPathProperty = currentPathProperty,
-                        setCurrentPathProperty = setCurrentPathProperty,
-                        currentImage = currentImage,
-                        applyDrawing = applyDrawing,
-                        onNavigateBack = onNavigateBack,
-                        requestApply = requestApply,
-                        onApplyHandled = onApplyHandled,
-                        textAnnotations = textAnnotations,
-                        onTextAnnotationsChange = onTextAnnotationsChange,
-                        selectedTextIndex = selectedTextIndex,
-                        onSelectedTextIndexChange = onSelectedTextIndexChange
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(contentPadding)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MarkupPainter(
+                            bitmap = resizedBitmap!!,
+                            paths = paths,
+                            addPath = addPath,
+                            clearPathsUndone = clearPathsUndone,
+                            currentPosition = currentPosition,
+                            setCurrentPosition = setCurrentPosition,
+                            previousPosition = previousPosition,
+                            setPreviousPosition = setPreviousPosition,
+                            drawMode = drawMode,
+                            currentPath = currentPath,
+                            setCurrentPath = setCurrentPath,
+                            currentPathProperty = currentPathProperty,
+                            setCurrentPathProperty = setCurrentPathProperty,
+                            currentImage = currentImage,
+                            applyDrawing = applyDrawing,
+                            onNavigateBack = onNavigateBack,
+                            requestApply = requestApply,
+                            onApplyHandled = onApplyHandled,
+                            textAnnotations = textAnnotations,
+                            onTextAnnotationsChange = onTextAnnotationsChange,
+                            selectedTextIndex = selectedTextIndex,
+                            onSelectedTextIndexChange = onSelectedTextIndexChange
+                        )
+                    }
                 }
             }
         }
@@ -371,7 +379,8 @@ fun ImageViewer(
                 animationSpec = tween(200)
             )
         ) {
-            val bitmap = resizedBitmap ?: return@AnimatedVisibility
+            val showOriginal = isComparingOriginal && resizedOriginalBitmap != null
+            val bitmap = (if (showOriginal) resizedOriginalBitmap else resizedBitmap) ?: return@AnimatedVisibility
             val previewBitmap = remember(bitmap) { bitmap.asImageBitmap() }
             val targetRatio = cropAspectRatio
                 val props = remember(targetRatio) {
@@ -389,7 +398,7 @@ fun ImageViewer(
                         fixedAspectRatio = targetRatio != AspectRatio.Original
                     )
                 }
-                val effectiveColorFilter = effectiveMatrix?.let { ColorFilter.colorMatrix(it) }
+                val effectiveColorFilter = if (showOriginal) null else effectiveMatrix?.let { ColorFilter.colorMatrix(it) }
                 ImageCropper(
                     modifier = Modifier.fillMaxSize(),
                     imageBitmap = previewBitmap,

@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -105,33 +104,20 @@ class EditActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val settingsDataStore = SettingsDataStore(this)
         setContent {
-            val appTheme by settingsDataStore.appThemeFlow.collectAsState(initial = "System Default")
             val dynamicColor by settingsDataStore.dynamicColorFlow.collectAsState(initial = true)
             val amoledMode by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
-            val isSystemDark = isSystemInDarkTheme()
-            val darkTheme = remember(appTheme, isSystemDark) {
-                when (appTheme) {
-                    "Light" -> false
-                    "Dark" -> true
-                    else -> isSystemDark
-                }
-            }
+            // Keep editor consistently in dark theme (matching Google Photos) for accurate color perception
+            val darkTheme = true
 
             com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme(
                 darkTheme = darkTheme,
                 dynamicColor = dynamicColor,
                 amoledMode = amoledMode
             ) {
-                LaunchedEffect(darkTheme) {
+                LaunchedEffect(Unit) {
                     enableEdgeToEdge(
-                        statusBarStyle = SystemBarStyle.auto(
-                            Color.TRANSPARENT,
-                            Color.TRANSPARENT,
-                        ) { darkTheme },
-                        navigationBarStyle = SystemBarStyle.auto(
-                            Color.TRANSPARENT,
-                            Color.TRANSPARENT,
-                        ) { darkTheme }
+                        statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
                     )
                 }
                 val viewModel: EditViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -277,6 +263,8 @@ class EditActivity : ComponentActivity() {
                     },
                     onRestoreCrop = viewModel::restoreCrop,
                     extractLastCrop = viewModel::extractAndRemoveLastCrop,
+                    extractLastMarkup = viewModel::extractLastMarkupIfEditable,
+                    restoreMarkupBackup = viewModel::restoreMarkupBackup,
                     addPath = viewModel::addPath,
                     clearPathsUndone = viewModel::clearPathsUndone,
                     setCurrentPosition = viewModel::setCurrentPosition,

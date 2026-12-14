@@ -3,9 +3,17 @@ package com.prantiux.pixelgallery.ui.screens.settings
 import android.content.Intent
 import android.provider.Settings
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,12 +40,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +74,7 @@ import androidx.fragment.app.FragmentActivity
 import com.prantiux.pixelgallery.data.NavBarStyle
 import com.prantiux.pixelgallery.data.SecureMediaRepository
 import com.prantiux.pixelgallery.data.SettingsDataStore
+import com.prantiux.pixelgallery.ui.components.ExpressiveLoadingIndicator
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.screens.findActivity
@@ -69,7 +83,13 @@ import com.prantiux.pixelgallery.ui.theme.ListItemPosition
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.viewmodel.GridType
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -607,121 +627,565 @@ internal fun SecureFolderBottomSheet(
                 Text("Got it")
             }
         } else {
-            SettingsGroup {
-                if (useCustomPin) {
-                    GroupedSettingItem(
-                        title = "Change PIN",
-                        subtitle = "Update your custom Secure Folder PIN",
-                        iconUnicode = FontIcons.Lock,
-                        position = SettingPosition.TOP,
-                        onClick = {
-                            onDismiss()
-                            onNavigateToChangePin()
+            AnimatedContent(
+                targetState = when {
+                    showNoDeviceLockDialog -> "no_lock"
+                    showResetConfirmDialog -> "reset_confirm"
+                    else -> "menu"
+                },
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "SecureFolderSheetState"
+            ) { sheetStep ->
+                when (sheetStep) {
+                    "reset_confirm" -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Reset Secure Folder?",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        text = "This will permanently delete all encrypted photos and videos inside Secure Folder and erase your lock settings. This cannot be undone.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    onClick = { showResetConfirmDialog = false },
+                                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .bounceClick()
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Cancel",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        showResetConfirmDialog = false
+                                        authenticateAndReset()
+                                    },
+                                    shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 24.dp, bottomEnd = 24.dp),
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .bounceClick()
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Reset & Erase",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onError
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    )
-                }
+                    }
 
-                val resetPosition = if (useCustomPin) ListItemPosition.BOTTOM else ListItemPosition.SINGLE
-                val resetInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    onClick = { showResetConfirmDialog = true },
-                    interactionSource = resetInteraction,
-                    shape = ExpressiveListShape(resetPosition),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .bounceClick()
-                        .fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FontIcon(
-                            unicode = FontIcons.Delete,
-                            contentDescription = null,
-                            size = 24.sp,
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Spacer(modifier = Modifier.width(16.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Reset Secure Folder",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                text = if (useCustomPin) {
-                                    "Forgot PIN or erase all secure data via biometrics"
-                                } else {
-                                    "Delete all encrypted media and reset setup"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    "no_lock" -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "No Device Lock Set",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "No fingerprint or screen lock is enrolled. Enroll a device lock in Android Settings or confirm erasing all Secure Folder data now.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        showNoDeviceLockDialog = false
+                                        context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                                    },
+                                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 6.dp, bottomEnd = 6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .bounceClick()
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Device Settings",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        showNoDeviceLockDialog = false
+                                        performReset()
+                                    },
+                                    shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 24.dp, bottomEnd = 24.dp),
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .bounceClick()
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "Erase Data",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onError
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        SettingsGroup {
+                            if (useCustomPin) {
+                                GroupedSettingItem(
+                                    title = "Change PIN",
+                                    subtitle = "Update your custom Secure Folder PIN",
+                                    iconUnicode = FontIcons.Lock,
+                                    position = SettingPosition.TOP,
+                                    onClick = {
+                                        onDismiss()
+                                        onNavigateToChangePin()
+                                    }
+                                )
+                            }
+
+                            val resetPosition = if (useCustomPin) ListItemPosition.BOTTOM else ListItemPosition.SINGLE
+                            val resetInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = { showResetConfirmDialog = true },
+                                interactionSource = resetInteraction,
+                                shape = ExpressiveListShape(resetPosition),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .bounceClick()
+                                    .fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FontIcon(
+                                        unicode = FontIcons.Delete,
+                                        contentDescription = null,
+                                        size = 24.sp,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Reset Secure Folder",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        Text(
+                                            text = if (useCustomPin) {
+                                                "Forgot PIN or erase all secure data via biometrics"
+                                            } else {
+                                                "Delete all encrypted media and reset setup"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
 
-    if (showResetConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetConfirmDialog = false },
-            title = { Text("Reset Secure Folder?") },
-            text = {
-                Text("This will permanently delete all encrypted photos and videos inside Secure Folder and erase your lock settings. This action cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showResetConfirmDialog = false
-                        authenticateAndReset()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Continue")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetConfirmDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
+private enum class ClearCachePhase {
+    CONFIRM,
+    CLEANING,
+    CLEANED
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalCoilApi::class)
+@Composable
+internal fun ClearCacheBottomSheet(
+    initialSizeBytes: Long,
+    onCacheCleared: (updatedSizeBytes: Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf(ClearCachePhase.CONFIRM) }
+    var freedBytes by remember { mutableStateOf(initialSizeBytes) }
+
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { targetValue ->
+            phase != ClearCachePhase.CLEANING || targetValue != SheetValue.Hidden
+        }
+    )
+
+    val formattedInitialSize = remember(initialSizeBytes) {
+        android.text.format.Formatter.formatShortFileSize(context, initialSizeBytes.coerceAtLeast(0L))
+    }
+    val formattedFreedSize = remember(freedBytes) {
+        android.text.format.Formatter.formatShortFileSize(context, freedBytes.coerceAtLeast(0L))
     }
 
-    if (showNoDeviceLockDialog) {
-        AlertDialog(
-            onDismissRequest = { showNoDeviceLockDialog = false },
-            title = { Text("No Device Lock Set") },
-            text = {
-                Text("No fingerprint or device screen lock is enrolled. Enroll a device lock in Settings or confirm erasing all Secure Folder data now.")
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (phase != ClearCachePhase.CLEANING) {
+                onDismiss()
+            }
+        },
+        sheetState = sheetState,
+        dragHandle = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Box(
+                    modifier = Modifier
+                        .width(32.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        AnimatedContent(
+            targetState = phase,
+            transitionSpec = {
+                (fadeIn(tween(240)) + scaleIn(initialScale = 0.96f, animationSpec = tween(240)))
+                    .togetherWith(fadeOut(tween(180)))
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showNoDeviceLockDialog = false
-                        performReset()
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Reset & Erase Data")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showNoDeviceLockDialog = false
-                        context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            label = "ClearCachePhase"
+        ) { currentPhase ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (currentPhase) {
+                    ClearCachePhase.CONFIRM -> {
+                        Surface(
+                            modifier = Modifier.size(64.dp),
+                            shape = MaterialShapes.Cookie9Sided.toShape(),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                FontIcon(
+                                    unicode = FontIcons.CleaningServices,
+                                    contentDescription = null,
+                                    size = 28.sp,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "Clear app cache?",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = if (initialSizeBytes > 0L) {
+                                "$formattedInitialSize of cached thumbnails, share exports, and temporary files can be freed."
+                            } else {
+                                "Temporary thumbnails, prepared share copies, and cached files will be cleared."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Cache footprint",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = if (initialSizeBytes > 0L) formattedInitialSize else "0 B",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(22.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(
+                                    topStart = 28.dp,
+                                    bottomStart = 28.dp,
+                                    topEnd = 10.dp,
+                                    bottomEnd = 10.dp
+                                ),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .bounceClick()
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Cancel",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    phase = ClearCachePhase.CLEANING
+                                    scope.launch {
+                                        val remainingSize = withContext(Dispatchers.IO) {
+                                            val startTime = System.currentTimeMillis()
+                                            context.imageLoader.diskCache?.clear()
+                                            File(context.cacheDir, "share_prepared").deleteRecursively()
+                                            File(context.cacheDir, "secure_share").deleteRecursively()
+                                            File(context.cacheDir, "secure_playback").deleteRecursively()
+                                            File(context.cacheDir, "motion_preview").deleteRecursively()
+                                            File(context.cacheDir, "app_updates").deleteRecursively()
+                                            val updated = (context.imageLoader.diskCache?.size ?: 0L) +
+                                                File(context.cacheDir, "share_prepared").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+                                                File(context.cacheDir, "secure_playback").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+                                                File(context.cacheDir, "motion_preview").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+                                                File(context.cacheDir, "app_updates").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                                            val elapsed = System.currentTimeMillis() - startTime
+                                            if (elapsed < 850L) {
+                                                delay(850L - elapsed)
+                                            }
+                                            updated
+                                        }
+                                        context.imageLoader.memoryCache?.clear()
+                                        freedBytes = (initialSizeBytes - remainingSize).coerceAtLeast(0L)
+                                        onCacheCleared(remainingSize)
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        phase = ClearCachePhase.CLEANED
+                                    }
+                                },
+                                shape = RoundedCornerShape(
+                                    topStart = 10.dp,
+                                    bottomStart = 10.dp,
+                                    topEnd = 28.dp,
+                                    bottomEnd = 28.dp
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .bounceClick()
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Clear cache",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
                     }
-                ) {
-                    Text("Device Settings")
+
+                    ClearCachePhase.CLEANING -> {
+                        Surface(
+                            modifier = Modifier.size(80.dp),
+                            shape = MaterialShapes.Cookie9Sided.toShape(),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                ExpressiveLoadingIndicator(size = 48.dp)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "Cleaning cache...",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = "Removing cached thumbnails & temporary files",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(22.dp))
+
+                        LinearWavyProgressIndicator(
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    ClearCachePhase.CLEANED -> {
+                        Surface(
+                            modifier = Modifier.size(72.dp),
+                            shape = MaterialShapes.Cookie9Sided.toShape(),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                FontIcon(
+                                    unicode = FontIcons.Check,
+                                    contentDescription = null,
+                                    size = 32.sp,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "Cache cleaned",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = if (freedBytes > 0L) {
+                                "Freed $formattedFreedSize of temporary storage."
+                            } else {
+                                "All temporary cache directories are already clean."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.height(22.dp))
+
+                        Button(
+                            onClick = onDismiss,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .bounceClick()
+                        ) {
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 }

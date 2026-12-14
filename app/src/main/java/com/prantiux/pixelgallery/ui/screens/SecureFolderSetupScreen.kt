@@ -89,7 +89,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 enum class SetupStep {
-    INTRO, CHOOSE_LOCK, ENTER_PIN, CONFIRM_PIN, PROCESSING, DONE
+    INTRO, CHOOSE_LOCK, ENTER_PIN, CONFIRM_PIN, PIN_WARNING, PROCESSING, DONE
 }
 
 @Composable
@@ -140,6 +140,9 @@ fun SecureFolderSetupScreen(
                 pinError = false
                 currentStep = SetupStep.ENTER_PIN
             }
+            SetupStep.PIN_WARNING -> {
+                currentStep = SetupStep.CONFIRM_PIN
+            }
             SetupStep.PROCESSING, SetupStep.DONE -> Unit
         }
     }
@@ -183,12 +186,13 @@ fun SecureFolderSetupScreen(
                         )
                     }
 
-                    val totalDots = if (selectedLockType == "CUSTOM" || currentStep.ordinal >= SetupStep.ENTER_PIN.ordinal) 4 else 3
+                    val totalDots = if (selectedLockType == "CUSTOM" || currentStep.ordinal >= SetupStep.ENTER_PIN.ordinal) 5 else 3
                     val activeDot = when (currentStep) {
                         SetupStep.INTRO -> 0
                         SetupStep.CHOOSE_LOCK -> 1
                         SetupStep.ENTER_PIN -> 2
                         SetupStep.CONFIRM_PIN -> 3
+                        SetupStep.PIN_WARNING -> 4
                         else -> totalDots - 1
                     }
                     SetupStepIndicator(totalSteps = totalDots, currentStep = activeDot)
@@ -271,12 +275,18 @@ fun SecureFolderSetupScreen(
                                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                     }
                                     pinError = false
-                                    currentStep = SetupStep.PROCESSING
+                                    currentStep = SetupStep.PIN_WARNING
                                 } else {
                                     pinError = true
                                 }
                             },
                             onErrorCleared = { pinError = false }
+                        )
+                        SetupStep.PIN_WARNING -> VaultPinWarningStep(
+                            reducedMotion = reducedMotion,
+                            onConfirm = {
+                                currentStep = SetupStep.PROCESSING
+                            }
                         )
                         SetupStep.PROCESSING -> {
                             LaunchedEffect(Unit) {
@@ -555,7 +565,7 @@ private fun VaultChooseLockStep(
                 icon = FontIcons.Numbers,
                 title = "Custom 4-digit PIN",
                 badge = "Vault-only",
-                description = "Create a dedicated PIN just for Secure Folder. Cannot be recovered if forgotten.",
+                description = "Create a dedicated PIN just for Secure Folder.",
                 position = ListItemPosition.BOTTOM,
                 highlighted = !canUseDeviceLock,
                 onClick = { onLockSelected("CUSTOM") }
@@ -739,6 +749,105 @@ private fun VaultEnterPinStep(
             isError = isError,
             errorMessage = errorMessage
         )
+    }
+}
+
+@Composable
+private fun VaultPinWarningStep(
+    reducedMotion: Boolean,
+    onConfirm: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ExpressiveMorphingCrest(
+                startPolygon = MaterialShapes.Cookie9Sided,
+                endPolygon = MaterialShapes.SoftBurst,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                size = 96.dp,
+                reducedMotion = reducedMotion,
+                morphDurationMs = 3600,
+                rotationDurationMs = 22000
+            ) {
+                FontIcon(
+                    unicode = FontIcons.PrivacyTip,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    size = 38.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Text(
+                text = "Remember your PIN",
+                fontFamily = expressiveHeadingFont,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Your vault PIN is stored strictly offline on this device for maximum privacy.",
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 330.dp)
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ReadyTipPill(
+                    icon = FontIcons.Lock,
+                    text = "Custom PINs cannot be recovered if forgotten"
+                )
+                ReadyTipPill(
+                    icon = FontIcons.DeleteForever,
+                    text = "Resetting a forgotten PIN requires erasing vault contents"
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Button(
+                onClick = onConfirm,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .bounceClick()
+            ) {
+                Text(
+                    text = "I understand, continue",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
     }
 }
 

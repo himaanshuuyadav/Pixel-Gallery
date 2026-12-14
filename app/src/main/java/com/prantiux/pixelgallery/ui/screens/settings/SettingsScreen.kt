@@ -67,6 +67,7 @@ fun SettingsScreen(
     var showSecureFolderSheet by remember { mutableStateOf(false) }
     var showAppLockTimeoutSheet by remember { mutableStateOf(false) }
     var showIndexingSheet by remember { mutableStateOf(false) }
+    var showClearCacheSheet by remember { mutableStateOf(false) }
     val indexingStatus by viewModel.indexingStatus.collectAsState()
     val isLabelingInProgress by viewModel.isLabelingInProgress.collectAsState()
     val labelingProgress by viewModel.labelingProgress.collectAsState()
@@ -327,22 +328,7 @@ fun SettingsScreen(
                     subtitle = cacheSubtitle,
                     iconUnicode = FontIcons.CleaningServices,
                     position = SettingPosition.MIDDLE,
-                    onClick = {
-                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            context.imageLoader.diskCache?.clear()
-                            context.imageLoader.memoryCache?.clear()
-                            File(context.cacheDir, "share_prepared").deleteRecursively()
-                            File(context.cacheDir, "secure_share").deleteRecursively()
-                            File(context.cacheDir, "secure_playback").deleteRecursively()
-                            File(context.cacheDir, "motion_preview").deleteRecursively()
-                            File(context.cacheDir, "app_updates").deleteRecursively()
-                            val updatedSize = calculateTempCacheBytes()
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                cacheSizeBytes = updatedSize
-                                Toast.makeText(context, context.getString(R.string.cache_cleared_toast), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
+                    onClick = { showClearCacheSheet = true }
                 )
 
                 GroupedSettingItem(
@@ -494,6 +480,15 @@ fun SettingsScreen(
         )
     }
 
+    if (showClearCacheSheet) {
+        ClearCacheBottomSheet(
+            initialSizeBytes = cacheSizeBytes,
+            onCacheCleared = { updatedSize ->
+                cacheSizeBytes = updatedSize
+            },
+            onDismiss = { showClearCacheSheet = false }
+        )
+    }
 }
 
 enum class SettingPosition {

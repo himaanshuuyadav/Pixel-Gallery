@@ -196,73 +196,30 @@ fun ViewingSettingScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp)
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
                     ) {
-                        var sliderPosition by remember(doubleTapZoomLevel) { 
-                            mutableFloatStateOf(when (doubleTapZoomLevel) {
-                                "2x" -> 0f
-                                "3x" -> 1f
-                                "4x" -> 2f
-                                "Fit" -> 3f
-                                else -> 0f
-                            })
-                        }
-                        var lastHapticStep by remember(doubleTapZoomLevel) { mutableIntStateOf(-1) }
-                        val previewLevel = when {
-                            sliderPosition < 0.5f -> "2x"
-                            sliderPosition < 1.5f -> "3x"
-                            sliderPosition < 2.5f -> "4x"
-                            else -> "Fit"
-                        }
-
-                        // Slider for zoom level
                         Text(
-                            text = "Zoom level: $previewLevel",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium
+                            text = "Zoom level",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        
-                        Spacer(modifier = Modifier.height(12.dp))
-                        
-                        Slider(
-                            value = sliderPosition,
-                            onValueChange = { 
-                                val step = when {
-                                    it < 0.5f -> 0
-                                    it < 1.5f -> 1
-                                    it < 2.5f -> 2
-                                    else -> 3
-                                }
-                                if (step != lastHapticStep) {
-                                    lastHapticStep = step
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                sliderPosition = it
-                            },
-                            onValueChangeFinished = {
-                                scope.launch { settingsDataStore.saveDoubleTapZoomLevel(previewLevel) }
-                            },
-                            valueRange = 0f..3f,
-                            steps = 2,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        val zoomOptions = remember { listOf("2x", "3x", "4x", "Fit") }
+                        SplitPillOptionRow(
+                            items = zoomOptions,
+                            selectedItem = if (doubleTapZoomLevel in zoomOptions) doubleTapZoomLevel else "2x",
+                            onItemSelected = { selectedLevel ->
+                                scope.launch { settingsDataStore.saveDoubleTapZoomLevel(selectedLevel) }
+                            }
+                        ) { option, isSelected ->
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                             )
-                        )
-                        
-                        Spacer(modifier = Modifier.height(4.dp))
-                        
-                        // Labels under slider
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(text = "2x", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = "3x", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = "4x", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = "Fit", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

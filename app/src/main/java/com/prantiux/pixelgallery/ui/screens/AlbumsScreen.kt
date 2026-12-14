@@ -1117,21 +1117,20 @@ fun AlbumPreviewCard(
                 }
             }
 
-            // Album info with View All button
+            // Album info with View All button — entire bottom area opens the album cleanly
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = onViewAllClick,
+                        onLongClick = { onAlbumActionsClick(album) }
+                    )
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .combinedClickable(
-                            onClick = onViewAllClick,
-                            onLongClick = { onAlbumActionsClick(album) }
-                        )
+                    modifier = Modifier.weight(1f)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

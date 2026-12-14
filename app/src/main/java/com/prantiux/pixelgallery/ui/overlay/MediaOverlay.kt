@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalSharedTransitionApi::class)
 
 package com.prantiux.pixelgallery.ui.overlay
 
@@ -209,15 +209,23 @@ fun MediaOverlay(
     mediaItems: List<MediaItem>,
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
     val isSecure = overlayState.mediaType == "secure"
     if (isSecure) {
         com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme(darkTheme = true, amoledMode = true) {
-            MediaOverlayImpl(viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss)
+            MediaOverlayImpl(
+                viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
+                sharedTransitionScope, animatedVisibilityScope
+            )
         }
     } else {
-        MediaOverlayImpl(viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss)
+        MediaOverlayImpl(
+            viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
+            sharedTransitionScope, animatedVisibilityScope
+        )
     }
 }
 
@@ -229,7 +237,9 @@ private fun MediaOverlayImpl(
     mediaItems: List<MediaItem>,
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
     var isDeleting by remember { mutableStateOf(false) }
     var deletingItemId by remember { mutableStateOf<Long?>(null) }
@@ -265,6 +275,8 @@ private fun MediaOverlayImpl(
     val swipeUpToDetails by settingsDataStore.swipeUpToDetailsFlow.collectAsState(initial = true)
     val doubleTapToZoom by settingsDataStore.doubleTapToZoomFlow.collectAsState(initial = true)
     val doubleTapZoomLevel by settingsDataStore.doubleTapZoomLevelFlow.collectAsState(initial = "2x")
+    val latestDoubleTapToZoom by rememberUpdatedState(doubleTapToZoom)
+    val latestDoubleTapZoomLevel by rememberUpdatedState(doubleTapZoomLevel)
     
     // Collect playback settings
     val autoPlayVideos by settingsDataStore.autoPlayVideosFlow.collectAsState(initial = true)
@@ -279,6 +291,18 @@ private fun MediaOverlayImpl(
     val isExternalMode = overlayState.mediaType == "external"
     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val barColor = if (isDarkTheme) Color.Black else Color.White
+
+    DisposableEffect(isSecureMode) {
+        val activity = context as? Activity
+        if (isSecureMode) {
+            com.prantiux.pixelgallery.data.AppLockCoordinator.enterSecureScreen(activity)
+        }
+        onDispose {
+            if (isSecureMode) {
+                com.prantiux.pixelgallery.data.AppLockCoordinator.exitSecureScreen(activity)
+            }
+        }
+    }
 
     // Current index state
     var currentIndex by remember { mutableIntStateOf(overlayState.selectedIndex) }
@@ -327,6 +351,29 @@ private fun MediaOverlayImpl(
 
     val showPillNotification: (message: String, icon: String, filled: Boolean) -> Unit = { msg, icon, filled ->
         showPillNotificationWithAction(msg, icon, filled, null, null)
+    }
+
+    val operationFeedback by viewModel.operationFeedback.collectAsState()
+    LaunchedEffect(operationFeedback?.eventId) {
+        val fb = operationFeedback ?: return@LaunchedEffect
+        val message = if (fb.subtitle.isNotBlank()) "${fb.title} • ${fb.subtitle}" else fb.title
+        val undo = fb.undoPayload
+        if (undo != null && !fb.isError) {
+            showPillNotificationWithAction(
+                message,
+                FontIcons.CheckCircle,
+                true,
+                "Undo",
+                { viewModel.undoOperationFeedback(context, undo) }
+            )
+        } else {
+            showPillNotification(
+                message,
+                if (fb.isError) FontIcons.Close else FontIcons.CheckCircle,
+                !fb.isError
+            )
+        }
+        viewModel.dismissOperationFeedback()
     }
 
     val editLauncher = rememberLauncherForActivityResult(
@@ -939,19 +986,12 @@ private fun MediaOverlayImpl(
             if (isSecureMode || overlayState.mediaType == "secure" || item.uri.scheme == "secure") {
                 return@let
             }
-            val selectedEntry = com.prantiux.pixelgallery.ui.utils.ShareMediaEntry(
-                uri = item.uri,
-                mimeType = item.mimeType,
-                displayName = item.displayName,
-                sizeBytes = item.size
+            viewModel.updateOverlaySelectedIndex(currentIndex, item.id)
+            viewModel.openShareForItems(
+                items = listOf(item),
+                fromOverlay = true,
+                heroItemId = item.id
             )
-            val launched = com.prantiux.pixelgallery.ui.utils.ShareUtils.shareMediaItems(
-                context = context,
-                selectedItems = listOf(selectedEntry)
-            )
-            if (!launched) {
-                showPillNotification("Unable to open share sheet", FontIcons.Close, false)
-            }
         }
     }
     
@@ -1474,9 +1514,20 @@ private fun MediaOverlayImpl(
                             val fittedWidthDp = with(density) { fittedWidthPx.toDp() }
                             val fittedHeightDp = with(density) { fittedHeightPx.toDp() }
 
+                            val videoSharedMod = if (page == pagerState.currentPage && sharedTransitionScope != null && animatedVisibilityScope != null) {
+                                with(sharedTransitionScope) {
+                                    Modifier.sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "share_hero_${pageItem.id}"),
+                                        animatedVisibilityScope = animatedVisibilityScope,
+                                        clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(0.dp))
+                                    )
+                                }
+                            } else Modifier
+
                             Box(
                                 modifier = Modifier
                                     .size(fittedWidthDp, fittedHeightDp)
+                                    .then(videoSharedMod)
                                     .graphicsLayer {
                                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                                         val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
@@ -1522,13 +1573,14 @@ private fun MediaOverlayImpl(
                                             }
                                         },
                                         onDoubleTap = { position ->
-                                            if (doubleTapToZoom) {
-                                                val targetScale = when (doubleTapZoomLevel) {
+                                            if (latestDoubleTapToZoom) {
+                                                val targetScale = when (latestDoubleTapZoomLevel) {
                                                     "3x" -> 3f
                                                     "4x" -> 4f
                                                     "Fit" -> {
                                                         val fillScale = kotlin.math.max(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
-                                                        (fillScale / fitScale).coerceAtLeast(2f)
+                                                        val ratio = fillScale / fitScale
+                                                        if (ratio <= 1.05f) 2f else ratio
                                                     }
                                                     else -> 2f
                                                 }
@@ -1855,9 +1907,20 @@ unicode = FontIcons.FastForward,
                         currentCapabilities?.motionVideoFile
                     } else null
 
+                    val imageSharedMod = if (page == pagerState.currentPage && sharedTransitionScope != null && animatedVisibilityScope != null) {
+                        with(sharedTransitionScope) {
+                            Modifier.sharedBounds(
+                                sharedContentState = rememberSharedContentState(key = "share_hero_${pageItem.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(0.dp))
+                            )
+                        }
+                    } else Modifier
+
                     Box(
                         modifier = Modifier
                             .size(fittedWidthDp, fittedHeightDp)
+                            .then(imageSharedMod)
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin(0.5f, 0.5f)
                                 val detailsProgress = detailsPanelProgress.value.coerceIn(0f, 1f)
@@ -1904,13 +1967,14 @@ unicode = FontIcons.FastForward,
                                     }
                                 },
                                 onDoubleTap = { position ->
-                                    if (doubleTapToZoom) {
-                                        val targetScale = when (doubleTapZoomLevel) {
+                                    if (latestDoubleTapToZoom) {
+                                        val targetScale = when (latestDoubleTapZoomLevel) {
                                             "3x" -> 3f
                                             "4x" -> 4f
                                             "Fit" -> {
                                                 val fillScale = kotlin.math.max(screenWidth / rawImageWidth, screenHeight / rawImageHeight)
-                                                (fillScale / fitScale).coerceAtLeast(2f)
+                                                val ratio = fillScale / fitScale
+                                                if (ratio <= 1.05f) 2f else ratio
                                             }
                                             else -> 2f
                                         }
@@ -2212,15 +2276,11 @@ unicode = FontIcons.FastForward,
             menuExpanded = false
         }
 
-        val copyContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-        val copyContentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        val moveContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
-        val moveContentColor = MaterialTheme.colorScheme.onTertiaryContainer
-        val detailsContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-        val detailsContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        val tileBadgeColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+        val tileBadgeContentColor = MaterialTheme.colorScheme.onSecondaryContainer
         val wallpaperTitle = androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.set_as_wallpaper)
 
-        val mediaOverlayMoreActions = remember(currentItem?.id, isSecureMode, isExternalMode, isTrashMode, copyContainerColor, copyContentColor, moveContainerColor, moveContentColor, detailsContainerColor, detailsContentColor, wallpaperTitle) {
+        val mediaOverlayMoreActions = remember(currentItem?.id, isSecureMode, isExternalMode, isTrashMode, tileBadgeColor, tileBadgeContentColor, wallpaperTitle) {
             buildList {
                 if (!isSecureMode && !isExternalMode) {
                     add(
@@ -2228,8 +2288,8 @@ unicode = FontIcons.FastForward,
                             id = "copy_to_album",
                             title = "Copy to album",
                             iconUnicode = FontIcons.Copy,
-                            containerColor = copyContainerColor,
-                            contentColor = copyContentColor,
+                            containerColor = tileBadgeColor,
+                            contentColor = tileBadgeContentColor,
                             onClick = {
                                 menuExpanded = false
                                 viewModel.showCopyToAlbumDialog(listOfNotNull(currentItem?.id))
@@ -2241,8 +2301,8 @@ unicode = FontIcons.FastForward,
                             id = "move_to_album",
                             title = "Move to album",
                             iconUnicode = FontIcons.Move,
-                            containerColor = moveContainerColor,
-                            contentColor = moveContentColor,
+                            containerColor = tileBadgeColor,
+                            contentColor = tileBadgeContentColor,
                             onClick = {
                                 menuExpanded = false
                                 viewModel.showMoveToAlbumDialog(listOfNotNull(currentItem?.id))
@@ -2256,8 +2316,8 @@ unicode = FontIcons.FastForward,
                             id = "wallpaper",
                             title = wallpaperTitle,
                             iconUnicode = FontIcons.Wallpaper,
-                            containerColor = moveContainerColor,
-                            contentColor = moveContentColor,
+                            containerColor = tileBadgeColor,
+                            contentColor = tileBadgeContentColor,
                             onClick = {
                                 menuExpanded = false
                                 setAsWallpaper()
@@ -2270,8 +2330,8 @@ unicode = FontIcons.FastForward,
                         id = "details",
                         title = "Details",
                         iconUnicode = FontIcons.Info,
-                        containerColor = detailsContainerColor,
-                        contentColor = detailsContentColor,
+                        containerColor = tileBadgeColor,
+                        contentColor = tileBadgeContentColor,
                         onClick = {
                             menuExpanded = false
                             showControls = false
@@ -2366,19 +2426,20 @@ unicode = FontIcons.FastForward,
                         .fillMaxWidth()
                         .drawBehind {
                             if (latestIsCurrentItemVideo && !showDeleteConfirmation && confirmationProgress <= 0.001f) {
-                                val vcHeight = latestVideoControlsBounds?.height ?: 0f
+                                val vcHeight = (latestVideoControlsBounds?.height ?: 0f).coerceAtLeast(110.dp.toPx())
                                 if (isZoomed) {
+                                    // Zoomed in: single continuous gradient from top of video controls to bottom edge of screen
                                     val totalHeight = size.height + vcHeight
                                     if (totalHeight > 0f && size.width > 0f) {
-                                        val smoothGradient = listOf(
-                                            Color.Transparent,
-                                            barColor.copy(alpha = barColor.alpha * 0.1f),
-                                            barColor.copy(alpha = barColor.alpha * 0.3f),
-                                            barColor.copy(alpha = barColor.alpha * 0.7f),
-                                            barColor
-                                        )
                                         val brush = Brush.verticalGradient(
-                                            colors = smoothGradient,
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Transparent,
+                                                0.22f to barColor.copy(alpha = barColor.alpha * 0.14f),
+                                                0.48f to barColor.copy(alpha = barColor.alpha * 0.42f),
+                                                0.74f to barColor.copy(alpha = barColor.alpha * 0.78f),
+                                                0.90f to barColor.copy(alpha = barColor.alpha * 0.94f),
+                                                1.0f to barColor
+                                            ),
                                             startY = -vcHeight,
                                             endY = size.height
                                         )
@@ -2389,16 +2450,16 @@ unicode = FontIcons.FastForward,
                                         )
                                     }
                                 } else {
+                                    // Normal (not zoomed): solid bottom bar + single smooth gradient behind video controls
                                     if (vcHeight > 0f && size.width > 0f) {
-                                        val smoothGradient = listOf(
-                                            Color.Transparent,
-                                            barColor.copy(alpha = barColor.alpha * 0.1f),
-                                            barColor.copy(alpha = barColor.alpha * 0.3f),
-                                            barColor.copy(alpha = barColor.alpha * 0.7f),
-                                            barColor
-                                        )
                                         val brush = Brush.verticalGradient(
-                                            colors = smoothGradient,
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Transparent,
+                                                0.24f to barColor.copy(alpha = barColor.alpha * 0.14f),
+                                                0.52f to barColor.copy(alpha = barColor.alpha * 0.44f),
+                                                0.80f to barColor.copy(alpha = barColor.alpha * 0.80f),
+                                                1.0f to barColor
+                                            ),
                                             startY = -vcHeight,
                                             endY = 0f
                                         )
@@ -2805,11 +2866,7 @@ unicode = FontIcons.FastForward,
                                         Box(
                                             modifier = Modifier.then(rightIconsModifier)
                                         ) {
-                                            val moreIconTint by animateColorAsState(
-                                                targetValue = if (menuExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                animationSpec = tween(200),
-                                                label = "overlayMoreIconTint"
-                                            )
+                                            val moreIconTint = MaterialTheme.colorScheme.onSurface
                                             Column(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center,
@@ -3546,22 +3603,17 @@ private fun CustomVideoControls(
         onFullscreenChange(isFullscreen)
     }
 
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
+    val controlsContentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface
+    val controlsPillColor = if (isDarkTheme) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Video progress bar and time above bottom bar with dark gradient scrim for contrast in all themes
+        // Video progress bar and time above bottom bar (unified gradient rendered by MediaOverlay bottom bar)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .padding(bottom = bottomPadding) // Positioned strictly above bottom bar so gradient never dims bottom icons
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.45f),
-                            Color.Black.copy(alpha = 0.72f)
-                        )
-                    )
-                )
+                .padding(bottom = bottomPadding) // Positioned strictly above bottom bar
                 .onGloballyPositioned { coordinates ->
                     onControlsBoundsChanged(coordinates.boundsInWindow())
                 }
@@ -3603,7 +3655,7 @@ private fun CustomVideoControls(
                         },
                         interactionSource = interactionSource,
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.22f),
+                        color = controlsPillColor,
                         modifier = Modifier
                             .height(36.dp)
                             .width(64.dp)
@@ -3628,7 +3680,7 @@ private fun CustomVideoControls(
                                     isPlaying -> "Pause"
                                     else -> "Play"
                                 },
-                                tint = Color.White,
+                                tint = controlsContentColor,
                                 size = 20.sp,
                                 filled = true // Play, Pause and Restart look best filled
                             )
@@ -3642,7 +3694,8 @@ private fun CustomVideoControls(
                         VideoTime(
                             duration = duration, 
                             scrubPosition = scrubPosition, 
-                            currentPositionState = currentPositionState
+                            currentPositionState = currentPositionState,
+                            contentColor = controlsContentColor
                         )
                     }
                     
@@ -3672,7 +3725,7 @@ private fun CustomVideoControls(
                             },
                             interactionSource = muteInteraction,
                             shape = if (isSecureVideo) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
-                            color = Color.White.copy(alpha = 0.22f),
+                            color = controlsPillColor,
                             modifier = Modifier
                                 .size(width = 44.dp, height = 36.dp)
                                 .graphicsLayer {
@@ -3687,7 +3740,7 @@ private fun CustomVideoControls(
                                 FontIcon(
                                     unicode = if (isMuted) FontIcons.VolumeOff else FontIcons.VolumeUp,
                                     contentDescription = if (isMuted) "Unmute" else "Mute",
-                                    tint = Color.White,
+                                    tint = controlsContentColor,
                                     size = 20.sp
                                 )
                             }
@@ -3724,7 +3777,7 @@ private fun CustomVideoControls(
                                 },
                                 interactionSource = exportInteraction,
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp),
-                                color = Color.White.copy(alpha = 0.22f),
+                                color = controlsPillColor,
                                 modifier = Modifier
                                     .size(width = 44.dp, height = 36.dp)
                                     .graphicsLayer {
@@ -3739,14 +3792,14 @@ private fun CustomVideoControls(
                                     if (isExportingFrame) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(16.dp),
-                                            color = Color.White,
+                                            color = controlsContentColor,
                                             strokeWidth = 2.dp
                                         )
                                     } else {
                                         FontIcon(
                                             unicode = FontIcons.FrameExport,
                                             contentDescription = "Export Frame",
-                                            tint = Color.White,
+                                            tint = controlsContentColor,
                                             size = 18.sp,
                                             filled = isExportPressed
                                         )
@@ -3766,7 +3819,8 @@ private fun CustomVideoControls(
                     haptic = haptic,
                     scrubPosition = scrubPosition,
                     currentPositionState = currentPositionState,
-                    isPlaying = isPlaying
+                    isPlaying = isPlaying,
+                    contentColor = controlsContentColor
                 )
             }
         }
@@ -3797,7 +3851,8 @@ private fun VideoSlider(
     haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
     scrubPosition: androidx.compose.runtime.MutableState<Long?>,
     currentPositionState: androidx.compose.runtime.MutableLongState,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    contentColor: Color = Color.White
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     var lastSeekTime by remember { mutableLongStateOf(0L) }
@@ -3846,9 +3901,9 @@ private fun VideoSlider(
         },
         valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
         colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = Color.White,
-            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+            thumbColor = contentColor,
+            activeTrackColor = contentColor,
+            inactiveTrackColor = contentColor.copy(alpha = 0.35f)
         ),
         modifier = Modifier.fillMaxWidth().scale(scaleX = 1f, scaleY = 0.7f)
     )
@@ -3858,7 +3913,8 @@ private fun VideoSlider(
 private fun VideoTime(
     duration: Long,
     scrubPosition: androidx.compose.runtime.MutableState<Long?>,
-    currentPositionState: androidx.compose.runtime.State<Long>
+    currentPositionState: androidx.compose.runtime.State<Long>,
+    contentColor: Color = Color.White
 ) {
     val displayPosition = scrubPosition.value ?: currentPositionState.value
     val displaySeconds = displayPosition / 1000L
@@ -3872,18 +3928,18 @@ private fun VideoTime(
         Text(
             text = formattedPosition,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White,
+            color = contentColor,
             fontWeight = FontWeight.Medium
         )
         Text(
             text = "/",
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.7f)
+            color = contentColor.copy(alpha = 0.7f)
         )
         Text(
             text = formattedDuration,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.9f)
+            color = contentColor.copy(alpha = 0.9f)
         )
     }
 }

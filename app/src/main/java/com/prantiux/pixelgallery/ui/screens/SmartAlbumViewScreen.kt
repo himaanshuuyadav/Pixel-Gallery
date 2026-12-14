@@ -409,16 +409,14 @@ fun SmartAlbumViewScreen(
         )
         
         // Selection Count Bar - overlay above navigation bar
-        val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
-        val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-            isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
+            isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
             onSelectAll = { viewModel.selectAllSmartAlbumMedia(albumId, context) },
-            successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
+            successMessage = deleteSuccessMessage,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)

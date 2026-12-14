@@ -173,15 +173,20 @@ class SecureMediaRepository(private val context: Context) {
         }
     }
 
+    data class RestoredVaultResult(
+        val uri: android.net.Uri,
+        val sourceItem: MediaItem
+    )
+
     /**
      * Restores an encrypted file from the Secure Folder back to the public MediaStore.
      */
-    suspend fun restoreFromSecureFolder(item: MediaItem, pin: CharArray? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun restoreFromSecureFolder(item: MediaItem, pin: CharArray? = null): RestoredVaultResult? = withContext(Dispatchers.IO) {
         try {
             val secureFile = File(item.path)
             if (!secureFile.exists()) {
                 android.util.Log.e("SecureMediaRepo", "Restore failed: file does not exist ${item.path}")
-                return@withContext false
+                return@withContext null
             }
 
             val isNewFormat = secureFile.name.contains("---")
@@ -344,25 +349,36 @@ class SecureMediaRepository(private val context: Context) {
                 if (restoredOk) {
                     secureFile.delete()
                     android.util.Log.d("SecureMediaRepo", "Restore successful!")
-                    true
+                    RestoredVaultResult(uri = uri, sourceItem = item.copy(uri = uri))
                 } else {
                     android.util.Log.e("SecureMediaRepo", "Restore aborted: could not open output stream")
-                    false
+                    null
                 }
             } else {
                 android.util.Log.e("SecureMediaRepo", "Restore failed: uri is null even after fallback")
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(context, "Failed: System rejected restoring file", android.widget.Toast.LENGTH_LONG).show()
                 }
-                false
+                null
             }
         } catch (e: Exception) {
             android.util.Log.e("SecureMediaRepo", "Restore failed with exception", e)
             withContext(Dispatchers.Main) {
                 android.widget.Toast.makeText(context, "Error: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
             }
-            false
+            null
         }
+    }
+
+    suspend fun restoreVaultFiles(files: List<File>, pin: CharArray? = null): List<RestoredVaultResult> = withContext(Dispatchers.IO) {
+        if (files.isEmpty()) return@withContext emptyList()
+        val targetPaths = files.mapTo(mutableSetOf()) { it.absolutePath }
+        val matchingItems = getSecureMedia().filter { it.path in targetPaths }
+        val restored = mutableListOf<RestoredVaultResult>()
+        for (item in matchingItems) {
+            restoreFromSecureFolder(item, pin)?.let { restored.add(it) }
+        }
+        restored
     }
 
     /**

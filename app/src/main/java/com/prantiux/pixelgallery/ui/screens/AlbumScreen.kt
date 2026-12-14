@@ -77,6 +77,7 @@ import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import com.prantiux.pixelgallery.ui.utils.pinchToResizeGrid
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -113,6 +114,7 @@ fun AlbumDetailScreen(
     val scrollbarVisible = viewModel.scrollbarVisible.collectAsState().value
     val scrollbarMonth = viewModel.scrollbarMonth.collectAsState().value
     val gridType by viewModel.gridType.collectAsState()
+    val pinchGestureEnabled by viewModel.pinchGestureEnabled.collectAsState()
     val gridState = rememberLazyGridState()
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
@@ -269,6 +271,11 @@ fun AlbumDetailScreen(
                     state = gridState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .pinchToResizeGrid(
+                            enabled = pinchGestureEnabled && !isSelectionMode,
+                            currentGridType = gridType,
+                            onGridTypeChange = { viewModel.setGridType(it) }
+                        )
                             .let {
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
                                 LaunchedEffect(isSelectionMode) {
@@ -485,16 +492,14 @@ fun AlbumDetailScreen(
         )
 
         // Selection Top Bar - overlay above navigation bar
-        val copySuccessMessage by viewModel.copySuccessMessage.collectAsState()
-        val moveSuccessMessage by viewModel.moveSuccessMessage.collectAsState()
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
-            isVisible = (isSelectionMode || copySuccessMessage != null || moveSuccessMessage != null || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
+            isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,
             navBarStyle = navBarStyle,
             onCancelSelection = { viewModel.exitSelectionMode() },
             onSelectAll = { viewModel.selectAllAlbumMedia(albumId) },
-            successMessage = copySuccessMessage ?: moveSuccessMessage ?: deleteSuccessMessage,
+            successMessage = deleteSuccessMessage,
             view = view,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
