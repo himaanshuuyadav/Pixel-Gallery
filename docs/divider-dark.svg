@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 32" width="960" height="32" role="presentation" aria-hidden="true">
+  <defs>
+    <linearGradient id="waveD" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#44474E" stop-opacity="0.2" />
+      <stop offset="35%" stop-color="#A8C7FA" stop-opacity="0.7" />
+      <stop offset="65%" stop-color="#7CD3E1" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#44474E" stop-opacity="0.2" />
+    </linearGradient>
+  </defs>
+  <path d="M24,16 Q44,8 64,16 T104,16 T144,16 T184,16 T224,16 T264,16 T304,16 T344,16 T384,16 T424,16" fill="none" stroke="url(#waveD)" stroke-width="2.5" stroke-linecap="round" />
+  <path d="M536,16 Q556,8 576,16 T616,16 T656,16 T696,16 T736,16 T776,16 T816,16 T856,16 T896,16 T936,16" fill="none" stroke="url(#waveD)" stroke-width="2.5" stroke-linecap="round" />
+  <rect x="444" y="12" width="14" height="8" rx="4" fill="#0842A0" />
+  <g transform="translate(480, 16) scale(0.2)">
+    <path d="M0,-58 C13,-58 19,-47 30,-50 C42,-53 52,-40 50,-28 C48,-17 58,-10 58,0 C58,10 48,17 50,28 C52,40 42,53 30,50 C19,47 13,58 0,58 C-13,58 -19,47 -30,50 C-42,53 -52,40 -50,28 C-48,17 -58,10 -58,0 C-58,-10 -48,-17 -50,-28 C-52,-40 -42,-53 -30,-50 C-19,-47 -13,-58 0,-58 Z" fill="#A8C7FA" />
+    <circle cx="0" cy="0" r="18" fill="#111316" />
+  </g>
+  <rect x="502" y="12" width="14" height="8" rx="4" fill="#004F58" />
+</svg>
