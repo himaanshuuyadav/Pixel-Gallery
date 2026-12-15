@@ -14,6 +14,8 @@ class GitHubUpdateManagerTest {
         assertTrue(GitHubUpdateManager.isNewerVersion("1.2.0", "1.1.9"))
         assertTrue(GitHubUpdateManager.isNewerVersion("v1.0.1", "1.0.0"))
         assertTrue(GitHubUpdateManager.isNewerVersion("V1.1", "1.0"))
+        assertTrue(GitHubUpdateManager.isNewerVersion("v1.1.1", "1.1"))
+        assertTrue(GitHubUpdateManager.isNewerVersion("v1.2", "1.1.1"))
         assertTrue(GitHubUpdateManager.isNewerVersion("1.0.1", "1.0"))
     }
 

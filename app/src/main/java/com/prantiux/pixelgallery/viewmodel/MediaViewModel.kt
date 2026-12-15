@@ -168,11 +168,46 @@ class MediaViewModel : ViewModel() {
     private val _scrollbarMonth = MutableStateFlow("")
     val scrollbarMonth: StateFlow<String> = _scrollbarMonth.asStateFlow()
     
+    data class WallpaperPreviewRequest(
+        val uri: android.net.Uri,
+        val mimeType: String,
+        val requestId: Long = System.nanoTime()
+    )
+
+    private val _wallpaperPreviewRequest = MutableStateFlow<WallpaperPreviewRequest?>(null)
+    val wallpaperPreviewRequest: StateFlow<WallpaperPreviewRequest?> = _wallpaperPreviewRequest.asStateFlow()
+
+    fun openWallpaperSetter(
+        context: Context,
+        uri: android.net.Uri,
+        mimeType: String
+    ) {
+        val launchedModern = com.prantiux.pixelgallery.ui.utils.WallpaperUtils.tryLaunchModernSystemWallpaper(
+            context = context,
+            uri = uri,
+            mimeType = mimeType
+        )
+        if (!launchedModern) {
+            _wallpaperPreviewRequest.value = WallpaperPreviewRequest(uri = uri, mimeType = mimeType)
+        }
+    }
+
+    fun dismissWallpaperPreview() {
+        _wallpaperPreviewRequest.value = null
+    }
+
     private val _trashedItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val trashedItems: StateFlow<List<MediaItem>> = _trashedItems.asStateFlow()
     
     private val _isLoadingTrash = MutableStateFlow(false)
     val isLoadingTrash: StateFlow<Boolean> = _isLoadingTrash.asStateFlow()
+
+    private val _isRecycleBinNoticeDismissed = MutableStateFlow(false)
+    val isRecycleBinNoticeDismissed: StateFlow<Boolean> = _isRecycleBinNoticeDismissed.asStateFlow()
+
+    fun dismissRecycleBinNotice() {
+        _isRecycleBinNoticeDismissed.value = true
+    }
     
     // Trash selection mode
     private val _isTrashSelectionMode = MutableStateFlow(false)
@@ -335,7 +370,7 @@ class MediaViewModel : ViewModel() {
                         if (ok) {
                             markLocalMutation()
                             refresh(context, showLoader = false, force = true)
-                            loadTrashedItems(context)
+                            loadTrashedItems(context, showLoader = false)
                             val word = if (uris.size == 1) "item" else "items"
                             showOperationFeedback(
                                 title = "Restored ${uris.size} $word",
@@ -1985,6 +2020,9 @@ class MediaViewModel : ViewModel() {
                     if (allAlbumsFlow.value.isEmpty() && syncResult.changedOrAddedCount > 0) {
                         _albumsRefreshTrigger.value += 1L
                     }
+                    loadTrashedItems(context, showLoader = false)
+                } else if (showLoader || lastSyncCompletedMs == 0L) {
+                    loadTrashedItems(context, showLoader = false)
                 }
 
                 // Clear startup fast-path memory batch once Room has synced
@@ -2818,6 +2856,7 @@ class MediaViewModel : ViewModel() {
 
             removeMediaFromRoom(deletedIds)
             markLocalMutation()
+            loadTrashedItems(context, showLoader = false)
 
             val cb = pendingDeleteCallback
             pendingDeleteCallback = null
@@ -3065,13 +3104,18 @@ class MediaViewModel : ViewModel() {
     }
     
     // Recycle Bin functions
-    fun loadTrashedItems(context: Context) {
+    fun loadTrashedItems(context: Context, showLoader: Boolean = _trashedItems.value.isEmpty()) {
         viewModelScope.launch {
-            // Material 3 Expressive: Loading trashed items takes 200ms-1s (SHORT operation)
-            // Show indeterminate loading indicator for proper user feedback
-            _isLoadingTrash.value = true
-            _trashedItems.value = repository.loadTrashedItems(context)
-            _isLoadingTrash.value = false
+            if (showLoader) {
+                _isLoadingTrash.value = true
+            }
+            try {
+                _trashedItems.value = repository.loadTrashedItems(context)
+            } finally {
+                if (showLoader) {
+                    _isLoadingTrash.value = false
+                }
+            }
         }
     }
     
@@ -3350,10 +3394,16 @@ class MediaViewModel : ViewModel() {
     // Called when user confirms restore in system dialog
     fun onRestoreConfirmed(context: Context) {
         viewModelScope.launch {
-            val itemCount = pendingRestoreUris.size
-            val success = repository.performRestore(context, pendingRestoreUris)
+            val restoredUris = pendingRestoreUris
+            val itemCount = restoredUris.size
+            val success = repository.performRestore(context, restoredUris)
             if (success) {
                 if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("MediaViewModel", "Successfully restored $itemCount items")
+
+                val restoredUriSet = restoredUris.toSet()
+                if (restoredUriSet.isNotEmpty()) {
+                    _trashedItems.value = _trashedItems.value.filterNot { it.uri in restoredUriSet }
+                }
 
                 val itemType = if (itemCount == 1) "item" else "items"
                 showOperationFeedback(
@@ -3365,7 +3415,7 @@ class MediaViewModel : ViewModel() {
             exitTrashSelectionMode()
             pendingRestoreCallback?.invoke(true)
             pendingRestoreCallback = null
-            loadTrashedItems(context)
+            loadTrashedItems(context, showLoader = false)
             refresh(context, showLoader = false)
         }
     }
@@ -3441,6 +3491,9 @@ class MediaViewModel : ViewModel() {
                 markLocalMutation()
                 refresh(context, showLoader = false, force = true)
             }
+            if (deletedUriSet.isNotEmpty()) {
+                _trashedItems.value = _trashedItems.value.filterNot { it.uri in deletedUriSet }
+            }
             pendingDeleteUris = emptyList()
             pendingDeleteIds = emptyList()
             pendingSecureFilesToRollback = emptyList()
@@ -3458,7 +3511,7 @@ class MediaViewModel : ViewModel() {
 
             pendingPermanentDeleteCallback?.invoke(allSuccess)
             pendingPermanentDeleteCallback = null
-            loadTrashedItems(context)
+            loadTrashedItems(context, showLoader = false)
         }
     }
     

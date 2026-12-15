@@ -37,6 +37,7 @@ import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import androidx.compose.ui.res.stringResource
 import com.prantiux.pixelgallery.R
+import kotlinx.coroutines.launch
 
 /**
  * Screen showing all albums in a grid layout
@@ -49,9 +50,11 @@ fun AllAlbumsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val settingsDataStore = remember(context) { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
     val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
+    val isListMode by settingsDataStore.allAlbumsListModeFlow.collectAsState(initial = false)
     val selectedAlbums by viewModel.selectedAlbums.collectAsState()
     val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
     val hideEmptyAlbums by settingsDataStore.hideEmptyAlbumsFlow.collectAsState(initial = false)
@@ -76,18 +79,57 @@ fun AllAlbumsScreen(
             title = stringResource(R.string.all_albums),
             subtitle = if (allAlbums.isEmpty()) null else "${allAlbums.size} ${if (allAlbums.size == 1) "album" else "albums"}",
             onNavigateBack = onNavigateBack,
-            columns = 2,
+            actions = {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                coroutineScope.launch {
+                                    settingsDataStore.saveAllAlbumsListMode(!isListMode)
+                                }
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FontIcon(
+                            unicode = if (isListMode) FontIcons.GridView else FontIcons.ViewList,
+                            contentDescription = if (isListMode) "Switch to grid view" else "Switch to list view",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            size = 20.sp
+                        )
+                    }
+                }
+            },
+            columns = if (isListMode) 1 else 2,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = navBarHeight + 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isListMode) 8.dp else 12.dp)
         ) {
             if (isLoading && allAlbums.isEmpty()) {
                 items(12) {
                     Box(
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .background(Color.LightGray.copy(alpha = 0.2f), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
-                            .shimmerEffect()
+                        modifier = if (isListMode) {
+                            Modifier
+                                .fillMaxWidth()
+                                .height(76.dp)
+                                .background(Color.LightGray.copy(alpha = 0.2f), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                                .shimmerEffect()
+                        } else {
+                            Modifier
+                                .aspectRatio(1f)
+                                .background(Color.LightGray.copy(alpha = 0.2f), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                                .shimmerEffect()
+                        }
                     )
                 }
             } else if (allAlbums.isEmpty()) {
@@ -104,31 +146,51 @@ fun AllAlbumsScreen(
                 items(allAlbums.size, key = { allAlbums[it].id }) { index ->
                     val album = allAlbums[index]
                     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-
-                    AlbumSimpleCard(
-                        album = album,
-                        cachedThumbnailUri = smartAlbumThumbnailCache[album.id] ?: album.coverUri,
-                        onThumbnailCached = { uri ->
-                            smartAlbumThumbnailCache[album.id] = uri
-                        },
-                        onClick = { onNavigateToAlbum(album.id) },
-                        onLongClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            albumActionsSheet = album
-                        },
-                        onMenuClick = {
-                            albumActionsSheet = album
-                        },
-                        albumIndex = index,
-                        isFavorite = album.id in favoriteAlbums,
-                        isExiting = album.id in exitingIds,
-                        modifier = Modifier.animateItem(
-                            placementSpec = spring(
-                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                    val itemModifier = Modifier.animateItem(
+                        placementSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMediumLow
                         )
                     )
+
+                    if (isListMode) {
+                        AlbumListCard(
+                            album = album,
+                            cachedThumbnailUri = smartAlbumThumbnailCache[album.id] ?: album.coverUri,
+                            onClick = { onNavigateToAlbum(album.id) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                albumActionsSheet = album
+                            },
+                            onMenuClick = {
+                                albumActionsSheet = album
+                            },
+                            albumIndex = index,
+                            isFavorite = album.id in favoriteAlbums,
+                            isExiting = album.id in exitingIds,
+                            modifier = itemModifier
+                        )
+                    } else {
+                        AlbumSimpleCard(
+                            album = album,
+                            cachedThumbnailUri = smartAlbumThumbnailCache[album.id] ?: album.coverUri,
+                            onThumbnailCached = { uri ->
+                                smartAlbumThumbnailCache[album.id] = uri
+                            },
+                            onClick = { onNavigateToAlbum(album.id) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                albumActionsSheet = album
+                            },
+                            onMenuClick = {
+                                albumActionsSheet = album
+                            },
+                            albumIndex = index,
+                            isFavorite = album.id in favoriteAlbums,
+                            isExiting = album.id in exitingIds,
+                            modifier = itemModifier
+                        )
+                    }
                 }
             }
         }
@@ -340,6 +402,176 @@ fun AlbumSimpleCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun AlbumListCard(
+    album: com.prantiux.pixelgallery.model.Album,
+    cachedThumbnailUri: android.net.Uri?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMenuClick: () -> Unit,
+    albumIndex: Int,
+    isFavorite: Boolean = false,
+    isExiting: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val countBadgeShape = when (albumIndex % 4) {
+        0 -> MaterialShapes.Clover8Leaf.toShape()
+        1 -> MaterialShapes.Pill.toShape()
+        2 -> MaterialShapes.Gem.toShape()
+        else -> MaterialShapes.Cookie6Sided.toShape()
+    }
+
+    val thumbnailUri = cachedThumbnailUri ?: album.coverUri
+    val exitScale by animateFloatAsState(
+        targetValue = if (isExiting) 0.85f else 1f,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "all_album_list_exit_scale"
+    )
+    val exitAlpha by animateFloatAsState(
+        targetValue = if (isExiting) 0f else 1f,
+        animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
+        label = "all_album_list_exit_alpha"
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .graphicsLayer {
+                scaleX = exitScale
+                scaleY = exitScale
+                alpha = exitAlpha
+            }
+            .bounceClick()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Left Split Thumbnail Card
+        Box(
+            modifier = Modifier
+                .size(76.dp)
+                .clip(
+                    androidx.compose.foundation.shape.RoundedCornerShape(
+                        topStart = 24.dp,
+                        bottomStart = 24.dp,
+                        topEnd = 8.dp,
+                        bottomEnd = 8.dp
+                    )
+                )
+        ) {
+            if (thumbnailUri != null) {
+                AsyncImage(
+                    model = thumbnailUri,
+                    contentDescription = album.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FontIcon(
+                        unicode = FontIcons.Folder,
+                        contentDescription = null,
+                        size = 24.sp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                }
+            }
+
+            if (isFavorite) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        FontIcon(
+                            unicode = FontIcons.Favorite,
+                            contentDescription = stringResource(R.string.favourite_album_cd),
+                            size = 12.sp,
+                            tint = MaterialTheme.colorScheme.primary,
+                            filled = true
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right Split Label + Count + Actions Card
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clip(
+                    androidx.compose.foundation.shape.RoundedCornerShape(
+                        topStart = 8.dp,
+                        bottomStart = 8.dp,
+                        topEnd = 24.dp,
+                        bottomEnd = 24.dp
+                    )
+                )
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                .padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = album.name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 30.dp, minHeight = 30.dp),
+                shape = if (album.itemCount >= 100) CircleShape else countBadgeShape,
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = if (album.itemCount >= 100) 10.dp else 6.dp)
+                ) {
+                    Text(
+                        text = album.itemCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onMenuClick,
+                modifier = Modifier.size(40.dp)
+            ) {
+                FontIcon(
+                    unicode = FontIcons.MoreVert,
+                    contentDescription = stringResource(R.string.album_actions_cd),
+                    size = 18.sp,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

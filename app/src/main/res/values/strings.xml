@@ -2,6 +2,7 @@
 <resources>
     <!-- App & Navigation -->
     <string name="app_name">Pixel Gallery</string>
+    <string name="launcher_app_name">Gallery</string>
     <string name="photos">Photos</string>
     <string name="albums">Albums</string>
     <string name="videos">Videos</string>

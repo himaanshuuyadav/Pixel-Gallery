@@ -7,11 +7,20 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import com.prantiux.pixelgallery.data.AppLockCoordinator
 import com.prantiux.pixelgallery.ui.screens.findActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 data class ExternalWallpaperApp(
     val resolveInfo: ResolveInfo,
@@ -29,17 +38,27 @@ object WallpaperUtils {
     internal const val ACTION_CROP_AND_SET_WALLPAPER = "android.service.wallpaper.CROP_AND_SET_WALLPAPER"
 
     /**
-     * Official system wallpaper picker packages ordered by preference.
-     * Ensures Pixel's "Wallpaper & style" (`com.google.android.apps.wallpaper`) and AOSP/OEM
-     * pickers are launched directly instead of falling into a chooser or third-party gallery.
+     * Modern "Wallpaper & style" apps that provide a native Home/Lock preview UX.
      */
-    private val PREFERRED_SYSTEM_WALLPAPER_PACKAGES = listOf(
+    private val MODERN_SYSTEM_WALLPAPER_PACKAGES = listOf(
         "com.google.android.apps.wallpaper",
         "com.android.wallpaper",
+        "com.samsung.android.app.dressroom"
+    )
+
+    private val LEGACY_SYSTEM_WALLPAPER_PACKAGES = listOf(
         "com.android.wallpapercropper",
-        "com.samsung.android.app.dressroom",
         "com.sec.android.app.wallpapercropper"
     )
+
+    /**
+     * Official system wallpaper picker packages ordered by preference.
+     * Modern "Wallpaper & style" packages always take priority over legacy bitmap croppers.
+     */
+    private val PREFERRED_SYSTEM_WALLPAPER_PACKAGES =
+        MODERN_SYSTEM_WALLPAPER_PACKAGES + LEGACY_SYSTEM_WALLPAPER_PACKAGES
+
+    private val MODERN_SYSTEM_WALLPAPER_SET = MODERN_SYSTEM_WALLPAPER_PACKAGES.toSet()
 
     private val DEPRIORITIZED_GALLERY_PACKAGES = setOf(
         "com.google.android.apps.photos"
@@ -64,6 +83,211 @@ object WallpaperUtils {
         val destFile = File(shareDir, sourceFile.name)
         sourceFile.copyTo(destFile, overwrite = true)
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile)
+    }
+
+    /**
+     * Launches a modern OEM "Wallpaper & style" picker (e.g. Pixel's Wallpaper & style) directly.
+     * Returns false on devices where only legacy croppers (such as `wallpapercropper`) match,
+     * allowing Pixel Gallery to present its M3 Expressive Wallpaper Preview Sheet instead.
+     */
+    fun tryLaunchModernSystemWallpaper(
+        context: Context,
+        uri: Uri,
+        mimeType: String
+    ): Boolean {
+        val shareableUri = prepareShareableWallpaperUri(context, uri)
+        val resolvedMime = mimeType.ifBlank {
+            context.contentResolver.getType(shareableUri) ?: "image/*"
+        }
+        val candidates = getWallpaperCapableApps(context, shareableUri, resolvedMime)
+        val metas = candidates.map { candidate ->
+            val pkg = candidate.resolveInfo.activityInfo?.packageName.orEmpty()
+            val appInfo = candidate.resolveInfo.activityInfo?.applicationInfo
+            val isSystem = appInfo != null && (
+                (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                    (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                )
+            WallpaperCandidateMeta(
+                packageName = pkg,
+                action = candidate.action,
+                isSystemApp = isSystem
+            )
+        }
+
+        val modernIdx = selectModernSystemPackageIndex(metas)
+        if (modernIdx >= 0 && launchExternalWallpaperApp(context, candidates[modernIdx], shareableUri, resolvedMime)) {
+            return true
+        }
+
+        val cropIntent = try {
+            WallpaperManager.getInstance(context).getCropAndSetWallpaperIntent(shareableUri).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (cropIntent != null) {
+            val resolved = context.packageManager.resolveActivity(cropIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?: context.packageManager.resolveActivity(cropIntent, 0)
+            val resolvedPkg = resolved?.activityInfo?.packageName
+            if (resolvedPkg != null &&
+                resolvedPkg in MODERN_SYSTEM_WALLPAPER_SET &&
+                launchActivitySuppressingAppLock(context, cropIntent)
+            ) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    internal fun selectModernSystemPackageIndex(candidates: List<WallpaperCandidateMeta>): Int {
+        for (modernPkg in MODERN_SYSTEM_WALLPAPER_PACKAGES) {
+            val cropIdx = candidates.indexOfFirst {
+                it.packageName == modernPkg && it.action == ACTION_CROP_AND_SET_WALLPAPER
+            }
+            if (cropIdx >= 0) return cropIdx
+            val anyIdx = candidates.indexOfFirst { it.packageName == modernPkg }
+            if (anyIdx >= 0) return anyIdx
+        }
+        return -1
+    }
+
+    /**
+     * Applies the user-framed wallpaper bitmap to Home, Lock, or Both screens via WallpaperManager.
+     */
+    suspend fun applyFramedWallpaper(
+        context: Context,
+        uri: Uri,
+        targetFlags: Int,
+        panNormalizedX: Float,
+        panNormalizedY: Float,
+        zoomScale: Float,
+        viewportAspectRatio: Float
+    ): Boolean = withContext(Dispatchers.IO) {
+        var sourceBitmap: Bitmap? = null
+        var croppedBitmap: Bitmap? = null
+        var finalBitmap: Bitmap? = null
+        try {
+            val displayMetrics = context.resources.displayMetrics
+            val targetWidth = displayMetrics.widthPixels.coerceAtLeast(720)
+            val targetHeight = displayMetrics.heightPixels.coerceAtLeast(1280)
+
+            sourceBitmap = decodeOrientedBitmap(context, uri, maxDim = maxOf(targetWidth, targetHeight) * 2)
+                ?: return@withContext false
+
+            val imgW = sourceBitmap.width.toFloat()
+            val imgH = sourceBitmap.height.toFloat()
+            if (imgW <= 0f || imgH <= 0f) return@withContext false
+
+            val safeAspect = viewportAspectRatio.coerceIn(0.25f, 2f)
+            val imgAspect = imgW / imgH
+
+            // Base crop size covering the viewport before extra zoom
+            val baseCropW: Float
+            val baseCropH: Float
+            if (imgAspect > safeAspect) {
+                baseCropH = imgH
+                baseCropW = imgH * safeAspect
+            } else {
+                baseCropW = imgW
+                baseCropH = imgW / safeAspect
+            }
+
+            val safeZoom = zoomScale.coerceIn(1f, 5f)
+            val cropW = (baseCropW / safeZoom).coerceIn(1f, imgW)
+            val cropH = (baseCropH / safeZoom).coerceIn(1f, imgH)
+
+            val maxShiftX = ((imgW - cropW) / 2f).coerceAtLeast(0f)
+            val maxShiftY = ((imgH - cropH) / 2f).coerceAtLeast(0f)
+            val centerX = (imgW / 2f) - panNormalizedX.coerceIn(-1f, 1f) * maxShiftX
+            val centerY = (imgH / 2f) - panNormalizedY.coerceIn(-1f, 1f) * maxShiftY
+
+            val left = (centerX - cropW / 2f).roundToInt().coerceIn(0, (imgW - cropW).roundToInt().coerceAtLeast(0))
+            val top = (centerY - cropH / 2f).roundToInt().coerceIn(0, (imgH - cropH).roundToInt().coerceAtLeast(0))
+            val widthInt = cropW.roundToInt().coerceIn(1, sourceBitmap.width - left)
+            val heightInt = cropH.roundToInt().coerceIn(1, sourceBitmap.height - top)
+
+            croppedBitmap = Bitmap.createBitmap(sourceBitmap, left, top, widthInt, heightInt)
+            finalBitmap = if (croppedBitmap.width != targetWidth || croppedBitmap.height != targetHeight) {
+                Bitmap.createScaledBitmap(croppedBitmap, targetWidth, targetHeight, true)
+            } else {
+                croppedBitmap
+            }
+
+            WallpaperManager.getInstance(context).setBitmap(finalBitmap, null, true, targetFlags)
+            true
+        } catch (e: Exception) {
+            android.util.Log.e("WallpaperUtils", "Failed to apply wallpaper", e)
+            false
+        } finally {
+            if (finalBitmap != null && finalBitmap !== croppedBitmap && finalBitmap !== sourceBitmap) {
+                finalBitmap.recycle()
+            }
+            if (croppedBitmap != null && croppedBitmap !== sourceBitmap) {
+                croppedBitmap.recycle()
+            }
+            if (sourceBitmap != null && !sourceBitmap.isRecycled) {
+                sourceBitmap.recycle()
+            }
+        }
+    }
+
+    private fun decodeOrientedBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val longest = maxOf(w, h)
+                    if (longest > maxDim && maxDim > 0) {
+                        val scale = maxDim.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).roundToInt().coerceAtLeast(1),
+                            (h * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, optsBounds)
+                }
+                var sampleSize = 1
+                while ((optsBounds.outWidth / sampleSize) > maxDim || (optsBounds.outHeight / sampleSize) > maxDim) {
+                    sampleSize *= 2
+                }
+                val optsDecode = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val raw = context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, optsDecode)
+                } ?: return null
+
+                val orientation = context.contentResolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+
+                val matrix = Matrix()
+                when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                    ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+                }
+                if (matrix.isIdentity) raw else {
+                    val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                    if (rotated !== raw) raw.recycle()
+                    rotated
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**

@@ -40,7 +40,9 @@ class SettingsDataStore(private val context: Context) {
         private val BADGE_TYPE_KEY = stringPreferencesKey("badge_type")
         private val APP_THEME_KEY = stringPreferencesKey("app_theme")
         private val DYNAMIC_COLOR_KEY = booleanPreferencesKey("dynamic_color")
+        private val COLOR_PALETTE_KEY = stringPreferencesKey("color_palette")
         private val AMOLED_MODE_KEY = booleanPreferencesKey("amoled_mode")
+        private val ALL_ALBUMS_VIEW_MODE_KEY = booleanPreferencesKey("all_albums_list_mode")
         private val SHOW_BADGE_KEY = booleanPreferencesKey("show_badge")
         private val SWIPE_DOWN_TO_CLOSE_KEY = booleanPreferencesKey("swipe_down_to_close")
         private val SWIPE_UP_TO_DETAILS_KEY = booleanPreferencesKey("swipe_up_to_details")
@@ -408,6 +410,32 @@ class SettingsDataStore(private val context: Context) {
     suspend fun saveDynamicColor(enabled: Boolean) {
         context.settingsDataStore.edit { preferences ->
             preferences[DYNAMIC_COLOR_KEY] = enabled
+        }
+    }
+
+    /**
+     * Get selected curated color palette ID (used when dynamic color is off)
+     */
+    val colorPaletteFlow: Flow<String> = preferenceFlow { preferences ->
+        preferences[COLOR_PALETTE_KEY] ?: "PIXEL_COBALT"
+    }
+
+    suspend fun saveColorPalette(paletteId: String) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[COLOR_PALETTE_KEY] = paletteId
+        }
+    }
+
+    /**
+     * Get All Albums layout mode (false = grid, true = list)
+     */
+    val allAlbumsListModeFlow: Flow<Boolean> = preferenceFlow { preferences ->
+        preferences[ALL_ALBUMS_VIEW_MODE_KEY] ?: false
+    }
+
+    suspend fun saveAllAlbumsListMode(isListMode: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[ALL_ALBUMS_VIEW_MODE_KEY] = isListMode
         }
     }
     

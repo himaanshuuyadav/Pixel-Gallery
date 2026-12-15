@@ -1117,7 +1117,7 @@ fun AlbumPreviewCard(
                 }
             }
 
-            // Album info with View All button — entire bottom area opens the album cleanly
+            // Album info — entire bottom area opens the album cleanly
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1161,22 +1161,12 @@ fun AlbumPreviewCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = onViewAllClick,
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary
-                        )
-                    ) {
-                        Text(androidx.compose.ui.res.stringResource(com.prantiux.pixelgallery.R.string.view_all))
-                    }
-                    IconButton(onClick = { onAlbumActionsClick(album) }) {
-                        FontIcon(
-                            unicode = FontIcons.MoreVert,
-                            contentDescription = "Album actions",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                IconButton(onClick = { onAlbumActionsClick(album) }) {
+                    FontIcon(
+                        unicode = FontIcons.MoreVert,
+                        contentDescription = "Album actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

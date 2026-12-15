@@ -2684,17 +2684,11 @@ fun AppNavigation(
                                     contentColor = unifiedTileFg,
                                     onClick = {
                                         showMoreMenu = false
-                                        val launched = com.prantiux.pixelgallery.ui.utils.WallpaperUtils.tryLaunchOfficialSystemWallpaper(
+                                        viewModel.openWallpaperSetter(
                                             context = context,
                                             uri = targetMedia.uri,
                                             mimeType = targetMedia.mimeType
                                         )
-                                        if (!launched) {
-                                            viewModel.showOperationFeedback(
-                                                title = "Wallpaper picker unavailable",
-                                                isError = true
-                                            )
-                                        }
                                     }
                                 )
                             )
@@ -2862,6 +2856,26 @@ fun AppNavigation(
         }
 
         if (permissionsGranted) {
+            val wallpaperRequest by viewModel.wallpaperPreviewRequest.collectAsState()
+            wallpaperRequest?.let { request ->
+                com.prantiux.pixelgallery.ui.components.WallpaperPreviewSheet(
+                    uri = request.uri,
+                    mimeType = request.mimeType,
+                    onDismiss = { viewModel.dismissWallpaperPreview() },
+                    onApplied = { targetLabel ->
+                        viewModel.showOperationFeedback(
+                            title = "Wallpaper updated",
+                            subtitle = "Applied to $targetLabel"
+                        )
+                    },
+                    onError = { message ->
+                        viewModel.showOperationFeedback(
+                            title = message,
+                            isError = true
+                        )
+                    }
+                )
+            }
             startupUpdateRelease?.let { release ->
                 com.prantiux.pixelgallery.ui.components.UpdateBottomSheet(
                     release = release,

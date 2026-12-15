@@ -4,17 +4,22 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -370,16 +375,25 @@ internal fun LayoutBottomSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ThemeBottomSheet(
     settingsDataStore: SettingsDataStore,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val selectedTheme by settingsDataStore.appThemeFlow.collectAsState(initial = "System Default")
     val dynamicColorEnabled by settingsDataStore.dynamicColorFlow.collectAsState(initial = true)
+    val selectedPaletteId by settingsDataStore.colorPaletteFlow.collectAsState(initial = "PIXEL_COBALT")
+    val selectedPalette = remember(selectedPaletteId) {
+        com.prantiux.pixelgallery.ui.theme.AppColorPalette.fromId(selectedPaletteId)
+    }
     val amoledModeEnabled by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
     val isSystemDark = isSystemInDarkTheme()
+    val isSamsungDevice = remember {
+        android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+    }
 
     val isDarkActive = selectedTheme == "Dark" || (selectedTheme == "System Default" && isSystemDark)
 
@@ -441,10 +455,14 @@ internal fun ThemeBottomSheet(
         Spacer(modifier = Modifier.height(20.dp))
         SheetSectionLabel("Color options")
 
-        SettingsGroup {
+        Column(modifier = Modifier.fillMaxWidth()) {
             GroupedSettingToggle(
                 title = "Dynamic color",
-                subtitle = "Material You wallpaper accent colors",
+                subtitle = if (isSamsungDevice && dynamicColorEnabled) {
+                    "Requires Color palette on in Samsung Wallpaper & style"
+                } else {
+                    "Material You wallpaper accent colors"
+                },
                 iconUnicode = FontIcons.ColorLens,
                 checked = dynamicColorEnabled,
                 onCheckedChange = { enabled ->
@@ -452,6 +470,140 @@ internal fun ThemeBottomSheet(
                 },
                 position = SettingPosition.TOP
             )
+
+            AnimatedVisibility(
+                visible = !dynamicColorEnabled,
+                enter = expandVertically(animationSpec = tween(260)) + fadeIn(animationSpec = tween(220)),
+                exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(180))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = ExpressiveListShape(ListItemPosition.MIDDLE),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Color palette",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = selectedPalette.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                com.prantiux.pixelgallery.ui.theme.AppColorPalette.entries.forEach { palette ->
+                                    val isSelected = palette == selectedPalette
+                                    val swatchPrimary = if (isDarkActive) palette.darkPrimary else palette.lightPrimary
+                                    val swatchContainer = if (isDarkActive) palette.darkContainer else palette.lightContainer
+                                    val swatchShape = if (isSelected) {
+                                        MaterialShapes.Cookie7Sided.toShape()
+                                    } else {
+                                        CircleShape
+                                    }
+
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                if (!isSelected) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    scope.launch {
+                                                        settingsDataStore.saveColorPalette(palette.id)
+                                                    }
+                                                }
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        Surface(
+                                            shape = swatchShape,
+                                            color = swatchContainer,
+                                            border = if (isSelected) {
+                                                BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface)
+                                            } else {
+                                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                            },
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(swatchPrimary),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isSelected) {
+                                                        FontIcon(
+                                                            unicode = FontIcons.Check,
+                                                            contentDescription = palette.displayName,
+                                                            size = 15.sp,
+                                                            tint = if (isDarkActive && palette != com.prantiux.pixelgallery.ui.theme.AppColorPalette.PIXEL_COBALT) {
+                                                                androidx.compose.ui.graphics.Color(0xFF141518)
+                                                            } else if (isDarkActive) {
+                                                                androidx.compose.ui.graphics.Color(0xFF062E6F)
+                                                            } else {
+                                                                androidx.compose.ui.graphics.Color.White
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = palette.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             GroupedSettingToggle(
                 title = "AMOLED mode",
                 subtitle = if (isDarkActive) {

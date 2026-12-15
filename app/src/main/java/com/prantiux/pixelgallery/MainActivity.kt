@@ -338,6 +338,10 @@ class MainActivity : FragmentActivity() {
             }
             val appTheme by settingsDataStore.appThemeFlow.collectAsState(initial = "System Default")
             val dynamicColor by settingsDataStore.dynamicColorFlow.collectAsState(initial = true)
+            val colorPaletteId by settingsDataStore.colorPaletteFlow.collectAsState(initial = "PIXEL_COBALT")
+            val colorPalette = remember(colorPaletteId) {
+                com.prantiux.pixelgallery.ui.theme.AppColorPalette.fromId(colorPaletteId)
+            }
             val amoledMode by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
             val defaultTab by settingsDataStore.defaultTabFlow.collectAsState(initial = "Photos")
             val lastUsedTab by settingsDataStore.lastUsedTabFlow.collectAsState(initial = "Photos")
@@ -390,6 +394,7 @@ class MainActivity : FragmentActivity() {
             PixelGalleryTheme(
                 darkTheme = darkTheme,
                 dynamicColor = dynamicColor,
+                colorPalette = colorPalette,
                 amoledMode = amoledMode
             ) {
                 if (showAppContent) {

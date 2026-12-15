@@ -109,3 +109,66 @@ val ExpressiveInversePrimaryDark = Color(0xFF1B6EF3)
 
 // Scrim
 val ExpressiveScrimDark = Color(0xFF000000)
+
+enum class AppColorPalette(
+    val id: String,
+    val displayName: String,
+    val lightPrimary: Color,
+    val darkPrimary: Color,
+    val lightContainer: Color,
+    val darkContainer: Color
+) {
+    PIXEL_COBALT(
+        id = "PIXEL_COBALT",
+        displayName = "Cobalt",
+        lightPrimary = ExpressivePrimaryLight,
+        darkPrimary = ExpressivePrimaryDark,
+        lightContainer = ExpressivePrimaryContainerLight,
+        darkContainer = ExpressivePrimaryContainerDark
+    ),
+    EMERALD_SAGE(
+        id = "EMERALD_SAGE",
+        displayName = "Sage",
+        lightPrimary = Color(0xFF1B6D4E),
+        darkPrimary = Color(0xFF88D7B2),
+        lightContainer = Color(0xFFC5F2DA),
+        darkContainer = Color(0xFF085238)
+    ),
+    WARM_AMBER(
+        id = "WARM_AMBER",
+        displayName = "Amber",
+        lightPrimary = Color(0xFF9A5000),
+        darkPrimary = Color(0xFFFFB77B),
+        lightContainer = Color(0xFFFFDCC2),
+        darkContainer = Color(0xFF753B00)
+    ),
+    ROSEWOOD(
+        id = "ROSEWOOD",
+        displayName = "Rose",
+        lightPrimary = Color(0xFFA0375A),
+        darkPrimary = Color(0xFFFFB1C6),
+        lightContainer = Color(0xFFFFD9E2),
+        darkContainer = Color(0xFF801E42)
+    ),
+    MIDNIGHT_INDIGO(
+        id = "MIDNIGHT_INDIGO",
+        displayName = "Indigo",
+        lightPrimary = Color(0xFF4C57B8),
+        darkPrimary = Color(0xFFBAC2FF),
+        lightContainer = Color(0xFFE0E2FF),
+        darkContainer = Color(0xFF343E9D)
+    ),
+    MONOCHROME(
+        id = "MONOCHROME",
+        displayName = "Mono",
+        lightPrimary = Color(0xFF3E4147),
+        darkPrimary = Color(0xFFD6D8DE),
+        lightContainer = Color(0xFFE4E6EB),
+        darkContainer = Color(0xFF34363C)
+    );
+
+    companion object {
+        fun fromId(id: String?): AppColorPalette =
+            entries.firstOrNull { it.id == id } ?: PIXEL_COBALT
+    }
+}

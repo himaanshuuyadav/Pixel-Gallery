@@ -1181,18 +1181,11 @@ private fun MediaOverlayImpl(
                 showPillNotification("Cannot set video as wallpaper", FontIcons.Close, false)
                 return@let
             }
-            val launched = com.prantiux.pixelgallery.ui.utils.WallpaperUtils.tryLaunchOfficialSystemWallpaper(
-                context = context,
-                uri = item.uri,
-                mimeType = item.mimeType
-            ) || com.prantiux.pixelgallery.ui.utils.WallpaperUtils.launchWallpaperChooserFallback(
+            viewModel.openWallpaperSetter(
                 context = context,
                 uri = item.uri,
                 mimeType = item.mimeType
             )
-            if (!launched) {
-                showPillNotification("Unable to open system wallpaper picker", FontIcons.Close, false)
-            }
         }
     }
     
@@ -3796,12 +3789,17 @@ private fun CustomVideoControls(
                                             strokeWidth = 2.dp
                                         )
                                     } else {
-                                        FontIcon(
-                                            unicode = FontIcons.FrameExport,
+                                        Icon(
+                                            painter = androidx.compose.ui.res.painterResource(
+                                                id = if (isExportPressed) {
+                                                    com.prantiux.pixelgallery.R.drawable.ic_capture_frame_filled
+                                                } else {
+                                                    com.prantiux.pixelgallery.R.drawable.ic_capture_frame
+                                                }
+                                            ),
                                             contentDescription = "Export Frame",
                                             tint = controlsContentColor,
-                                            size = 18.sp,
-                                            filled = isExportPressed
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }

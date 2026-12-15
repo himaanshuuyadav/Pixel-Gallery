@@ -58,6 +58,8 @@ fun SettingsScreen(
     val appLockTimeout by settingsDataStore.appLockTimeoutFlow.collectAsState(initial = "Immediate")
     val gridType by viewModel.gridType.collectAsState()
     val appTheme by settingsDataStore.appThemeFlow.collectAsState(initial = "System Default")
+    val dynamicColor by settingsDataStore.dynamicColorFlow.collectAsState(initial = true)
+    val colorPaletteId by settingsDataStore.colorPaletteFlow.collectAsState(initial = "PIXEL_COBALT")
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(initial = NavBarStyle.EXPRESSIVE_FLOATING)
     val defaultTab by settingsDataStore.defaultTabFlow.collectAsState(initial = "Photos")
     val secureFolderSetupCompleted by settingsDataStore.secureFolderSetupCompletedFlow.collectAsState(initial = false)
@@ -143,22 +145,6 @@ fun SettingsScreen(
             }
         }
     }
-    var canManageMedia by remember {
-        mutableStateOf(
-            com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasManageMediaPermission(context)
-        )
-    }
-
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                canManageMedia = com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasManageMediaPermission(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     fun calculateTempCacheBytes(): Long {
         val imageCacheSize = context.imageLoader.diskCache?.size ?: 0L
@@ -210,9 +196,14 @@ fun SettingsScreen(
                     position = SettingPosition.MIDDLE,
                     onClick = onNavigateToGalleryView
                 )
+                val themeAccentSummary = if (dynamicColor) {
+                    "Dynamic"
+                } else {
+                    com.prantiux.pixelgallery.ui.theme.AppColorPalette.fromId(colorPaletteId).displayName
+                }
                 GroupedSettingItem(
                     title = stringResource(R.string.theme),
-                    subtitle = appTheme,
+                    subtitle = "$appTheme • $themeAccentSummary",
                     iconUnicode = FontIcons.Palette,
                     position = SettingPosition.MIDDLE,
                     onClick = { showThemeSheet = true }
@@ -339,33 +330,9 @@ fun SettingsScreen(
                         "Not set up yet"
                     },
                     iconUnicode = FontIcons.Lock,
-                    position = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SettingPosition.MIDDLE else SettingPosition.BOTTOM,
+                    position = SettingPosition.BOTTOM,
                     onClick = { showSecureFolderSheet = true }
                 )
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    GroupedSettingItem(
-                        title = "Media management access",
-                        subtitle = if (canManageMedia) {
-                            "Allowed — modify & delete media without system popups"
-                        } else {
-                            "Not allowed — tap to open Media management settings"
-                        },
-                        iconUnicode = FontIcons.Settings,
-                        position = SettingPosition.BOTTOM,
-                        onClick = {
-                            com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
-                            if (!com.prantiux.pixelgallery.ui.utils.PermissionUtils.openManageMediaSettings(context)) {
-                                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
-                                Toast.makeText(
-                                    context,
-                                    "Open Settings > Apps > Special app access > Media management apps",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }
-                    )
-                }
             }
         }
         

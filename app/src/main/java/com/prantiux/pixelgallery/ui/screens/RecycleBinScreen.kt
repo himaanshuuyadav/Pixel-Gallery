@@ -5,6 +5,11 @@ import android.Manifest
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +23,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -176,7 +184,11 @@ fun RecycleBinScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(
+    ExperimentalFoundationApi::class,
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class
+)
 @Composable
 fun RecycleBinContent(
     trashedItems: List<MediaItem>,
@@ -223,6 +235,10 @@ fun RecycleBinContent(
     val groupedItems = remember(trashedItems) {
         groupByDaysLeft(trashedItems)
     }
+    val minDaysLeft = remember(groupedItems) {
+        groupedItems.minOfOrNull { it.maxDaysLeft }
+    }
+    val isNoticeDismissed by viewModel.isRecycleBinNoticeDismissed.collectAsState()
     
     // Flat layout items for drag-to-select mapping and autoplay
     val flatLayoutItems = remember(groupedItems) {
@@ -304,7 +320,7 @@ fun RecycleBinContent(
             ) {
                 // Material 3 Expressive: Show LoadingIndicator for MediaStore trashed query (200ms-1s)
                 // Uses shape-morphing expressive motion for SHORT operations
-                if (isLoading) {
+                if (isLoading && trashedItems.isEmpty()) {
                     com.prantiux.pixelgallery.ui.components.EchoLoadingIndicator(
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -377,35 +393,98 @@ fun RecycleBinContent(
                         val capturedEffectiveGridType = effectiveGridType
                         val capturedColumnCount = columnCount
                         
-                        item(span = { GridItemSpan(capturedColumnCount) }) {
+                        item(key = "trash_notice_header", span = { GridItemSpan(capturedColumnCount) }) {
+                            val isExpiringSoon = minDaysLeft != null && minDaysLeft <= 3
+                            val bannerContainerColor = if (isExpiringSoon) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                            val badgeContainerColor = if (isExpiringSoon) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            }
+                            val badgeTint = if (isExpiringSoon) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                            val expiryDetail = when (minDaysLeft) {
+                                null -> "Tap and hold any item to restore or delete"
+                                0 -> "Oldest item expires today • Hold to select"
+                                1 -> "Oldest item expires in 1 day • Hold to select"
+                                else -> "Nearest expiry in $minDaysLeft days • Hold to select"
+                            }
+
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp))
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    AnimatedVisibility(
+                                        visible = !isNoticeDismissed,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut()
                                     ) {
-                                        Row(
+                                        Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(24.dp),
+                                            color = bannerContainerColor
                                         ) {
-                                            FontIcon(
-                                                unicode = FontIcons.Info,
-                                                contentDescription = null,
-                                                size = 18.sp,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                            Text(
-                                                text = stringResource(R.string.recycle_bin_days_notice),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(MaterialShapes.Cookie6Sided.toShape())
+                                                        .background(badgeContainerColor),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    FontIcon(
+                                                        unicode = FontIcons.History,
+                                                        contentDescription = null,
+                                                        size = 18.sp,
+                                                        tint = badgeTint
+                                                    )
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isExpiringSoon) {
+                                                            "Items expiring soon"
+                                                        } else {
+                                                            stringResource(R.string.recycle_bin_days_notice)
+                                                        },
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = expiryDetail,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { viewModel.dismissRecycleBinNotice() },
+                                                    modifier = Modifier.size(36.dp)
+                                                ) {
+                                                    FontIcon(
+                                                        unicode = FontIcons.Close,
+                                                        contentDescription = "Dismiss notice",
+                                                        size = 18.sp,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -414,7 +493,7 @@ fun RecycleBinContent(
                         
                         groupedItems.forEachIndexed { index, group ->
                             // Section header with checkbox for selecting all in category
-                            item(span = { GridItemSpan(capturedColumnCount) }) {
+                            item(key = "trash_header_${group.maxDaysLeft}", span = { GridItemSpan(capturedColumnCount) }) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
