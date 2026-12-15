@@ -161,6 +161,16 @@ class MainActivity : FragmentActivity() {
                 .start()
         }
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setTaskDescription(
+                android.app.ActivityManager.TaskDescription.Builder()
+                    .setLabel(getString(R.string.app_name))
+                    .build()
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            setTaskDescription(android.app.ActivityManager.TaskDescription(getString(R.string.app_name)))
+        }
         launchMode = parseLaunchMode(intent)
         
         // We need edge-to-edge for proper content padding with statusBarsPadding()
