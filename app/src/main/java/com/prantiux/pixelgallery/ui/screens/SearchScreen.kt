@@ -570,6 +570,9 @@ fun SearchScreen(
             }
         }
         
+        val emptyLazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        val resultsGridState = rememberLazyGridState()
+
         // Main content area
         Box(
             modifier = Modifier
@@ -579,7 +582,7 @@ fun SearchScreen(
             when {
                 searchQuery.isBlank() && !isSearchBarActive -> {
                     // Empty state with quick filters and date shortcuts only
-                    val lazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    val lazyListState = emptyLazyListState
                     
                     // Track scrolling to save search
                     LaunchedEffect(lazyListState.isScrollInProgress) {
@@ -869,7 +872,7 @@ fun SearchScreen(
                 }
                 else -> {
                     // Show search results with filter applied
-                    val gridState = rememberLazyGridState()
+                    val gridState = resultsGridState
                     val coroutineScope = rememberCoroutineScope()
                     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
                     val density = LocalDensity.current
@@ -1010,7 +1013,9 @@ fun SearchScreen(
                             }
                             
                             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(3) }) {
-                                val carouselState = rememberCarouselState { searchResults.matchedAlbums.size }
+                                val carouselState = key(searchResults.matchedAlbums.size) {
+                                    rememberCarouselState { searchResults.matchedAlbums.size }
+                                }
                                 HorizontalMultiBrowseCarousel(
                                     state = carouselState,
                                     preferredItemWidth = 160.dp,
@@ -1383,8 +1388,15 @@ fun SmartAlbumHeroCard(
         ) {
             // Full thumbnail area
             if (thumbnailUri != null) {
+                val cardContext = androidx.compose.ui.platform.LocalContext.current
+                val cardRequest = remember(thumbnailUri, cardContext) {
+                    coil.request.ImageRequest.Builder(cardContext)
+                        .data(thumbnailUri)
+                        .size(coil.size.Size(512, 512))
+                        .build()
+                }
                 AsyncImage(
-                    model = thumbnailUri,
+                    model = cardRequest,
                     contentDescription = album.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

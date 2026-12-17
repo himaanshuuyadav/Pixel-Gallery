@@ -13,6 +13,8 @@ import androidx.core.content.FileProvider
 import com.prantiux.pixelgallery.model.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -32,7 +34,14 @@ class SecureMediaRepository(private val context: Context) {
         @Volatile
         private var sessionPinChars: CharArray? = null
 
+        @Volatile
+        private var sessionEpoch: Long = 0L
+
+        fun getSessionEpoch(): Long = sessionEpoch
+
         fun setSessionPin(pin: CharArray) {
+            SecureVaultCrypto.clearDerivedFileKeyCache()
+            sessionEpoch++
             val copy = pin.copyOf()
             val prev = sessionPinChars
             sessionPinChars = copy
@@ -44,6 +53,8 @@ class SecureMediaRepository(private val context: Context) {
         }
 
         fun clearSessionPin() {
+            SecureVaultCrypto.clearDerivedFileKeyCache()
+            sessionEpoch++
             val prev = sessionPinChars
             sessionPinChars = null
             SecureVaultCrypto.zeroChars(prev)
@@ -485,10 +496,19 @@ class SecureMediaRepository(private val context: Context) {
 
             getDecryptedStream(encryptedFile, pin).use { cis ->
                 FileOutputStream(tempFile).use { fos ->
-                    cis.copyTo(fos)
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = cis.read(buffer)
+                        if (read <= 0) break
+                        fos.write(buffer, 0, read)
+                    }
                 }
             }
             tempFile
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            File(context.cacheDir, "secure_playback").listFiles()?.forEach { it.delete() }
+            throw e
         } catch (e: Exception) {
             Log.e("SecureMediaRepo", "Error decrypting video for playback: ${e.message}", e)
             null

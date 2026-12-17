@@ -99,9 +99,10 @@ fun SmartAlbumViewScreen(
     val pagedAlbumMedia = pagedAlbumMediaFlow.collectAsLazyPagingItems()
     val favoriteIds by viewModel.favoriteIdsSetFlow.collectAsState()
     
+    val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     val navBarHeight = calculateNavBarPadding()
     val subPageNavBarHeight = calculateSubPageNavBarPadding()
-    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
+    val effectiveSelectionPadding = if (isSelectionMode || deleteSuccessMessage != null) navBarHeight else subPageNavBarHeight
     
     // Get smart album name
     val albumType = SmartAlbumGenerator.fromId(albumId)
@@ -189,8 +190,14 @@ fun SmartAlbumViewScreen(
                         .height(400.dp) // Increased header area
                 ) {
                     if (headerImageUri != null) {
+                        val headerRequest = remember(headerImageUri, context) {
+                            coil.request.ImageRequest.Builder(context)
+                                .data(headerImageUri)
+                                .size(coil.size.Size(1080, 720))
+                                .build()
+                        }
                         coil.compose.AsyncImage(
-                            model = headerImageUri,
+                            model = headerRequest,
                             contentDescription = null,
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -308,7 +315,16 @@ fun SmartAlbumViewScreen(
                                 columns = columnCount,
                                 cornerType = cornerType
                             )
-                            
+                            val mediaOnlyIndex = remember(index, pagedAlbumMedia.itemCount) {
+                                var count = 0
+                                for (i in 0 until index) {
+                                    if (pagedAlbumMedia.peek(i) is com.prantiux.pixelgallery.model.MediaGridItem.Media) {
+                                        count++
+                                    }
+                                }
+                                count
+                            }
+
                             SelectableMediaItem(
                                 modifier = Modifier.animateItem(),
                                 item = resolvedItem,
@@ -319,7 +335,7 @@ fun SmartAlbumViewScreen(
                                 shape = gridShape,
                                 mediaType = "smartalbum",
                                 albumId = albumId,
-                                index = index,
+                                index = mediaOnlyIndex,
                                 showFavorite = true,
                                 badgeType = badgeType,
                                 badgeEnabled = badgeEnabled,
@@ -409,7 +425,6 @@ fun SmartAlbumViewScreen(
         )
         
         // Selection Count Bar - overlay above navigation bar
-        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
             isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,

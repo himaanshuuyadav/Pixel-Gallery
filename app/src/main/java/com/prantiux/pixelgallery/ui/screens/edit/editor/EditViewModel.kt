@@ -178,6 +178,9 @@ class EditViewModel : ViewModel() {
     private var applyDrawingJob: Job? = null
     val mutex = Mutex()
 
+    private var lastExtractedMarkupIndex: Int? = null
+    private var pendingRotate90Count = 0
+    private var pendingFlipHCount = 0
     private var stateRevision = 0L
     private var committedPreviewCache: Pair<Long, Bitmap>? = null
     private var scrubBaseCache: Pair<String, Bitmap>? = null
@@ -301,8 +304,8 @@ class EditViewModel : ViewModel() {
             _targetBitmap.value = rendered
             _previewMatrix.value = null
             _previewRotation.value = 0f
-            _previewRotation90.value = 0f
-            _previewFlipH.value = false
+            _previewRotation90.value = pendingRotate90Count * 90f
+            _previewFlipH.value = (pendingFlipHCount % 2) != 0
             clearGpuPreviewEffects()
             syncActiveFilterFromAdjustments(newAdjustments)
             _canOverride.value = true
@@ -697,6 +700,12 @@ class EditViewModel : ViewModel() {
 
                         else -> {
                             currentList.add(adjustment)
+                            lastExtractedMarkupIndex = null
+                            if (adjustment is Rotate90CW) {
+                                pendingRotate90Count = (pendingRotate90Count - 1).coerceAtLeast(0)
+                            } else if (adjustment is Flip) {
+                                pendingFlipHCount = (pendingFlipHCount - 1).coerceAtLeast(0)
+                            }
                             commitAdjustmentsLocked(currentList, recordUndo = true)
                         }
                     }
@@ -756,11 +765,13 @@ class EditViewModel : ViewModel() {
     }
 
     fun applyRotate90() {
+        pendingRotate90Count++
         _previewRotation90.value += 90f
         applyAdjustment(Rotate90CW(90f))
     }
 
     fun applyFlipH() {
+        pendingFlipHCount++
         _previewFlipH.value = !_previewFlipH.value
         applyAdjustment(Flip(horizontal = true))
     }
@@ -790,17 +801,27 @@ class EditViewModel : ViewModel() {
                         ) {
                             safeCopy
                         } else {
-                            safeCopy.scale(baseBitmap.width, baseBitmap.height)
+                            safeCopy.scale(baseBitmap.width, baseBitmap.height).also {
+                                if (!safeCopy.isRecycled) safeCopy.recycle()
+                            }
                         }
                         mutex.withLock {
-                            val updated = _appliedAdjustments.value + Markup(
-                                overlayBitmap = scaledOverlay,
-                                sessionPaths = capturedPaths,
-                                sessionPathsUndone = capturedUndone,
-                                sessionTextAnnotations = sessionTextAnnotations
+                            val currentList = _appliedAdjustments.value.toMutableList()
+                            val insertIdx = (lastExtractedMarkupIndex ?: currentList.size).coerceIn(0, currentList.size)
+                            lastExtractedMarkupIndex = null
+                            currentList.add(
+                                insertIdx,
+                                Markup(
+                                    overlayBitmap = scaledOverlay,
+                                    sessionPaths = capturedPaths,
+                                    sessionPathsUndone = capturedUndone,
+                                    sessionTextAnnotations = sessionTextAnnotations
+                                )
                             )
-                            commitAdjustmentsLocked(updated, recordUndo = true)
+                            commitAdjustmentsLocked(currentList, recordUndo = true)
                         }
+                    } else if (!safeCopy.isRecycled) {
+                        safeCopy.recycle()
                     }
                 }
             } catch (e: Exception) {
@@ -821,7 +842,10 @@ class EditViewModel : ViewModel() {
     suspend fun extractLastMarkupIfEditable(): Markup? = mutex.withLock {
         val currentList = _appliedAdjustments.value
         val lastMarkupIdx = currentList.indexOfLast { it is Markup }
-        if (lastMarkupIdx == -1) return@withLock null
+        if (lastMarkupIdx == -1) {
+            lastExtractedMarkupIndex = null
+            return@withLock null
+        }
         val trailingAdjustments = currentList.subList(lastMarkupIdx + 1, currentList.size)
         val hasGeometryAfter = trailingAdjustments.any {
             it is Crop ||
@@ -830,7 +854,11 @@ class EditViewModel : ViewModel() {
                 it is Flip ||
                 it is com.prantiux.pixelgallery.ui.screens.edit.editor.adjustments.varfilter.Borders
         }
-        if (hasGeometryAfter) return@withLock null
+        if (hasGeometryAfter) {
+            lastExtractedMarkupIndex = null
+            return@withLock null
+        }
+        lastExtractedMarkupIndex = lastMarkupIdx
         val markup = currentList[lastMarkupIdx] as? Markup ?: return@withLock null
         val updated = currentList.toMutableList().apply { removeAt(lastMarkupIdx) }
         stateRevision++
@@ -860,8 +888,11 @@ class EditViewModel : ViewModel() {
     fun restoreMarkupBackup(markup: Markup) {
         viewModelScope.launch(Dispatchers.IO) {
             mutex.withLock {
-                val updated = _appliedAdjustments.value + markup
-                commitAdjustmentsLocked(updated, recordUndo = false)
+                val currentList = _appliedAdjustments.value.toMutableList()
+                val insertIdx = (lastExtractedMarkupIndex ?: currentList.size).coerceIn(0, currentList.size)
+                lastExtractedMarkupIndex = null
+                currentList.add(insertIdx, markup)
+                commitAdjustmentsLocked(currentList, recordUndo = false)
             }
         }
     }
@@ -983,6 +1014,17 @@ class EditViewModel : ViewModel() {
                         _previewVignette.value = 0f
                         _previewSharpness.value = 0f
                     }
+                    if (adjustment.value > 0f) {
+                        delay(70)
+                        if (!isActive) return@launch
+                        val proxy = previewBaseFor(baseBitmap)
+                        val result = adjustment.apply(proxy)
+                        if (!isActive) return@launch
+                        withContext(Dispatchers.Main) {
+                            _currentBitmap.value = result
+                            _previewBlur.value = 0f
+                        }
+                    }
                 }
 
                 adjustment is Sharpness -> {
@@ -992,6 +1034,17 @@ class EditViewModel : ViewModel() {
                         _previewSharpness.value = adjustment.value
                         _previewVignette.value = 0f
                         _previewBlur.value = 0f
+                    }
+                    if (abs(adjustment.value - adjustment.defaultValue) > 0.25f) {
+                        delay(70)
+                        if (!isActive) return@launch
+                        val proxy = previewBaseFor(baseBitmap)
+                        val result = adjustment.apply(proxy)
+                        if (!isActive) return@launch
+                        withContext(Dispatchers.Main) {
+                            _currentBitmap.value = result
+                            _previewSharpness.value = 0f
+                        }
                     }
                 }
 
@@ -1187,13 +1240,18 @@ class EditViewModel : ViewModel() {
     private fun primeCoilCache(context: Context, uri: Uri, fullBitmap: Bitmap, oldSize: Long, newSize: Long) {
         try {
             val imageLoader = Coil.imageLoader(context)
+            val thumbBuckets = listOf(192, 256, 384, 512)
             if (oldSize >= 0L) {
                 imageLoader.diskCache?.remove(uri.toString())
                 imageLoader.diskCache?.remove("${uri}_${oldSize}_full")
-                imageLoader.diskCache?.remove("${uri}_${oldSize}_thumb")
+                thumbBuckets.forEach { b ->
+                    imageLoader.diskCache?.remove("${uri}_${oldSize}_${b}_thumb_v3")
+                }
             }
             imageLoader.diskCache?.remove("${uri}_${newSize}_full")
-            imageLoader.diskCache?.remove("${uri}_${newSize}_thumb")
+            thumbBuckets.forEach { b ->
+                imageLoader.diskCache?.remove("${uri}_${newSize}_${b}_thumb_v3")
+            }
 
             val thumbBitmap = resizeBitmap(fullBitmap, 512, 512)
             val cachedPreviewBitmap = resizeBitmap(fullBitmap, PREVIEW_MAX_DIMENSION, PREVIEW_MAX_DIMENSION)
@@ -1202,24 +1260,40 @@ class EditViewModel : ViewModel() {
                     MemoryCache.Key("${uri}_${oldSize}_full"),
                     MemoryCache.Value(cachedPreviewBitmap)
                 )
-                imageLoader.memoryCache?.set(
-                    MemoryCache.Key("${uri}_${oldSize}_thumb"),
-                    MemoryCache.Value(thumbBitmap)
-                )
+                thumbBuckets.forEach { b ->
+                    imageLoader.memoryCache?.set(
+                        MemoryCache.Key("${uri}_${oldSize}_${b}_thumb_v3"),
+                        MemoryCache.Value(thumbBitmap)
+                    )
+                }
             }
             if (newSize > 0L || oldSize < 0L) {
                 imageLoader.memoryCache?.set(
                     MemoryCache.Key("${uri}_${newSize}_full"),
                     MemoryCache.Value(cachedPreviewBitmap)
                 )
-                imageLoader.memoryCache?.set(
-                    MemoryCache.Key("${uri}_${newSize}_thumb"),
-                    MemoryCache.Value(thumbBitmap)
-                )
+                thumbBuckets.forEach { b ->
+                    imageLoader.memoryCache?.set(
+                        MemoryCache.Key("${uri}_${newSize}_${b}_thumb_v3"),
+                        MemoryCache.Value(thumbBitmap)
+                    )
+                }
             }
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    override fun onCleared() {
+        _previewJob?.cancel()
+        _filterPreviewJob?.cancel()
+        applyDrawingJob?.cancel()
+        committedPreviewCache = null
+        scrubBaseCache = null
+        previewBaseCache = null
+        undoHistory.clear()
+        redoHistory.clear()
+        super.onCleared()
     }
 
     fun saveCopy(

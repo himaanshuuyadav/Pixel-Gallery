@@ -29,7 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,8 +60,14 @@ fun ExternalEditor(
     onDismiss: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val editApps = remember(context, isVideo) {
-        if (isVideo) context.getEditVideoCapableApps() else context.getEditImageCapableApps()
+    val editApps by produceState<List<android.content.pm.ResolveInfo>>(
+        initialValue = emptyList(),
+        key1 = context,
+        key2 = isVideo
+    ) {
+        value = withContext(Dispatchers.IO) {
+            if (isVideo) context.getEditVideoCapableApps() else context.getEditImageCapableApps()
+        }
     }
     val padding = remember(isSupportingPanel) {
         if (isSupportingPanel) PaddingValues(0.dp) else PaddingValues(horizontal = 16.dp)
@@ -83,21 +93,30 @@ fun ExternalEditor(
             isSupportingPanel = isSupportingPanel
         ) {
             items(items = editApps) { app ->
-                val icon = remember(app) {
-                    try {
-                        app.loadIcon(context.packageManager).toBitmap().asImageBitmap()
-                    } catch (e: Exception) {
-                        null
+                val appMeta by produceState<Pair<ImageBitmap, String>?>(
+                    initialValue = null,
+                    key1 = app.activityInfo.packageName,
+                    key2 = app.activityInfo.name
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        try {
+                            val bmp = app.loadIcon(context.packageManager).toBitmap().asImageBitmap()
+                            val label = app.loadLabel(context.packageManager).toString()
+                            bmp to label
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
                 }
                 AnimatedVisibility(
-                    visible = icon != null,
+                    visible = appMeta != null,
                     enter = fadeIn() + scaleIn(initialScale = 0.9f),
                     exit = fadeOut() + scaleOut(targetScale = 0.9f)
                 ) {
+                    val resolved = appMeta ?: return@AnimatedVisibility
                     EditApp(
-                        bitmap = icon!!,
-                        title = app.loadLabel(context.packageManager).toString(),
+                        bitmap = resolved.first,
+                        title = resolved.second,
                         horizontal = isSupportingPanel
                     ) {
                         if (isVideo) {

@@ -189,9 +189,10 @@ fun AlbumDetailScreen(
     }
     val albumItemCount = album?.itemCount ?: 0
     
+    val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     val navBarHeight = calculateNavBarPadding()
     val subPageNavBarHeight = calculateSubPageNavBarPadding()
-    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
+    val effectiveSelectionPadding = if (isSelectionMode || deleteSuccessMessage != null) navBarHeight else subPageNavBarHeight
     
     Box(modifier = Modifier.fillMaxSize()) {
         // Content Box
@@ -360,7 +361,9 @@ fun AlbumDetailScreen(
                                             .then(
                                                 if (index == 0) {
                                                     Modifier.onGloballyPositioned { coords ->
-                                                        if (firstHeaderTopPx == null) {
+                                                        if (firstHeaderTopPx == null ||
+                                                            (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0)
+                                                        ) {
                                                             firstHeaderTopPx = coords.positionInRoot().y
                                                         }
                                                     }
@@ -492,7 +495,6 @@ fun AlbumDetailScreen(
         )
 
         // Selection Top Bar - overlay above navigation bar
-        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
             isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,

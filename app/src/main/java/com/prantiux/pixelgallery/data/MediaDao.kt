@@ -261,13 +261,13 @@ interface MediaDao {
      */
     @Query("""
         SELECT m.* FROM media m
-        INNER JOIN (
-            SELECT bucketId, MAX(dateAdded) AS maxDate
-            FROM media
-            WHERE bucketId IS NOT NULL
-            GROUP BY bucketId
-        ) latest ON m.bucketId = latest.bucketId AND m.dateAdded = latest.maxDate
-        GROUP BY m.bucketId
+        WHERE m.bucketId IS NOT NULL
+          AND m.id = (
+              SELECT m2.id FROM media m2
+              WHERE m2.bucketId = m.bucketId
+              ORDER BY m2.dateAdded DESC, m2.id DESC
+              LIMIT 1
+          )
     """)
     fun getLatestCoverPerBucket(): List<MediaEntity>
 

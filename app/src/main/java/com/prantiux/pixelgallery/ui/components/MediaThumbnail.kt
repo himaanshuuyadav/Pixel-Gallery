@@ -2,22 +2,37 @@
 
 package com.prantiux.pixelgallery.ui.components
 
-import androidx.compose.animation.core.*
-import androidx.compose.ui.geometry.Rect
+import android.util.LruCache
+import android.view.TextureView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -25,50 +40,72 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Size
+import com.prantiux.pixelgallery.image.MediaThumbnailRequest
+import com.prantiux.pixelgallery.media.MediaCapabilitiesDetector
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
-import com.prantiux.pixelgallery.ui.animation.bounceScale
-import androidx.compose.ui.viewinterop.AndroidView
-import android.view.TextureView
-import androidx.media3.common.MediaItem as ExoMediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import com.prantiux.pixelgallery.ui.utils.GridVideoPlayerPool
+
+object ThumbnailMemoryKeyRegistry {
+    private val keys = LruCache<Long, String>(1024)
+
+    fun put(itemId: Long, cacheKey: String) {
+        synchronized(keys) {
+            keys.put(itemId, cacheKey)
+        }
+    }
+
+    fun get(itemId: Long): String? = synchronized(keys) { keys.get(itemId) }
+}
+
+private val PillShape50 = RoundedCornerShape(50)
+private val DurationIconPillShape = RoundedCornerShape(
+    topStartPercent = 50,
+    bottomStartPercent = 50,
+    topEndPercent = 15,
+    bottomEndPercent = 15
+)
+private val DurationTextPillShape = RoundedCornerShape(
+    topStartPercent = 15,
+    bottomStartPercent = 15,
+    topEndPercent = 50,
+    bottomEndPercent = 50
+)
+private val SelectionCornerLarge = RoundedCornerShape(24.dp)
+private val SelectionCornerMedium = RoundedCornerShape(16.dp)
+private val SelectionCornerSmall = RoundedCornerShape(12.dp)
+private val SelectionCornerTiny = RoundedCornerShape(8.dp)
+private val PillBackgroundColor = Color.Black.copy(alpha = 0.65f)
+
+private fun bucketThumbnailPx(rawPx: Int): Int {
+    return when {
+        rawPx <= 192 -> 192
+        rawPx <= 256 -> 256
+        rawPx <= 384 -> 384
+        else -> 512
+    }
+}
 
 /**
  * CANONICAL MEDIA THUMBNAIL COMPONENT
- * 
- * This is the single source of truth for all media grid items across the app.
- * 
- * Features:
- * - Image loading with Coil
- * - Video duration pill (automatic)
- * - Favorite star badge
- * - Selection overlay with checkmark
- * - Thumbnail bounds tracking for animations
- * - Combined click handling (click + long press)
- * 
- * ❌ DO NOT create custom thumbnail implementations
- * ✅ ALWAYS use this component for any media grid
+ *
+ * Single high-throughput tile component used across all media grids.
  */
-@OptIn(ExperimentalFoundationApi::class)
-private var cachedDeviceMemoryClassMb: Int = -1
-
-private fun getCachedMemoryClassMb(context: android.content.Context): Int {
-    val cached = cachedDeviceMemoryClassMb
-    if (cached > 0) return cached
-    val am = context.applicationContext.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-    return am.memoryClass.also { cachedDeviceMemoryClassMb = it }
-}
-
 @Composable
 fun MediaThumbnail(
     item: MediaItem,
@@ -83,312 +120,170 @@ fun MediaThumbnail(
     badgeEnabled: Boolean = true,
     thumbnailQuality: String = "Automatic",
     isPlaying: Boolean = false,
-    onVideoPlaybackComplete: (() -> Unit)? = null
+    onVideoPlaybackComplete: (() -> Unit)? = null,
+    thumbnailSizeDp: Dp? = null
 ) {
-    // Outer BoxWithConstraints so we can scale the border to thumbnail size
-    BoxWithConstraints(
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val fallbackScreenWidthDp = LocalConfiguration.current.screenWidthDp
+    val thumbnailWidth = thumbnailSizeDp ?: (fallbackScreenWidthDp.dp / 4)
+
+    val targetScaleValue = when {
+        !isSelected -> 1f
+        thumbnailWidth >= 80.dp -> 0.80f
+        thumbnailWidth >= 65.dp -> 0.83f
+        thumbnailWidth >= 52.dp -> 0.86f
+        else -> 0.88f
+    }
+    val selectionScale by animateFloatAsState(
+        targetValue = targetScaleValue,
+        animationSpec = if (isSelected) {
+            spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        } else {
+            tween(durationMillis = 220, easing = FastOutSlowInEasing)
+        },
+        label = "selectionScale"
+    )
+
+    val innerShape = if (isSelected) {
+        when {
+            thumbnailWidth >= 80.dp -> SelectionCornerLarge
+            thumbnailWidth >= 65.dp -> SelectionCornerMedium
+            thumbnailWidth >= 52.dp -> SelectionCornerSmall
+            else -> SelectionCornerTiny
+        }
+    } else {
+        shape
+    }
+
+    val checkSize = when {
+        thumbnailWidth >= 80.dp -> 24.dp
+        thumbnailWidth >= 65.dp -> 20.dp
+        thumbnailWidth >= 52.dp -> 17.dp
+        else -> 14.dp
+    }
+    val checkPadding = when {
+        thumbnailWidth >= 80.dp -> 8.dp
+        thumbnailWidth >= 65.dp -> 5.dp
+        thumbnailWidth >= 52.dp -> 4.dp
+        else -> 3.dp
+    }
+    val overlayPadding = when {
+        thumbnailWidth >= 80.dp -> 6.dp
+        thumbnailWidth >= 65.dp -> 5.dp
+        thumbnailWidth >= 52.dp -> 4.dp
+        else -> 3.dp
+    }
+
+    val bucketPx = remember(thumbnailQuality, thumbnailWidth, density) {
+        val tilePx = (thumbnailWidth.value * density).toInt().coerceAtLeast(96)
+        val raw = when (thumbnailQuality) {
+            "High" -> (tilePx * 1.5f).toInt().coerceIn(256, 512)
+            "Standard" -> tilePx.coerceIn(192, 384)
+            else -> tilePx.coerceIn(192, 448)
+        }
+        bucketThumbnailPx(raw)
+    }
+
+    val isSecure = item.uri.scheme == "secure"
+    val useMediaStoreThumbnail = !isSecure && item.uri.scheme == "content"
+    val cacheKey = remember(item.id, item.size, bucketPx, isSecure) {
+        if (isSecure) {
+            "secure_${com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionEpoch()}_${item.uri}_${item.size}_${bucketPx}"
+        } else {
+            "${item.uri}_${item.size}_${bucketPx}_thumb_v3"
+        }
+    }
+
+    val thumbnailModel = remember(item.uri, item.isVideo, useMediaStoreThumbnail) {
+        if (useMediaStoreThumbnail) {
+            MediaThumbnailRequest(item.uri, item.isVideo)
+        } else {
+            item.uri
+        }
+    }
+
+    val imageRequest = remember(thumbnailModel, bucketPx, cacheKey, isSecure, context) {
+        ImageRequest.Builder(context)
+            .data(thumbnailModel)
+            .size(Size(bucketPx, bucketPx))
+            .apply {
+                if (isSecure) {
+                    memoryCachePolicy(CachePolicy.ENABLED)
+                    memoryCacheKey(cacheKey)
+                    diskCachePolicy(CachePolicy.DISABLED)
+                    networkCachePolicy(CachePolicy.DISABLED)
+                } else {
+                    ThumbnailMemoryKeyRegistry.put(item.id, cacheKey)
+                    memoryCacheKey(cacheKey)
+                    diskCacheKey(cacheKey)
+                }
+            }
+            .build()
+    }
+
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
+    val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
+
+    Box(
         modifier = modifier
-            .bounceScale()
             .aspectRatio(1f)
+            .then(
+                if (isSelected) {
+                    Modifier.background(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), shape = shape)
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        // Derive border width from thumbnail size:
-        // 3-col (≥80dp) → 16dp | 4-col (≥65dp) → 11dp | 6-col (≥52dp) → 8dp | 9-col (<52dp) → 5dp
-        val targetBorderWidth = when {
-            !isSelected -> 0.dp
-            maxWidth >= 80.dp -> 16.dp
-            maxWidth >= 65.dp -> 11.dp
-            maxWidth >= 52.dp -> 8.dp
-            else -> 5.dp
-        }
-        // Corner radius for the inner image also scales with size
-        val innerCornerRadius = when {
-            maxWidth >= 80.dp -> 24.dp
-            maxWidth >= 65.dp -> 16.dp
-            maxWidth >= 52.dp -> 12.dp
-            else -> 8.dp
-        }
-
-        // Different animation for selection vs deselection for better visibility
-        val borderWidthRaw by animateDpAsState(
-            targetValue = targetBorderWidth,
-            animationSpec = if (isSelected) {
-                spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            } else {
-                tween(
-                    durationMillis = 350,
-                    easing = FastOutSlowInEasing
-                )
-            },
-            label = "borderWidth"
-        )
-
-        // CRITICAL: Clamp to 0dp minimum to prevent negative border width
-        val borderWidth = borderWidthRaw.coerceAtLeast(0.dp)
-
-        val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
-
-        // Use scaled corner radius for inner shape when selected
-        val innerShape = if (isSelected) RoundedCornerShape(innerCornerRadius) else shape
-
-        // Staggered load animation
-        var isLoaded by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            isLoaded = true
-        }
-
-        val entryAlpha by animateFloatAsState(
-            targetValue = if (isLoaded) 1f else 0f,
-            animationSpec = tween(durationMillis = 300, easing = LinearOutSlowInEasing),
-            label = "entryAlpha"
-        )
-
-        val entryOffsetY by animateDpAsState(
-            targetValue = if (isLoaded) 0.dp else 16.dp,
-            animationSpec = spring(
-                dampingRatio = 0.8f,
-                stiffness = Spring.StiffnessLow
-            ),
-            label = "entryOffsetY"
-        )
-
-        // Capture maxWidth before entering the inner Box (BoxWithConstraintsScope only, not BoxScope)
-        val thumbnailWidth = maxWidth
-        val isSmall = thumbnailWidth < 80.dp
-        // Precompute checkmark size/padding here while still in BoxWithConstraintsScope
-        val checkSize = when {
-            thumbnailWidth >= 80.dp -> 24.dp
-            thumbnailWidth >= 65.dp -> 20.dp
-            thumbnailWidth >= 52.dp -> 17.dp
-            else -> 14.dp
-        }
-        val checkPadding = when {
-            thumbnailWidth >= 80.dp -> 8.dp
-            thumbnailWidth >= 65.dp -> 5.dp
-            thumbnailWidth >= 52.dp -> 4.dp
-            else -> 3.dp
-        }
+        var isVideoRendered by remember(isPlaying, item.id) { mutableStateOf(false) }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = entryAlpha
-                    translationY = entryOffsetY.toPx()
+                    scaleX = selectionScale
+                    scaleY = selectionScale
                 }
-                .then(
-                    if (borderWidth > 0.dp) {
-                        Modifier.background(color = borderColor, shape = shape)
-                    } else Modifier
+                .then(if (isSelectionMode && !isSelected) Modifier.alpha(0.6f) else Modifier)
+                .clip(innerShape)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
                 )
         ) {
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val density = androidx.compose.ui.platform.LocalDensity.current.density
-        
-        // Calculate target thumbnail size based on quality setting
-        val targetSize = remember(thumbnailQuality, density) {
-            when (thumbnailQuality) {
-                "High" -> coil.size.Size.ORIGINAL  // Full resolution, highest quality
-                "Standard" -> coil.size.Size(512, 512)  // 512x512 balanced quality
-                "Automatic" -> {
-                    // Auto mode: choose based on device capabilities
-                    val memoryClass = getCachedMemoryClassMb(context)
-                    
-                    // High-end: 512MB+ RAM and high density (xxhdpi+)
-                    // Mid-range: Use standard 512x512
-                    // Low-end: Use smaller 384x384
-                    when {
-                        memoryClass >= 512 && density >= 3.0f -> coil.size.Size(768, 768)
-                        memoryClass >= 256 -> coil.size.Size(512, 512)
-                        else -> coil.size.Size(384, 384)
-                    }
-                }
-                else -> coil.size.Size(512, 512)  // Default to Standard
-            }
-        }
-        
-        val viewConfiguration = androidx.compose.ui.platform.LocalViewConfiguration.current
-        var downTime by remember { mutableLongStateOf(0L) }
-        
-        val clickModifier = Modifier
-            .fillMaxSize()
-            .padding(borderWidth)
-            .then(if (isSelectionMode && !isSelected) Modifier.alpha(0.6f) else Modifier)
-            .clip(innerShape)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    downTime = System.currentTimeMillis()
-                }
-            }
-            .combinedClickable(
-                onClick = {
-                    if (downTime == 0L || System.currentTimeMillis() - downTime < viewConfiguration.longPressTimeoutMillis + 100L) {
-                        downTime = 0L
-                        onClick()
-                    } else {
-                        downTime = 0L
-                    }
-                },
-                onLongClick = {
-                    downTime = 0L
-                    onLongClick?.invoke()
-                }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = item.displayName,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (isVideoRendered) 0f else 1f },
+                contentScale = ContentScale.Crop,
+                placeholder = placeholderPainter,
+                error = placeholderPainter,
+                fallback = placeholderPainter
             )
 
-        val isAndroidQOrAbove = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
-        val isSecure = item.uri.scheme == "secure"
-
-        val thumbnailModel = remember(item.uri, item.isVideo, isAndroidQOrAbove, isSecure) {
-            if (isAndroidQOrAbove && !isSecure && item.isVideo) {
-                com.prantiux.pixelgallery.image.MediaThumbnailRequest(item.uri, item.isVideo)
-            } else {
-                item.uri
-            }
-        }
-
-        // Video thumbnails use OS MediaStore loadThumbnail; image thumbnails decode via Coil's EXIF-aware URI pipeline
-        // so EXIF orientation/flip flags (e.g. front-camera FLIP_HORIZONTAL) are always respected.
-        val imageRequest = remember(thumbnailModel, targetSize, context, item.size, isSecure) {
-            coil.request.ImageRequest.Builder(context)
-                .data(thumbnailModel)
-                .size(targetSize)
-                .apply {
-                    if (isSecure) {
-                        memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                        diskCachePolicy(coil.request.CachePolicy.DISABLED)
-                        networkCachePolicy(coil.request.CachePolicy.DISABLED)
-                    } else {
-                        memoryCacheKey("${item.uri}_${item.size}_thumb_v2")
-                        diskCacheKey("${item.uri}_${item.size}_thumb_v2")
-                    }
-                }
-                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565) // 16-bit RGB cuts memory by 50%
-                .crossfade(150)
-                .build()
-        }
-
-        val imageModifier = clickModifier
-        val placeholderColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
-        val placeholderPainter = remember(placeholderColor) { androidx.compose.ui.graphics.painter.ColorPainter(placeholderColor) }
-
-        // Track when video has actually rendered pixels to crossfade the thumbnail
-        var isVideoRendered by remember(isPlaying) { mutableStateOf(false) }
-        val thumbnailAlpha by animateFloatAsState(
-            targetValue = if (isVideoRendered) 0f else 1f,
-            animationSpec = tween(300)
-        )
-
-        Box(modifier = imageModifier) {
-            // Only draw thumbnail if it hasn't fully faded out
-            if (thumbnailAlpha > 0f) {
-                AsyncImage(
-                    model = imageRequest,
-                    contentDescription = item.displayName,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { alpha = thumbnailAlpha },
-                    contentScale = ContentScale.Crop,
-                    placeholder = placeholderPainter,
-                    error = placeholderPainter,
-                    fallback = placeholderPainter
-                )
-            }
-
-            // Auto-playing video layer
             if (isPlaying && item.isVideo) {
-                val exoPlayer = remember(item.uri) {
-                    val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
-                        parameters = buildUponParameters()
-                            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, true)
-                            .setMaxVideoSize(720, 720)
-                            .build()
-                    }
-                    val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(1000, 2500, 400, 800)
-                        .setTargetBufferBytes(2 * 1024 * 1024)
-                        .setPrioritizeTimeOverSizeThresholds(false)
-                        .build()
-                    ExoPlayer.Builder(context)
-                        .setTrackSelector(trackSelector)
-                        .setLoadControl(loadControl)
-                        .build()
-                        .apply {
-                            volume = 0f
-                            repeatMode = Player.REPEAT_MODE_OFF
-                            setMediaItem(ExoMediaItem.fromUri(item.uri))
-                            prepare()
-                            playWhenReady = true
-                        }
-                }
-
                 var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
-                val updateMatrix = {
+                DisposableEffect(item.uri, textureViewRef) {
                     val tv = textureViewRef
-                    val videoSize = exoPlayer.videoSize
-                    val format = exoPlayer.videoFormat
-                    val dispW: Float
-                    val dispH: Float
-                    when {
-                        videoSize.width > 0 && videoSize.height > 0 -> {
-                            dispW = videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio
-                            dispH = videoSize.height.toFloat()
-                        }
-                        format != null && format.width > 0 && format.height > 0 -> {
-                            val swap = (format.rotationDegrees % 180) != 0
-                            dispW = (if (swap) format.height else format.width).toFloat()
-                            dispH = (if (swap) format.width else format.height).toFloat()
-                        }
-                        else -> {
-                            dispW = 0f
-                            dispH = 0f
-                        }
+                    if (tv != null) {
+                        GridVideoPlayerPool.attachAndPlay(
+                            context = context,
+                            uri = item.uri,
+                            textureView = tv,
+                            onFirstFrame = { isVideoRendered = true },
+                            onPlaybackEnded = { onVideoPlaybackComplete?.invoke() }
+                        )
                     }
-                    if (tv != null && dispW > 0f && dispH > 0f) {
-                        val viewWidth = tv.width.toFloat()
-                        val viewHeight = tv.height.toFloat()
-                        if (viewWidth > 0f && viewHeight > 0f) {
-                            val matrix = android.graphics.Matrix()
-                            val viewRatio = viewWidth / viewHeight
-                            val videoRatio = dispW / dispH
-                            val scaleX: Float
-                            val scaleY: Float
-                            if (videoRatio > viewRatio) {
-                                scaleX = videoRatio / viewRatio
-                                scaleY = 1f
-                            } else {
-                                scaleX = 1f
-                                scaleY = viewRatio / videoRatio
-                            }
-                            matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
-                            tv.setTransform(matrix)
-                        }
-                    }
-                }
-
-                DisposableEffect(exoPlayer) {
-                    val listener = object : Player.Listener {
-                        override fun onRenderedFirstFrame() {
-                            isVideoRendered = true
-                            updateMatrix()
-                        }
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            if (playbackState == Player.STATE_ENDED) {
-                                onVideoPlaybackComplete?.invoke()
-                            }
-                        }
-                        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                            updateMatrix()
-                        }
-                    }
-                    exoPlayer.addListener(listener)
                     onDispose {
-                        exoPlayer.removeListener(listener)
-                        exoPlayer.stop()
-                        exoPlayer.clearVideoTextureView(textureViewRef)
-                        exoPlayer.release()
-                        textureViewRef = null
+                        isVideoRendered = false
+                        GridVideoPlayerPool.detach(tv)
                     }
                 }
 
@@ -396,15 +291,11 @@ fun MediaThumbnail(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             clipToOutline = true
-                            exoPlayer.setVideoTextureView(this)
                             textureViewRef = this
-                            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                                updateMatrix()
-                            }
                         }
                     },
                     onRelease = { tv ->
-                        exoPlayer.clearVideoTextureView(tv)
+                        GridVideoPlayerPool.detach(tv)
                         if (textureViewRef === tv) {
                             textureViewRef = null
                         }
@@ -413,15 +304,9 @@ fun MediaThumbnail(
                 )
             }
         }
-        
-        val overlayPadding = when {
-            thumbnailWidth >= 80.dp -> 6.dp
-            thumbnailWidth >= 65.dp -> 5.dp
-            thumbnailWidth >= 52.dp -> 4.dp
-            else -> 3.dp
-        }
 
-        // Video duration pill (canonical implementation)
+        val badgeInset = if (isSelected) overlayPadding + 6.dp else overlayPadding
+
         if (item.isVideo && badgeEnabled) {
             VideoDurationPill(
                 duration = item.duration,
@@ -429,28 +314,27 @@ fun MediaThumbnail(
                 thumbnailWidth = thumbnailWidth,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(if (isSelected) borderWidth + overlayPadding else overlayPadding)
+                    .padding(badgeInset)
             )
         }
 
-        // Format / Pixel capability badge (RAW, BURST, 4K) — exclude Motion pill from thumbnails
-        val quickBadges = remember(item.id, item.displayName, item.mimeType, item.width, item.height, item.isVideo) {
-            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.detectQuickBadges(item)
-        }
-        val compactBadgeLabel = when {
-            quickBadges.isRaw -> "RAW"
-            quickBadges.isBurst -> "BURST"
-            quickBadges.is4k -> "4K"
-            else -> null
+        val compactBadgeLabel = remember(item.id, item.mimeType, item.width, item.height, item.isVideo) {
+            val quickBadges = MediaCapabilitiesDetector.detectQuickBadges(item)
+            when {
+                quickBadges.isRaw -> "RAW"
+                quickBadges.isBurst -> "BURST"
+                quickBadges.is4k -> "4K"
+                else -> null
+            }
         }
         if (compactBadgeLabel != null && badgeEnabled && !isSelectionMode && thumbnailWidth >= 68.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(if (isSelected) borderWidth + overlayPadding else overlayPadding)
+                    .padding(badgeInset)
                     .background(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(50)
+                        color = PillBackgroundColor,
+                        shape = PillShape50
                     )
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
@@ -467,17 +351,15 @@ fun MediaThumbnail(
                 )
             }
         }
-        
-        // Favorite star badge (canonical implementation)
+
         if (item.isFavorite && showFavorite && !isSelectionMode) {
             FavoriteStarBadge(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(if (isSelected) borderWidth + overlayPadding else overlayPadding)
+                    .padding(badgeInset)
             )
         }
-        
-        // Selection indicator (canonical implementation)
+
         if (isSelectionMode) {
             SelectionCheckmark(
                 isSelected = isSelected,
@@ -487,22 +369,18 @@ fun MediaThumbnail(
                     .padding(checkPadding)
             )
         }
-    } // close inner Box
-    } // close outer BoxWithConstraints
+    }
 }
 
 /**
  * Video Duration Pill - Canonical Implementation
- * 
- * ❌ DO NOT create custom duration pills
- * ✅ ALWAYS use this component for video indicators
  */
 @Composable
 fun VideoDurationPill(
     duration: Long,
     modifier: Modifier = Modifier,
     badgeType: String = "Duration with icon",
-    thumbnailWidth: androidx.compose.ui.unit.Dp = 100.dp
+    thumbnailWidth: Dp = 100.dp
 ) {
     val paddingHorizontal = when {
         thumbnailWidth >= 100.dp -> 6.dp
@@ -531,12 +409,12 @@ fun VideoDurationPill(
         thumbnailWidth >= 52.dp -> 7.sp
         else -> 6.sp
     }
-    val spacing = 1.dp
+    val formattedDuration = remember(duration) { formatDuration(duration) }
 
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing)
+        horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         when (badgeType) {
             "Duration with icon" -> {
@@ -554,21 +432,12 @@ fun VideoDurationPill(
                     thumbnailWidth >= 52.dp -> 15.dp
                     else -> 13.dp
                 }
-                
-                // Left half: Icon
+
                 Box(
                     modifier = Modifier
                         .height(pillHeight)
                         .width(iconPillWidth)
-                        .background(
-                            color = Color.Black.copy(alpha = 0.65f),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(
-                                topStartPercent = 50, 
-                                bottomStartPercent = 50, 
-                                topEndPercent = 15, 
-                                bottomEndPercent = 15
-                            )
-                        ),
+                        .background(color = PillBackgroundColor, shape = DurationIconPillShape),
                     contentAlignment = Alignment.Center
                 ) {
                     FontIcon(
@@ -579,25 +448,16 @@ fun VideoDurationPill(
                         filled = true
                     )
                 }
-                
-                // Right half: Duration
+
                 Box(
                     modifier = Modifier
                         .height(pillHeight)
-                        .background(
-                            color = Color.Black.copy(alpha = 0.65f), // Match icon transparency
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(
-                                topStartPercent = 15, 
-                                bottomStartPercent = 15, 
-                                topEndPercent = 50, 
-                                bottomEndPercent = 50
-                            )
-                        )
-                        .padding(horizontal = paddingHorizontal + 1.dp), 
+                        .background(color = PillBackgroundColor, shape = DurationTextPillShape)
+                        .padding(horizontal = paddingHorizontal + 1.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = formatDuration(duration),
+                        text = formattedDuration,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,
@@ -611,10 +471,7 @@ fun VideoDurationPill(
             "Icon only" -> {
                 Box(
                     modifier = Modifier
-                        .background(
-                            color = Color.Black.copy(alpha = 0.65f),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
-                        )
+                        .background(color = PillBackgroundColor, shape = PillShape50)
                         .padding(horizontal = paddingHorizontal, vertical = paddingVertical),
                     contentAlignment = Alignment.Center
                 ) {
@@ -630,15 +487,12 @@ fun VideoDurationPill(
             "Duration only" -> {
                 Box(
                     modifier = Modifier
-                        .background(
-                            color = Color.Black.copy(alpha = 0.65f),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
-                        )
+                        .background(color = PillBackgroundColor, shape = PillShape50)
                         .padding(horizontal = paddingHorizontal, vertical = paddingVertical),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = formatDuration(duration),
+                        text = formattedDuration,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,
@@ -653,12 +507,6 @@ fun VideoDurationPill(
     }
 }
 
-/**
- * Favorite Star Badge - Canonical Implementation
- * 
- * ❌ DO NOT create custom favorite badges
- * ✅ ALWAYS use this component for favorite indicators
- */
 @Composable
 fun FavoriteStarBadge(
     modifier: Modifier = Modifier
@@ -673,17 +521,11 @@ fun FavoriteStarBadge(
     )
 }
 
-/**
- * Selection Checkmark - Canonical Implementation
- * 
- * ❌ DO NOT create custom selection indicators
- * ✅ ALWAYS use this component for selection UI
- */
 @Composable
 fun SelectionCheckmark(
     isSelected: Boolean,
     modifier: Modifier = Modifier,
-    size: androidx.compose.ui.unit.Dp = 24.dp
+    size: Dp = 24.dp
 ) {
     val iconSize = (size.value * 0.65f).sp
     Box(
@@ -713,17 +555,23 @@ fun SelectionCheckmark(
 }
 
 /**
- * Duration Formatter - Canonical Implementation
- * 
- * Formats milliseconds to HH:MM:SS or MM:SS
+ * Duration Formatter - allocation-light formatting for HH:MM:SS or MM:SS.
  */
 fun formatDuration(durationMs: Long): String {
-    val seconds = (durationMs / 1000) % 60
-    val minutes = (durationMs / (1000 * 60)) % 60
-    val hours = durationMs / (1000 * 60 * 60)
-    
-    return when {
-        hours > 0 -> String.format("%d:%02d:%02d", hours, minutes, seconds)
-        else -> String.format("%d:%02d", minutes, seconds)
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val seconds = totalSeconds % 60L
+    val minutes = (totalSeconds / 60L) % 60L
+    val hours = totalSeconds / 3600L
+
+    return buildString(8) {
+        if (hours > 0L) {
+            append(hours)
+            append(':')
+            if (minutes < 10L) append('0')
+        }
+        append(minutes)
+        append(':')
+        if (seconds < 10L) append('0')
+        append(seconds)
     }
 }

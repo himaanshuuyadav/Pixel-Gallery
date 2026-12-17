@@ -53,9 +53,28 @@ fun AdjustScrubber(
     var currentAdjustment by remember(defaultAdjustment) {
         mutableStateOf(defaultAdjustment)
     }
-    var currentValue by rememberSaveable(currentAdjustment, appliedAdjustments) {
+    var currentValue by remember(defaultAdjustment) {
         mutableFloatStateOf(currentAdjustment.value)
     }
+    val isRotate = adjustment == VariableFilterTypes.Rotate
+    val isSharpness = adjustment == VariableFilterTypes.Sharpen
+    val toScrubberValue: (Float) -> Float = { raw ->
+        when {
+            isRotate -> raw
+            isSharpness -> ((raw - defaultAdjustment.minValue) / (defaultAdjustment.maxValue - defaultAdjustment.minValue)) * 100f
+            else -> raw * 100f
+        }
+    }
+    val fromScrubberValue: (Float) -> Float = { scrubbed ->
+        when {
+            isRotate -> scrubbed
+            isSharpness -> defaultAdjustment.minValue + (scrubbed / 100f) * (defaultAdjustment.maxValue - defaultAdjustment.minValue)
+            else -> scrubbed / 100f
+        }
+    }
+    val scrubberMin = toScrubberValue(defaultAdjustment.minValue)
+    val scrubberMax = toScrubberValue(defaultAdjustment.maxValue)
+    val scrubberDefault = toScrubberValue(defaultAdjustment.defaultValue)
     val handleCancel = {
         val applied = appliedAdjustments.findLast {
             it.name.equals(adjustment.name, ignoreCase = true)
@@ -85,15 +104,18 @@ fun AdjustScrubber(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             VerticalScrubber(
-                minValue = defaultAdjustment.minValue * 100f,
-                maxValue = defaultAdjustment.maxValue * 100f,
-                defaultValue = defaultAdjustment.defaultValue * 100f,
+                minValue = scrubberMin,
+                maxValue = scrubberMax,
+                defaultValue = scrubberDefault,
                 allowNegative = defaultAdjustment.minValue < 0f,
-                currentValue = currentValue * 100f,
-                displayValue = { displayValue(it / 100f) },
+                currentValue = toScrubberValue(currentValue),
+                displayValue = { scrubbed ->
+                    if (isSharpness) "${scrubbed.roundToInt()}" else displayValue(fromScrubberValue(scrubbed))
+                },
                 onValueChanged = { _, newValue ->
-                    currentValue = newValue / 100f
-                    currentAdjustment = adjustment.createFilter(newValue / 100f)
+                    val resolved = fromScrubberValue(newValue)
+                    currentValue = resolved
+                    currentAdjustment = adjustment.createFilter(resolved)
                     onAdjustmentPreview(currentAdjustment)
                 }
             )
@@ -148,12 +170,14 @@ fun AdjustScrubber(
                 modifier = Modifier,
                 sharedTransitionKey = adjustment.name,
                 icon = adjustment.icon,
-                minValue = defaultAdjustment.minValue * 100f,
-                maxValue = defaultAdjustment.maxValue * 100f,
-                defaultValue = defaultAdjustment.defaultValue * 100f,
+                minValue = scrubberMin,
+                maxValue = scrubberMax,
+                defaultValue = scrubberDefault,
                 allowNegative = defaultAdjustment.minValue < 0f,
-                currentValue = currentValue * 100f,
-                displayValue = { displayValue(it / 100f) },
+                currentValue = toScrubberValue(currentValue),
+                displayValue = { scrubbed ->
+                    if (isSharpness) "${scrubbed.roundToInt()}" else displayValue(fromScrubberValue(scrubbed))
+                },
                 onReset = {
                     val defaultVal = defaultAdjustment.defaultValue
                     currentValue = defaultVal
@@ -161,8 +185,9 @@ fun AdjustScrubber(
                     onAdjustmentPreview(currentAdjustment)
                 },
                 onValueChanged = { _, newValue ->
-                    currentValue = newValue / 100f
-                    currentAdjustment = adjustment.createFilter(newValue / 100f)
+                    val resolved = fromScrubberValue(newValue)
+                    currentValue = resolved
+                    currentAdjustment = adjustment.createFilter(resolved)
                     onAdjustmentPreview(currentAdjustment)
                 }
             )

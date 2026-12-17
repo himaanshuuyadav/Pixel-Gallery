@@ -60,10 +60,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.*
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.boundsInRoot
+import android.view.LayoutInflater
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -120,7 +120,7 @@ enum class SeekIndicatorState {
 
 class MorphPolygonShape(
     private val morph: Morph,
-    private val progress: Float,
+    private val progressProvider: () -> Float,
     private val rotationDegrees: Float = 0f
 ) : Shape {
     private val matrix = android.graphics.Matrix()
@@ -131,7 +131,7 @@ class MorphPolygonShape(
         density: Density
     ): Outline {
         val composePath = androidx.compose.ui.graphics.Path()
-        morph.toPath(progress, composePath)
+        morph.toPath(progressProvider().coerceIn(0f, 1f), composePath)
         val androidPath = composePath.asAndroidPath()
 
         val bounds = android.graphics.RectF()
@@ -168,7 +168,7 @@ class MorphPolygonShape(
 object OverlayConstants {
     const val MIN_ZOOM_SCALE = 1f
     const val MAX_ZOOM_SCALE = 5f
-    const val VERTICAL_CLOSE_THRESHOLD_PX = 150f
+    const val VERTICAL_CLOSE_THRESHOLD_PX = 200f
 }
 
 private fun buildOverlayImageRequest(
@@ -188,10 +188,19 @@ private fun buildOverlayImageRequest(
                 diskCachePolicy(coil.request.CachePolicy.DISABLED)
                 networkCachePolicy(coil.request.CachePolicy.DISABLED)
             } else {
-                memoryCacheKey("${item.uri}_${item.size}_full")
-                diskCacheKey("${item.uri}_${item.size}_full")
+                if (item.isVideo) {
+                    val videoKey = "${item.uri}_${item.size}_video_thumb_${size.width}_${size.height}"
+                    memoryCacheKey(videoKey)
+                    diskCacheKey(videoKey)
+                } else {
+                    memoryCacheKey("${item.uri}_${item.size}_full")
+                    diskCacheKey("${item.uri}_${item.size}_full")
+                    bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                }
                 if (useThumbPlaceholder) {
-                    placeholderMemoryCacheKey("${item.uri}_${item.size}_thumb")
+                    val thumbKey = com.prantiux.pixelgallery.ui.components.ThumbnailMemoryKeyRegistry.get(item.id)
+                        ?: "${item.uri}_${item.size}_thumb_v3"
+                    placeholderMemoryCacheKey(thumbKey)
                 }
             }
             if (crossfade) {
@@ -477,6 +486,7 @@ private fun MediaOverlayImpl(
     // Video player state
     var exoPlayer: ExoPlayer? by remember { mutableStateOf(null) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isMotionPlaying by remember { mutableStateOf(false) }
     var showVideoExternalEditors by remember { mutableStateOf(false) }
     
     val haptic = LocalHapticFeedback.current
@@ -541,9 +551,9 @@ private fun MediaOverlayImpl(
         )
     }
 
-    SideEffect {
+    LaunchedEffect(view, isDismissing, showBars, isDetailsOpen, isDarkTheme) {
         val window = (view.context as? Activity)?.window
-            ?: return@SideEffect
+            ?: return@LaunchedEffect
         if (isDismissing) {
             windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
             windowInsetsController.isAppearanceLightStatusBars = !isDarkTheme
@@ -568,7 +578,9 @@ private fun MediaOverlayImpl(
     }
 
     DisposableEffect(Unit) {
+        com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(true)
         onDispose {
+            com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(false)
             windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -639,8 +651,13 @@ private fun MediaOverlayImpl(
             .setBufferDurationsMs(3000, 12000, 1000, 2000)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
+        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
         val player = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
             .build()
             .apply {
                 setSeekParameters(SeekParameters.EXACT)
@@ -652,7 +669,7 @@ private fun MediaOverlayImpl(
                 addListener(object : androidx.media3.common.Player.Listener {
                     override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                         videoIntrinsicSize = androidx.compose.ui.geometry.Size(
-                            videoSize.width.toFloat(),
+                            videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio,
                             videoSize.height.toFloat()
                         )
                     }
@@ -675,6 +692,20 @@ private fun MediaOverlayImpl(
             }
         exoPlayer = player
         onDispose {
+            val savedUri = lastLoadedVideoUri
+            val savedIsSecure = lastLoadedVideoIsSecure
+            val shouldSave = resumePlayback
+            val pos = player.currentPosition
+            val dur = player.duration
+            if (savedUri != null && !savedIsSecure && shouldSave) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable).launch {
+                    if (pos > 2000L && dur > 0L && pos < dur - 3000L) {
+                        videoPositionDataStore.savePosition(savedUri.toString(), pos)
+                    } else if (dur > 0L && pos >= dur - 3000L) {
+                        videoPositionDataStore.clearPosition(savedUri.toString())
+                    }
+                }
+            }
             player.release()
             exoPlayer = null
             secureRepository.clearTempPlaybackCache()
@@ -687,6 +718,7 @@ private fun MediaOverlayImpl(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
                 exoPlayer?.pause()
                 isPlaying = false
+                isMotionPlaying = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -877,9 +909,6 @@ private fun MediaOverlayImpl(
     }
 
     val preloadNeighbors: (Int) -> Unit = preload@{ index ->
-        if (mediaItems.getOrNull(index)?.isVideo == true) {
-            return@preload
-        }
         val prevIndex = index - 1
         val nextIndex = index + 1
 
@@ -893,8 +922,8 @@ private fun MediaOverlayImpl(
         }
     }
 
-    // Initialize state when overlay opens
-    LaunchedEffect(overlayState.isVisible) {
+    // Initialize state when overlay opens or target item changes
+    LaunchedEffect(overlayState.isVisible, overlayState.selectedItemId, overlayState.mediaType) {
         if (overlayState.isVisible) {
             hasResolvedInitialIndex = false
             isDismissing = false
@@ -905,6 +934,8 @@ private fun MediaOverlayImpl(
             scale = OverlayConstants.MIN_ZOOM_SCALE
             offsetX = 0f
             offsetY = 0f
+            isZoomed = false
+            resetZoomTrigger++
             gestureMode = GestureMode.NONE
             horizontalOffset.snapTo(0f)
             verticalOffset.snapTo(0f)
@@ -968,10 +999,10 @@ private fun MediaOverlayImpl(
     var currentCapabilities by remember {
         mutableStateOf<com.prantiux.pixelgallery.media.PhotoCapabilities?>(null)
     }
-    var isMotionPlaying by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentItem?.id, isSecureMode) {
         isMotionPlaying = false
+        currentCapabilities = null
         val item = currentItem
         currentCapabilities = if (item != null && !isSecureMode) {
             com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
@@ -996,7 +1027,14 @@ private fun MediaOverlayImpl(
     }
     
     var onAnimateToNextPage: (suspend () -> Unit)? by remember { mutableStateOf(null) }
-    
+
+    val beginFrozenRemoval: (Long) -> Unit = { itemId ->
+        frozenMediaItems.clear()
+        frozenMediaItems.addAll(mediaItems)
+        isDeleting = true
+        deletingItemId = itemId
+    }
+
     val confirmRestoreItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
             scope.launch {
@@ -1005,9 +1043,8 @@ private fun MediaOverlayImpl(
                 isRestoreConfirmation = false
                 kotlinx.coroutines.delay(350)
 
-                // 2. Smoothly shrink image
-                isDeleting = true
-                deletingItemId = item.id
+                // 2. Smoothly shrink image using frozen list snapshot
+                beginFrozenRemoval(item.id)
                 kotlinx.coroutines.delay(320)
 
                 // 3. Smoothly swipe to next image
@@ -1020,10 +1057,11 @@ private fun MediaOverlayImpl(
                 val onComplete: (Boolean) -> Unit = { success ->
                     try {
                         scope.launch {
+                            val hadSingleItem = mediaItems.size <= 1
                             isDeleting = false
                             deletingItemId = null
 
-                            if (success && mediaItems.size <= 1) {
+                            if (success && hadSingleItem) {
                                 onDismiss()
                             }
                             viewModel.exitTrashSelectionMode()
@@ -1047,11 +1085,15 @@ private fun MediaOverlayImpl(
                 isRestoreConfirmation = false
                 kotlinx.coroutines.delay(250)
 
+                val preActionSnapshot = mediaItems.toList()
+                frozenMediaItems.clear()
+                frozenMediaItems.addAll(preActionSnapshot)
+                isDeleting = true
+
                 val onComplete: (Boolean) -> Unit = { success ->
                     try {
                         scope.launch {
                             if (success) {
-                                isDeleting = true
                                 deletingItemId = item.id
                                 kotlinx.coroutines.delay(300)
 
@@ -1060,10 +1102,11 @@ private fun MediaOverlayImpl(
                                     kotlinx.coroutines.delay(100)
                                 }
 
+                                val hadSingleItem = mediaItems.size <= 1
                                 isDeleting = false
                                 deletingItemId = null
 
-                                if (mediaItems.size <= 1) {
+                                if (hadSingleItem) {
                                     onDismiss()
                                 }
                             } else {
@@ -1089,10 +1132,13 @@ private fun MediaOverlayImpl(
     val deleteItem: () -> Unit = {
         mediaItems.getOrNull(currentIndex)?.let { item ->
             scope.launch {
+                val preActionSnapshot = mediaItems.toList()
                 val onComplete: (Boolean) -> Unit = { success ->
                     try {
                         if (success) {
                             scope.launch {
+                                frozenMediaItems.clear()
+                                frozenMediaItems.addAll(preActionSnapshot)
                                 isDeleting = true
                                 deletingItemId = item.id
                                 kotlinx.coroutines.delay(300)
@@ -1101,10 +1147,11 @@ private fun MediaOverlayImpl(
                                     onAnimateToNextPage?.invoke()
                                 }
 
+                                val hadSingleItem = mediaItems.size <= 1
                                 isDeleting = false
                                 deletingItemId = null
 
-                                if (mediaItems.size <= 1) {
+                                if (hadSingleItem) {
                                     onDismiss()
                                 }
                             }
@@ -1131,22 +1178,29 @@ private fun MediaOverlayImpl(
         if (isTrashMode) {
             mediaItems.getOrNull(currentIndex)?.let { item ->
                 scope.launch {
+                    val preActionSnapshot = mediaItems.toList()
+                    frozenMediaItems.clear()
+                    frozenMediaItems.addAll(preActionSnapshot)
+                    isDeleting = true
                     val onComplete: (Boolean) -> Unit = { success ->
                         if (success) {
                             scope.launch {
-                                isDeleting = true
                                 deletingItemId = item.id
                                 
                                 kotlinx.coroutines.delay(300)
                                 onAnimateToNextPage?.invoke()
                                 
+                                val hadSingleItem = mediaItems.size <= 1
                                 isDeleting = false
                                 deletingItemId = null
                                 
-                                if (mediaItems.size <= 1) {
+                                if (hadSingleItem) {
                                     onDismiss()
                                 }
                             }
+                        } else {
+                            isDeleting = false
+                            deletingItemId = null
                         }
                     }
                     viewModel.restoreFromTrash(context, item, onComplete = onComplete)
@@ -1284,13 +1338,24 @@ private fun MediaOverlayImpl(
     }
     
     val baseMorph = remember { Morph(MaterialShapes.Square, MaterialShapes.Arrow) }
-    // Assuming Arrow points UP, rotate -90 for left and 90 for right.
-    // If it points right natively, we will need to change this to 180 and 0.
-    val leftMorphShape = remember(morphProgress.value) { 
-        MorphPolygonShape(baseMorph, morphProgress.value, rotationDegrees = -90f) 
+    val leftMorphShape = remember {
+        MorphPolygonShape(baseMorph, { morphProgress.value }, rotationDegrees = -90f)
     }
-    val rightMorphShape = remember(morphProgress.value) { 
-        MorphPolygonShape(baseMorph, morphProgress.value, rotationDegrees = 90f) 
+    val rightMorphShape = remember {
+        MorphPolygonShape(baseMorph, { morphProgress.value }, rotationDegrees = 90f)
+    }
+
+    LaunchedEffect(showBars, showControls, isDetailsOpen, isDismissing) {
+        if (!showBars || !showControls || isDetailsOpen || isDismissing) {
+            topBarBounds = null
+            bottomBarBounds = null
+        }
+    }
+
+    LaunchedEffect(controlsVisible, currentItem?.isVideo) {
+        if (!controlsVisible || currentItem?.isVideo != true) {
+            videoControlsBounds = null
+        }
     }
 
     Box(
@@ -1343,9 +1408,12 @@ private fun MediaOverlayImpl(
         LaunchedEffect(pagerState.currentPage) {
             currentIndex = pagerState.currentPage
             currentlyViewedId = mediaItems.getOrNull(pagerState.currentPage)?.id
-            
-            // Sync with MediaViewModel
-            
+        }
+
+        LaunchedEffect(pagerState.currentPage, hasResolvedInitialIndex, overlayState.isVisible) {
+            if (overlayState.isVisible && hasResolvedInitialIndex) {
+                preloadNeighbors(pagerState.currentPage)
+            }
         }
 
         // Background scrim (drawn without triggering composition per drag frame)
@@ -1367,12 +1435,12 @@ private fun MediaOverlayImpl(
         androidx.compose.foundation.pager.HorizontalPager(
             state = pagerState,
             key = { index -> mediaItems.getOrNull(index)?.id ?: index },
-            userScrollEnabled = !showDeleteConfirmation,
+            userScrollEnabled = !showDeleteConfirmation && !isZoomed && !isDetailsOpen,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(imageZIndex.value)
                 .swipe(
-                    enabled = !isZoomed && !showDeleteConfirmation,
+                    enabled = !isZoomed && !showDeleteConfirmation && !isDetailsOpen && !isVideoFullscreen,
                     onDragStart = {
                         scope.launch {
                             detailsPanelProgress.stop()
@@ -1422,7 +1490,7 @@ private fun MediaOverlayImpl(
                             }
                             
                             if (verticalOffset.value > 0f) {
-                                if (velocity > 800f || verticalOffset.value > 200f) {
+                                if (velocity > 800f || verticalOffset.value > OverlayConstants.VERTICAL_CLOSE_THRESHOLD_PX) {
                                     isDismissing = true
                                     onDismiss()
                                 } else {
@@ -1582,10 +1650,15 @@ private fun MediaOverlayImpl(
                                         }
                                     )
                             ) {
-                                // Render thumbnail behind the video so it can gracefully scale/fade out during dismissal 
-                                // (since AndroidView with SurfaceView doesn't crossfade well in Compose)
+                                // Render thumbnail behind the video so it can gracefully scale/fade out during dismissal
+                                // (PlayerView uses TextureView so transforms and Compose clips compose smoothly)
                                 coil.compose.AsyncImage(
-                                    model = buildOverlayImageRequest(LocalContext.current, pageItem, coil.size.Size(720, 720)),
+                                    model = buildOverlayImageRequest(
+                                        context = context,
+                                        item = pageItem,
+                                        size = coil.size.Size(720, 720),
+                                        useThumbPlaceholder = true
+                                    ),
                                     contentDescription = null,
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit
@@ -1593,7 +1666,10 @@ private fun MediaOverlayImpl(
                                 
                                 AndroidView(
                                     factory = { ctx ->
-                                        androidx.media3.ui.PlayerView(ctx).apply {
+                                        (LayoutInflater.from(ctx).inflate(
+                                            com.prantiux.pixelgallery.R.layout.overlay_player_texture_view,
+                                            null
+                                        ) as androidx.media3.ui.PlayerView).apply {
                                             this.player = player
                                             useController = false
                                             controllerAutoShow = false
@@ -1613,98 +1689,85 @@ private fun MediaOverlayImpl(
                                         .alpha(if (isDismissing) 0f else 1f)
                                 )
                             
+                            val latestIsZoomed by rememberUpdatedState(isZoomed)
+                            val handleSeekDoubleTap: (SeekIndicatorState) -> Unit = { direction ->
+                                if (latestIsZoomed) {
+                                    scope.launch { videoZoomState.reset() }
+                                } else {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    seekJob?.cancel()
+                                    if (seekIndicatorState != direction) seekAmount = 0
+                                    seekIndicatorState = direction
+                                    if (direction == SeekIndicatorState.LEFT) {
+                                        seekAmount -= 10
+                                        val target = (player.currentPosition - 10000L).coerceAtLeast(0L)
+                                        player.seekTo(target)
+                                    } else {
+                                        seekAmount += 10
+                                        val maxPos = if (player.duration > 0L) player.duration else Long.MAX_VALUE
+                                        val target = (player.currentPosition + 10000L).coerceAtMost(maxPos)
+                                        player.seekTo(target)
+                                    }
+                                    seekJob = scope.launch {
+                                        kotlinx.coroutines.delay(600)
+                                        seekIndicatorState = null
+                                        seekAmount = 0
+                                    }
+                                }
+                            }
+                            val handleSeekTap: () -> Unit = {
+                                if (!isDetailsOpen) {
+                                    showBars = !showBars
+                                    if (showBars) {
+                                        lastInteractionTime = System.currentTimeMillis()
+                                    }
+                                    showControls = showBars
+                                }
+                            }
+
                             // Left Seek Zone
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .fillMaxWidth(0.3f)
                                     .align(Alignment.CenterStart)
-                                    .pointerInput(isZoomed) {
+                                    .pointerInput(player) {
                                         detectTapGestures(
-                                            onDoubleTap = {
-                                                if (isZoomed) {
-                                                    scope.launch { videoZoomState.reset() }
-                                                    return@detectTapGestures
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                seekJob?.cancel()
-                                                if (seekIndicatorState != SeekIndicatorState.LEFT) seekAmount = 0
-                                                seekIndicatorState = SeekIndicatorState.LEFT
-                                                seekAmount -= 10
-                                                val target = (player.currentPosition - 10000L).coerceAtLeast(0L)
-                                                player.seekTo(target)
-                                                seekJob = scope.launch {
-                                                    kotlinx.coroutines.delay(600)
-                                                    seekIndicatorState = null
-                                                    seekAmount = 0
-                                                }
-                                            },
-                                            onTap = {
-                                                if (!isDetailsOpen) {
-                                                    showBars = !showBars
-                                                    if (showBars) {
-                                                        lastInteractionTime = System.currentTimeMillis()
-                                                    }
-                                                    showControls = showBars
-                                                }
-                                            }
+                                            onDoubleTap = { handleSeekDoubleTap(SeekIndicatorState.LEFT) },
+                                            onTap = { handleSeekTap() }
                                         )
                                     }
                             )
-                            
+
                             // Right Seek Zone
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .fillMaxWidth(0.3f)
                                     .align(Alignment.CenterEnd)
-                                    .pointerInput(isZoomed) {
+                                    .pointerInput(player) {
                                         detectTapGestures(
-                                            onDoubleTap = {
-                                                if (isZoomed) {
-                                                    scope.launch { videoZoomState.reset() }
-                                                    return@detectTapGestures
-                                                }
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                seekJob?.cancel()
-                                                if (seekIndicatorState != SeekIndicatorState.RIGHT) seekAmount = 0
-                                                seekIndicatorState = SeekIndicatorState.RIGHT
-                                                seekAmount += 10
-                                                val maxPos = if (player.duration > 0L) player.duration else Long.MAX_VALUE
-                                                val target = (player.currentPosition + 10000L).coerceAtMost(maxPos)
-                                                player.seekTo(target)
-                                                seekJob = scope.launch {
-                                                    kotlinx.coroutines.delay(600)
-                                                    seekIndicatorState = null
-                                                    seekAmount = 0
-                                                }
-                                            },
-                                            onTap = {
-                                                if (!isDetailsOpen) {
-                                                    showBars = !showBars
-                                                    if (showBars) {
-                                                        lastInteractionTime = System.currentTimeMillis()
-                                                    }
-                                                    showControls = showBars
-                                                }
-                                            }
+                                            onDoubleTap = { handleSeekDoubleTap(SeekIndicatorState.RIGHT) },
+                                            onTap = { handleSeekTap() }
                                         )
                                     }
                             )
-                            
+
                             // Center area for 2x speed (long press)
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .fillMaxWidth(0.4f)
                                     .align(Alignment.Center)
-                                    .pointerInput(Unit) {
+                                    .pointerInput(player) {
                                         awaitEachGesture {
                                             awaitFirstDown(requireUnconsumed = false)
                                             if (player.isPlaying) {
                                                 var localHoldingFor2x = false
+                                                var barsWereVisibleOnHold = false
                                                 val holdJobLocal = scope.launch {
                                                     kotlinx.coroutines.delay(500)
+                                                    barsWereVisibleOnHold = showBars && showControls
                                                     localHoldingFor2x = true
                                                     isHoldingFor2x = true
                                                     player.setPlaybackSpeed(2f)
@@ -1713,12 +1776,17 @@ private fun MediaOverlayImpl(
                                                     var up = false
                                                     while (!up) {
                                                         val event = awaitPointerEvent()
-                                                        if (event.changes.any { it.positionChange().getDistance() > 10f }) {
+                                                        val multiTouch = event.changes.count { it.pressed } > 1
+                                                        if (multiTouch || event.changes.any { it.positionChange().getDistance() > 10f }) {
                                                             holdJobLocal.cancel()
                                                             if (localHoldingFor2x) {
                                                                 player.setPlaybackSpeed(1f)
                                                                 isHoldingFor2x = false
                                                                 localHoldingFor2x = false
+                                                                if (barsWereVisibleOnHold) {
+                                                                    showBars = true
+                                                                    showControls = true
+                                                                }
                                                             }
                                                         }
                                                         if (event.changes.none { it.pressed }) {
@@ -1730,6 +1798,10 @@ private fun MediaOverlayImpl(
                                                     if (localHoldingFor2x || isHoldingFor2x) {
                                                         player.setPlaybackSpeed(1f)
                                                         isHoldingFor2x = false
+                                                        if (localHoldingFor2x && barsWereVisibleOnHold) {
+                                                            showBars = true
+                                                            showControls = true
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2016,7 +2088,10 @@ unicode = FontIcons.FastForward,
                             }
                             AndroidView(
                                 factory = { ctx ->
-                                    PlayerView(ctx).apply {
+                                    (LayoutInflater.from(ctx).inflate(
+                                        com.prantiux.pixelgallery.R.layout.overlay_player_texture_view,
+                                        null
+                                    ) as PlayerView).apply {
                                         player = motionPlayer
                                         useController = false
                                         controllerAutoShow = false
@@ -2735,9 +2810,12 @@ unicode = FontIcons.FastForward,
                                                     indication = ripple(bounded = false, radius = 32.dp)
                                                 ) {
                                                     mediaItems.getOrNull(currentIndex)?.let { item ->
+                                                        val preActionSnapshot = mediaItems.toList()
                                                         viewModel.removeSingleFromSecureFolder(context, item) { success ->
                                                             if (success) {
                                                                 scope.launch {
+                                                                    frozenMediaItems.clear()
+                                                                    frozenMediaItems.addAll(preActionSnapshot)
                                                                     isDeleting = true
                                                                     deletingItemId = item.id
                                                                     kotlinx.coroutines.delay(300)
@@ -2745,9 +2823,10 @@ unicode = FontIcons.FastForward,
                                                                         onAnimateToNextPage?.invoke()
                                                                         kotlinx.coroutines.delay(100)
                                                                     }
+                                                                    val hadSingleItem = mediaItems.size <= 1
                                                                     isDeleting = false
                                                                     deletingItemId = null
-                                                                    if (mediaItems.size <= 1) {
+                                                                    if (hadSingleItem) {
                                                                         onDismiss()
                                                                     }
                                                                 }
@@ -3128,6 +3207,7 @@ unicode = FontIcons.FastForward,
                             exoPlayer = player,
                             mediaItem = currentItem,
                             isPlaying = isPlaying,
+                            canExportFrame = !isTrashMode && currentItem.uri.scheme != "secure",
                             bottomPadding = bottomBarHeightDp,
                             onPlayPauseClick = {
                                 if (player.isPlaying) {
@@ -3462,6 +3542,7 @@ unicode = FontIcons.FastForward,
                             canEdit = !isSecureMode && !isTrashMode,
                             canPerformExternalActions = !isSecureMode && !isTrashMode,
                             topExpansionFraction = effectiveExpansion,
+                            preloadedCapabilities = currentCapabilities,
                             onMetadataUpdated = {
                                 viewModel.syncMediaByIds(context, setOf(item.id))
                             },
@@ -3558,6 +3639,7 @@ private fun CustomVideoControls(
     exoPlayer: ExoPlayer,
     mediaItem: com.prantiux.pixelgallery.model.MediaItem?,
     isPlaying: Boolean,
+    canExportFrame: Boolean = true,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onPlayPauseClick: () -> Unit,
     onFullscreenChange: (Boolean) -> Unit,
@@ -3576,6 +3658,9 @@ private fun CustomVideoControls(
     // Shared scrub and position state between slider and time text
     val scrubPosition = remember { mutableStateOf<Long?>(null) }
     val currentPositionState = remember { mutableLongStateOf(exoPlayer.currentPosition.coerceAtLeast(0L)) }
+    val displaySecondsState = remember {
+        derivedStateOf { (scrubPosition.value ?: currentPositionState.longValue) / 1000L }
+    }
     
     // Continually check for end state and duration changes
     LaunchedEffect(Unit) {
@@ -3608,7 +3693,7 @@ private fun CustomVideoControls(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomPadding) // Positioned strictly above bottom bar
                 .onGloballyPositioned { coordinates ->
-                    onControlsBoundsChanged(coordinates.boundsInWindow())
+                    onControlsBoundsChanged(coordinates.boundsInRoot())
                 }
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -3685,9 +3770,8 @@ private fun CustomVideoControls(
                         modifier = Modifier.align(Alignment.Center)
                     ) {
                         VideoTime(
-                            duration = duration, 
-                            scrubPosition = scrubPosition, 
-                            currentPositionState = currentPositionState,
+                            duration = duration,
+                            displaySecondsState = displaySecondsState,
                             contentColor = controlsContentColor
                         )
                     }
@@ -3711,13 +3795,14 @@ private fun CustomVideoControls(
                         )
                         
                         val isSecureVideo = mediaItem?.uri?.scheme == "secure"
+                        val showFrameExport = canExportFrame && !isSecureVideo
                         Surface(
                             onClick = {
                                 isMuted = !isMuted
                                 exoPlayer.volume = if (isMuted) 0f else 1f
                             },
                             interactionSource = muteInteraction,
-                            shape = if (isSecureVideo) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
+                            shape = if (!showFrameExport) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
                             color = controlsPillColor,
                             modifier = Modifier
                                 .size(width = 44.dp, height = 36.dp)
@@ -3739,7 +3824,7 @@ private fun CustomVideoControls(
                             }
                         }
                         
-                        if (!isSecureVideo) {
+                        if (showFrameExport) {
                             // Frame Export button (right half of split pill)
                             val exportInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                             val isExportPressed by exportInteraction.collectIsPressedAsState()
@@ -3910,12 +3995,10 @@ private fun VideoSlider(
 @Composable
 private fun VideoTime(
     duration: Long,
-    scrubPosition: androidx.compose.runtime.MutableState<Long?>,
-    currentPositionState: androidx.compose.runtime.State<Long>,
+    displaySecondsState: androidx.compose.runtime.State<Long>,
     contentColor: Color = Color.White
 ) {
-    val displayPosition = scrubPosition.value ?: currentPositionState.value
-    val displaySeconds = displayPosition / 1000L
+    val displaySeconds = displaySecondsState.value
     val formattedPosition = remember(displaySeconds) { formatVideoTime(displaySeconds * 1000L) }
     val formattedDuration = remember(duration) { formatVideoTime(duration) }
 

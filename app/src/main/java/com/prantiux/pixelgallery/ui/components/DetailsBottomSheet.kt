@@ -31,6 +31,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,11 +76,28 @@ private enum class GpsEditorMode { KEEP, EDIT, REMOVE }
  * Can be used inside any container (modal sheet or inline surface).
  */
 @Composable
+private fun Modifier.bringIntoViewOnFocus(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    return this
+        .bringIntoViewRequester(requester)
+        .onFocusEvent { state ->
+            if (state.isFocused) {
+                scope.launch {
+                    kotlinx.coroutines.delay(220)
+                    requester.bringIntoView()
+                }
+            }
+        }
+}
+
+@Composable
 fun DetailsBottomSheetContent(
     mediaItem: MediaItem,
     canEdit: Boolean = true,
     canPerformExternalActions: Boolean = true,
     topExpansionFraction: Float = 0f,
+    preloadedCapabilities: com.prantiux.pixelgallery.media.PhotoCapabilities? = null,
     onSetAsWallpaper: (() -> Unit)? = null,
     onMetadataUpdated: () -> Unit = {},
     onEditModeChanged: (Boolean) -> Unit = {}
@@ -92,6 +112,7 @@ fun DetailsBottomSheetContent(
     var capabilityTags by remember(mediaItem.uri) { mutableStateOf<List<String>>(emptyList()) }
     var exifLatLong by remember(mediaItem.uri) { mutableStateOf<Pair<Double, Double>?>(null) }
     var editableMeta by remember(mediaItem.uri) { mutableStateOf<EditableMediaMetadata?>(null) }
+    var isMetadataLoaded by remember(mediaItem.uri) { mutableStateOf(false) }
 
     // Live overrides so edited values reflect immediately in View Mode before Room delta sync finishes
     var overrideDisplayName by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
@@ -202,6 +223,8 @@ fun DetailsBottomSheetContent(
                 }
                 isSavingMetadata = false
             }
+        } else if (retryDraft != null) {
+            saveErrorMessage = "Write permission denied; changes were not saved"
         }
     }
 
@@ -262,19 +285,21 @@ fun DetailsBottomSheetContent(
         }
     }
 
-    LaunchedEffect(mediaItem.uri) {
+    LaunchedEffect(mediaItem.uri, preloadedCapabilities) {
         cameraSummary = null
         videoSummary = null
         capabilityTags = emptyList()
         exifLatLong = null
         editableMeta = null
+        isMetadataLoaded = false
 
         if (!isSecureItem) {
             val loadedMeta = MediaMetadataEditor.readEditableMetadata(context, mediaItem)
             editableMeta = loadedMeta
+            isMetadataLoaded = true
 
             val extracted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val caps = try {
+                val caps = preloadedCapabilities ?: try {
                     com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, mediaItem)
                 } catch (_: Exception) {
                     null
@@ -437,7 +462,7 @@ fun DetailsBottomSheetContent(
                 if (!isSecureItem && canEdit) {
                     FilledTonalIconButton(
                         onClick = {
-                            if (isSavingMetadata) return@FilledTonalIconButton
+                            if (isSavingMetadata || !isMetadataLoaded) return@FilledTonalIconButton
                             if (isEditingMetadata) {
                                 isEditingMetadata = false
                                 saveErrorMessage = null
@@ -445,6 +470,7 @@ fun DetailsBottomSheetContent(
                                 enterEditMode()
                             }
                         },
+                        enabled = isMetadataLoaded && !isSavingMetadata,
                         modifier = Modifier.bounceClick(),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (isEditingMetadata) {
@@ -675,7 +701,9 @@ fun DetailsBottomSheetContent(
                                             isError = hasNameError,
                                             placeholder = { Text(origStem) },
                                             shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .bringIntoViewOnFocus()
                                         )
                                         if (ext.isNotEmpty()) {
                                             Surface(
@@ -837,7 +865,9 @@ fun DetailsBottomSheetContent(
                                             maxLines = 4,
                                             placeholder = { Text("Add a caption or note") },
                                             shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .bringIntoViewOnFocus()
                                         )
                                     }
                                 }
@@ -966,9 +996,11 @@ fun DetailsBottomSheetContent(
                                                     label = { Text("Latitude") },
                                                     singleLine = true,
                                                     isError = hasGpsError,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                     shape = RoundedCornerShape(14.dp),
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .bringIntoViewOnFocus()
                                                 )
                                                 OutlinedTextField(
                                                     value = draftLonText,
@@ -979,9 +1011,11 @@ fun DetailsBottomSheetContent(
                                                     label = { Text("Longitude") },
                                                     singleLine = true,
                                                     isError = hasGpsError,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                     shape = RoundedCornerShape(14.dp),
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .bringIntoViewOnFocus()
                                                 )
                                             }
                                         }

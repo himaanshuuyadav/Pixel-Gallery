@@ -193,7 +193,7 @@ internal fun ExpressiveShapeStage(
                 }
                 .background(
                     color = backdropColor,
-                    shape = MorphPolygonShape(backdropMorph, motion.morphProgress)
+                    shape = MorphPolygonShape(backdropMorph, { motion.morphProgress })
                 )
         )
 
@@ -208,7 +208,7 @@ internal fun ExpressiveShapeStage(
                 }
                 .background(
                     color = accentColor,
-                    shape = MorphPolygonShape(accentMorph, 1f - motion.morphProgress)
+                    shape = MorphPolygonShape(accentMorph, { 1f - motion.morphProgress })
                 )
         )
 

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Gainmap
 import android.net.Uri
 import android.os.Build
+import android.util.LruCache
 import com.prantiux.pixelgallery.model.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +37,7 @@ object MediaCapabilitiesDetector {
     )
 
     private val FTYP_MARKER = byteArrayOf('f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+    private val capabilitiesCache = LruCache<String, PhotoCapabilities>(128)
 
     fun detectQuickBadges(item: MediaItem): QuickMediaBadges {
         val name = item.displayName
@@ -62,13 +64,23 @@ object MediaCapabilitiesDetector {
 
     suspend fun inspectMediaCapabilities(context: Context, item: MediaItem): PhotoCapabilities =
         withContext(Dispatchers.IO) {
+            val cacheKey = "${item.id}_${item.size}"
+            capabilitiesCache.get(cacheKey)?.let { cached ->
+                val motionFile = cached.motionVideoFile
+                if (motionFile == null || (motionFile.exists() && motionFile.length() > 0L)) {
+                    return@withContext cached
+                }
+            }
+
             val quick = detectQuickBadges(item)
             if (item.isVideo || item.uri.scheme == "secure") {
-                return@withContext PhotoCapabilities(
+                val quickCaps = PhotoCapabilities(
                     isRaw = quick.isRaw,
                     isBurst = quick.isBurst,
                     is4k = quick.is4k
                 )
+                capabilitiesCache.put(cacheKey, quickCaps)
+                return@withContext quickCaps
             }
 
             var isUltraHdr = false
@@ -103,16 +115,19 @@ object MediaCapabilitiesDetector {
             } catch (_: Exception) {
             }
 
-            PhotoCapabilities(
+            val result = PhotoCapabilities(
                 isRaw = quick.isRaw,
                 isUltraHdr = isUltraHdr,
                 isBurst = quick.isBurst,
                 is4k = quick.is4k,
                 motionVideoFile = motionFile
             )
+            capabilitiesCache.put(cacheKey, result)
+            result
         }
 
     fun clearMotionPreviewCache(context: Context) {
+        capabilitiesCache.evictAll()
         try {
             File(context.cacheDir, "motion_preview").listFiles()?.forEach { it.delete() }
         } catch (_: Exception) {
@@ -268,29 +283,61 @@ object MediaCapabilitiesDetector {
             }
         }
 
-        // Fallback: scan up to last 12 MB for MP4 ftyp header box ([4-byte size]['f','t','y','p'])
+        // Fallback: stream up to last 12 MB using a 64 KB sliding chunk reader (avoids large heap buffer allocations)
         if (totalSize in 2048L..128_000_000L) {
-            val scanWindow = minOf(totalSize, 12_000_000L).toInt()
+            val scanWindow = minOf(totalSize, 12_000_000L)
             val tailStart = totalSize - scanWindow
-            val tailBytes = context.contentResolver.openInputStream(item.uri)?.use { input ->
+            val mp4AbsoluteStart = context.contentResolver.openInputStream(item.uri)?.use { input ->
                 skipExact(input, tailStart)
-                readUpTo(input, scanWindow)
-            } ?: return null
+                findMp4BoxStartStreaming(input, tailStart, scanWindow)
+            } ?: -1L
 
-            val mp4Start = findMp4BoxStart(tailBytes)
-            if (mp4Start >= 0 && tailBytes.size - mp4Start > 1024) {
-                FileOutputStream(outFile).use { fos ->
-                    fos.write(tailBytes, mp4Start, tailBytes.size - mp4Start)
+            if (mp4AbsoluteStart >= 0L && (totalSize - mp4AbsoluteStart) > 1024L) {
+                val copied = context.contentResolver.openInputStream(item.uri)?.use { input ->
+                    skipExact(input, mp4AbsoluteStart)
+                    FileOutputStream(outFile).use { fos ->
+                        input.copyTo(fos, bufferSize = 16_384)
+                    }
+                    true
+                } ?: false
+                if (copied && outFile.exists() && outFile.length() > 1024L) {
+                    return outFile
                 }
-                return outFile.takeIf { it.exists() && it.length() > 1024L }
             }
         }
 
         return null
     }
 
-    private fun findMp4BoxStart(bytes: ByteArray): Int {
-        for (i in 4 until bytes.size - 8) {
+    private fun findMp4BoxStartStreaming(input: InputStream, startOffset: Long, maxBytesToScan: Long): Long {
+        val chunkSize = 65_536
+        val overlap = 12
+        val window = ByteArray(overlap + chunkSize)
+        var carry = 0
+        var totalRead = 0L
+        while (totalRead < maxBytesToScan) {
+            val remaining = (maxBytesToScan - totalRead).coerceAtMost(chunkSize.toLong()).toInt()
+            val n = input.read(window, carry, remaining)
+            if (n <= 0) break
+            val available = carry + n
+            val matchIndex = findMp4BoxStart(window, available)
+            if (matchIndex >= 0) {
+                return startOffset + totalRead - carry + matchIndex
+            }
+            totalRead += n
+            if (available >= overlap) {
+                System.arraycopy(window, available - overlap, window, 0, overlap)
+                carry = overlap
+            } else {
+                System.arraycopy(window, 0, window, 0, available)
+                carry = available
+            }
+        }
+        return -1L
+    }
+
+    private fun findMp4BoxStart(bytes: ByteArray, length: Int = bytes.size): Int {
+        for (i in 4 until length - 8) {
             if (bytes[i] == FTYP_MARKER[0] &&
                 bytes[i + 1] == FTYP_MARKER[1] &&
                 bytes[i + 2] == FTYP_MARKER[2] &&

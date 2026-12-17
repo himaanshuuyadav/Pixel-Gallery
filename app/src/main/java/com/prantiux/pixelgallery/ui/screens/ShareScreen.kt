@@ -64,13 +64,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -96,7 +99,10 @@ import com.prantiux.pixelgallery.ui.utils.ShareUtils
 import com.prantiux.pixelgallery.ui.utils.bounceClick
 import com.prantiux.pixelgallery.ui.utils.toShareMediaEntry
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private data class ShareInlineFeedback(
@@ -115,6 +121,7 @@ fun ShareScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val coroutineScope = rememberCoroutineScope()
     val allItems = shareState.items
     if (allItems.isEmpty()) return
 
@@ -147,10 +154,14 @@ fun ShareScreen(
     var isTransforming by remember(allItems) { mutableStateOf(false) }
     var isCopied by remember(allItems) { mutableStateOf(false) }
     var copiedEventId by remember { mutableLongStateOf(0L) }
-    var activeEntries by remember(allItems) { mutableStateOf(selectedEntries) }
+    var transformedEntriesById by remember(allItems) { mutableStateOf<Map<Long, ShareMediaEntry>>(emptyMap()) }
     var feedback by remember(allItems) { mutableStateOf<ShareInlineFeedback?>(null) }
     var appTargets by remember(allItems) { mutableStateOf<List<ShareAppTarget>>(emptyList()) }
     var targetsLoaded by remember(allItems) { mutableStateOf(false) }
+
+    val activeEntries = remember(selectedItems, transformedEntriesById) {
+        selectedItems.map { item -> transformedEntriesById[item.id] ?: item.toShareMediaEntry() }
+    }
 
     val showFeedback: (String, Boolean) -> Unit = { msg, isErr ->
         feedback = ShareInlineFeedback(
@@ -199,26 +210,64 @@ fun ShareScreen(
         targetsLoaded = true
     }
 
-    LaunchedEffect(selectedEntries, isLocationHidden, isSmallerSize) {
+    LaunchedEffect(selectedItems, isLocationHidden, isSmallerSize) {
         if (!isLocationHidden && !isSmallerSize) {
-            activeEntries = selectedEntries
+            transformedEntriesById = emptyMap()
             isTransforming = false
             return@LaunchedEffect
         }
+        val targetIds = selectedItems.map { it.id }
+        val baseEntries = selectedItems.map { it.toShareMediaEntry() }
         isTransforming = true
         val transformed = when {
-            isSmallerSize -> ShareUtils.resizeImagesForSharing(context, selectedEntries)
-            isLocationHidden -> ShareUtils.stripLocationMetadata(context, selectedEntries)
-            else -> selectedEntries
+            isSmallerSize -> ShareUtils.resizeImagesForSharing(
+                context = context,
+                entries = baseEntries,
+                stripLocationIfNotResized = isLocationHidden
+            )
+            isLocationHidden -> ShareUtils.stripLocationMetadata(context, baseEntries)
+            else -> baseEntries
         }
-        activeEntries = transformed
+        transformedEntriesById = targetIds.zip(transformed).toMap()
         isTransforming = false
     }
 
-    val activeByNameOrUri = remember(selectedItems, activeEntries) {
-        selectedItems.mapIndexed { idx, media ->
-            media.id to activeEntries.getOrNull(idx)
-        }.toMap()
+    val launchSystemChooserAsync: () -> Unit = {
+        val entriesSnapshot = activeEntries
+        val hideLoc = isLocationHidden
+        val smaller = isSmallerSize
+        coroutineScope.launch {
+            val prepared = ShareUtils.prepareShareableEntries(context, entriesSnapshot)
+            val launched = ShareUtils.shareMediaItems(
+                context = context,
+                selectedItems = prepared,
+                isLocationHidden = hideLoc,
+                isResized = smaller,
+                includeCustomActions = false
+            )
+            if (!launched) {
+                showFeedback("Unable to open system share sheet", true)
+            }
+        }
+    }
+
+    val launchAppTargetAsync: (ShareAppTarget) -> Unit = { target ->
+        val entriesSnapshot = activeEntries
+        val hideLoc = isLocationHidden
+        val smaller = isSmallerSize
+        coroutineScope.launch {
+            val prepared = ShareUtils.prepareShareableEntries(context, entriesSnapshot)
+            val ok = ShareUtils.launchShareTarget(
+                context = context,
+                target = target,
+                selectedItems = prepared,
+                isLocationHidden = hideLoc,
+                isResized = smaller
+            )
+            if (!ok) {
+                showFeedback("Unable to share to ${target.label}", true)
+            }
+        }
     }
 
     val totalSizeBytes = remember(activeEntries) {
@@ -357,7 +406,7 @@ fun ShareScreen(
                         item = item,
                         isSelected = true,
                         canToggleSelection = false,
-                        transformedEntry = activeByNameOrUri[item.id],
+                        transformedEntry = transformedEntriesById[item.id],
                         isLocationHidden = isLocationHidden,
                         isSmallerSize = isSmallerSize,
                         onToggleSelect = {},
@@ -391,7 +440,7 @@ fun ShareScreen(
                                 item = item,
                                 isSelected = isChecked,
                                 canToggleSelection = true,
-                                transformedEntry = activeByNameOrUri[item.id],
+                                transformedEntry = transformedEntriesById[item.id],
                                 isLocationHidden = isLocationHidden && isChecked,
                                 isSmallerSize = isSmallerSize && isChecked,
                                 indexBadge = "${page + 1}/${allItems.size}",
@@ -452,21 +501,26 @@ fun ShareScreen(
                     label = if (isCopied) "Copied" else "Copy",
                     selected = isCopied,
                     loading = false,
+                    enabled = !isTransforming,
                     iconResId = R.drawable.ic_share_copy,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        val success = ShareUtils.copyEntriesToClipboard(context, activeEntries)
-                        if (success) {
-                            isCopied = true
-                            copiedEventId = System.nanoTime()
-                            val msg = if (activeEntries.size == 1) {
-                                "Copied to clipboard"
+                        val entriesSnapshot = activeEntries
+                        coroutineScope.launch {
+                            val prepared = ShareUtils.prepareShareableEntries(context, entriesSnapshot)
+                            val success = ShareUtils.copyEntriesToClipboard(context, prepared)
+                            if (success) {
+                                isCopied = true
+                                copiedEventId = System.nanoTime()
+                                val msg = if (prepared.size == 1) {
+                                    "Copied to clipboard"
+                                } else {
+                                    "Copied ${prepared.size} items to clipboard"
+                                }
+                                showFeedback(msg, false)
                             } else {
-                                "Copied ${activeEntries.size} items to clipboard"
+                                showFeedback("Couldn't copy item to clipboard", true)
                             }
-                            showFeedback(msg, false)
-                        } else {
-                            showFeedback("Couldn't copy item to clipboard", true)
                         }
                     }
                 )
@@ -548,16 +602,7 @@ fun ShareScreen(
                             Surface(
                                 onClick = {
                                     if (!isTransforming) {
-                                        val launched = ShareUtils.shareMediaItems(
-                                            context = context,
-                                            selectedItems = activeEntries,
-                                            isLocationHidden = isLocationHidden,
-                                            isResized = isSmallerSize,
-                                            includeCustomActions = false
-                                        )
-                                        if (!launched) {
-                                            showFeedback("Unable to open system share sheet", true)
-                                        }
+                                        launchSystemChooserAsync()
                                     }
                                 },
                                 shape = CircleShape,
@@ -631,18 +676,7 @@ fun ShareScreen(
                                 ShareAppTile(
                                     target = target,
                                     enabled = !isTransforming,
-                                    onClick = {
-                                        val ok = ShareUtils.launchShareTarget(
-                                            context = context,
-                                            target = target,
-                                            selectedItems = activeEntries,
-                                            isLocationHidden = isLocationHidden,
-                                            isResized = isSmallerSize
-                                        )
-                                        if (!ok) {
-                                            showFeedback("Unable to share to ${target.label}", true)
-                                        }
-                                    }
+                                    onClick = { launchAppTargetAsync(target) }
                                 )
                             }
                         }
@@ -659,18 +693,7 @@ fun ShareScreen(
                                 ShareAppTile(
                                     target = target,
                                     enabled = !isTransforming,
-                                    onClick = {
-                                        val ok = ShareUtils.launchShareTarget(
-                                            context = context,
-                                            target = target,
-                                            selectedItems = activeEntries,
-                                            isLocationHidden = isLocationHidden,
-                                            isResized = isSmallerSize
-                                        )
-                                        if (!ok) {
-                                            showFeedback("Unable to share to ${target.label}", true)
-                                        }
-                                    },
+                                    onClick = { launchAppTargetAsync(target) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -681,13 +704,7 @@ fun ShareScreen(
                                         if (appTargets.size > 7) {
                                             allAppsExpanded = true
                                         } else {
-                                            ShareUtils.shareMediaItems(
-                                                context = context,
-                                                selectedItems = activeEntries,
-                                                isLocationHidden = isLocationHidden,
-                                                isResized = isSmallerSize,
-                                                includeCustomActions = false
-                                            )
+                                            launchSystemChooserAsync()
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -708,18 +725,7 @@ fun ShareScreen(
                                     ShareAppTile(
                                         target = target,
                                         enabled = !isTransforming,
-                                        onClick = {
-                                            val ok = ShareUtils.launchShareTarget(
-                                                context = context,
-                                                target = target,
-                                                selectedItems = activeEntries,
-                                                isLocationHidden = isLocationHidden,
-                                                isResized = isSmallerSize
-                                            )
-                                            if (!ok) {
-                                                showFeedback("Unable to share to ${target.label}", true)
-                                            }
-                                        },
+                                        onClick = { launchAppTargetAsync(target) },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -729,13 +735,7 @@ fun ShareScreen(
                                         if (appTargets.size > 7) {
                                             allAppsExpanded = true
                                         } else {
-                                            ShareUtils.shareMediaItems(
-                                                context = context,
-                                                selectedItems = activeEntries,
-                                                isLocationHidden = isLocationHidden,
-                                                isResized = isSmallerSize,
-                                                includeCustomActions = false
-                                            )
+                                            launchSystemChooserAsync()
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
@@ -797,7 +797,9 @@ private fun ShareMediaPreviewCard(
                     videoFrameMillis(0)
                 }
                 if (modelUri == item.uri) {
-                    placeholderMemoryCacheKey("${item.uri}_${item.size}_thumb")
+                    val thumbKey = com.prantiux.pixelgallery.ui.components.ThumbnailMemoryKeyRegistry.get(item.id)
+                        ?: "${item.uri}_${item.size}_thumb_v3"
+                    placeholderMemoryCacheKey(thumbKey)
                 }
             }
             .crossfade(false)
@@ -949,6 +951,7 @@ private fun ShareOptionChip(
     label: String,
     selected: Boolean,
     loading: Boolean,
+    enabled: Boolean = true,
     iconResId: Int? = null,
     iconUnicode: String? = null,
     onClick: () -> Unit
@@ -972,13 +975,16 @@ private fun ShareOptionChip(
         label = "ShareChipFg"
     )
     Surface(
-        onClick = onClick,
+        onClick = { if (enabled) onClick() },
+        enabled = enabled,
         shape = CircleShape,
         color = bgColor,
         border = if (selected) {
             BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
         } else null,
-        modifier = Modifier.bounceClick()
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.55f)
+            .then(if (enabled) Modifier.bounceClick() else Modifier)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1040,8 +1046,15 @@ private fun ShareAppTile(
     modifier: Modifier = Modifier
 ) {
     val iconSizePx = with(LocalDensity.current) { 48.dp.roundToPx() }
-    val bitmap = remember(target.packageName, target.activityName, iconSizePx) {
-        target.icon.toBitmap(width = iconSizePx, height = iconSizePx).asImageBitmap()
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = target.packageName,
+        key2 = target.activityName,
+        key3 = iconSizePx
+    ) {
+        value = withContext(Dispatchers.Default) {
+            target.icon.toBitmap(width = iconSizePx, height = iconSizePx).asImageBitmap()
+        }
     }
     Column(
         modifier = modifier.padding(vertical = 2.dp),
@@ -1056,13 +1069,16 @@ private fun ShareAppTile(
                 .bounceClick()
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = target.label,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                )
+                val decoded = bitmap
+                if (decoded != null) {
+                    Image(
+                        bitmap = decoded,
+                        contentDescription = target.label,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))

@@ -135,9 +135,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs > 0L) {
-            com.prantiux.pixelgallery.data.AppLockCoordinator.lastShareTimestampMs = 0L
-        }
         // Ensure gallery stays up-to-date with any changes (e.g. photos taken) that happened while the app was in the background.
         if (uiReady &&
             com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(this) &&
@@ -172,6 +169,9 @@ class MainActivity : FragmentActivity() {
             setTaskDescription(android.app.ActivityManager.TaskDescription(getString(R.string.app_name)))
         }
         launchMode = parseLaunchMode(intent)
+        lifecycleScope.launch(Dispatchers.IO) {
+            viewModel.initialize(applicationContext)
+        }
         
         // We need edge-to-edge for proper content padding with statusBarsPadding()
         // BUT we want solid bar colors, not transparent
@@ -229,11 +229,13 @@ class MainActivity : FragmentActivity() {
             val appLockEnabledState = settingsDataStore.appLockEnabledFlow.collectAsState(initial = null)
             val appLockEnabled = appLockEnabledState.value
             val appLockTimeout by settingsDataStore.appLockTimeoutFlow.collectAsState(initial = "Immediate")
+            val defaultTabState = settingsDataStore.defaultTabFlow.collectAsState(initial = null)
+            val lastUsedTabState = settingsDataStore.lastUsedTabFlow.collectAsState(initial = null)
 
             var initialAppLockChecked by rememberSaveable { mutableStateOf(false) }
             var authSuccessful by rememberSaveable { mutableStateOf(false) }
             var authAttempted by rememberSaveable { mutableStateOf(false) }
-            var backgroundedAtElapsedMs by remember { mutableLongStateOf(0L) }
+            var backgroundedAtElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
 
             val triggerBiometricAppLock: () -> Unit = remember {
                 {
@@ -307,6 +309,7 @@ class MainActivity : FragmentActivity() {
                                     else -> 0L
                                 }
                                 if (elapsed >= timeoutMs) {
+                                    uiReady = false
                                     authSuccessful = false
                                     authAttempted = false
                                     showAppContent = false
@@ -326,8 +329,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(startupReady, appLockEnabled) {
-                if (!startupReady || appLockEnabled == null || initialAppLockChecked) return@LaunchedEffect
+            LaunchedEffect(startupReady, appLockEnabled, defaultTabState.value, lastUsedTabState.value) {
+                if (!startupReady || appLockEnabled == null || defaultTabState.value == null || lastUsedTabState.value == null || initialAppLockChecked) {
+                    return@LaunchedEffect
+                }
                 initialAppLockChecked = true
 
                 if (appLockEnabled == true && !authSuccessful && !authAttempted) {
@@ -353,8 +358,8 @@ class MainActivity : FragmentActivity() {
                 com.prantiux.pixelgallery.ui.theme.AppColorPalette.fromId(colorPaletteId)
             }
             val amoledMode by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
-            val defaultTab by settingsDataStore.defaultTabFlow.collectAsState(initial = "Photos")
-            val lastUsedTab by settingsDataStore.lastUsedTabFlow.collectAsState(initial = "Photos")
+            val defaultTab = defaultTabState.value ?: "Photos"
+            val lastUsedTab = lastUsedTabState.value ?: "Photos"
             
             // Determine dark theme based on settings
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -518,6 +523,9 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         launchMode = parseLaunchMode(intent)
+        lifecycleScope.launch(Dispatchers.IO) {
+            viewModel.initialize(applicationContext)
+        }
     }
 
     private fun parseLaunchMode(intent: Intent?): LaunchMode {

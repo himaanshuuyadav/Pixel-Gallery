@@ -136,7 +136,11 @@ class ShareTransformActivity : ComponentActivity() {
         lifecycleScope.launch {
             val prepared = when (action) {
                 ACTION_HIDE_LOCATION -> ShareUtils.stripLocationMetadata(this@ShareTransformActivity, entries)
-                else -> ShareUtils.resizeImagesForSharing(this@ShareTransformActivity, entries)
+                else -> ShareUtils.resizeImagesForSharing(
+                    context = this@ShareTransformActivity,
+                    entries = entries,
+                    stripLocationIfNotResized = alreadyStripped
+                )
             }
             val relaunched = ShareUtils.shareMediaItems(
                 context = this@ShareTransformActivity,

@@ -11,6 +11,13 @@ import android.provider.Settings
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,9 +39,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -198,22 +211,23 @@ fun PhotosContent(
     // Note: With paging, a simple map is not sufficient without full list observation,
     // which is not how Paging3 works. The indexMap is omitted here as it's not feasible.
 
-    // Determine column count based on grid type
+    // Determine column count and exact tile size once per grid configuration
     val columnCount = when (gridType) {
         com.prantiux.pixelgallery.viewmodel.GridType.DAY_3 -> 3
         com.prantiux.pixelgallery.viewmodel.GridType.DAY_4 -> 4
         com.prantiux.pixelgallery.viewmodel.GridType.MONTH_6 -> 6
         com.prantiux.pixelgallery.viewmodel.GridType.MONTH_9 -> 9
     }
-    
-    // Remember scroll state to preserve position
-    // gridState is declared at the top of the composable
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val tileWidthDp = remember(columnCount, screenWidthDp) {
+        ((screenWidthDp.dp - 2.dp * (columnCount + 1)) / columnCount).coerceAtLeast(32.dp)
+    }
 
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
         isSelectionMode = isSelectionMode,
         autoPlayEnabled = autoPlayGridVideos && isActiveTab,
-        itemCount = pagedMedia.itemCount,
+        itemCount = pagedMedia.itemCount + 1,
         getItemIsVideo = { index ->
             val pagingIndex = index - 1
             if (pagingIndex in 0 until pagedMedia.itemCount) {
@@ -229,74 +243,134 @@ fun PhotosContent(
         }
     )
     val playingMediaId = autoPlayState.playingMediaId
-    
-    // Calculate Sticky Header State
-    val topInsetPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }.toInt()
-    // Make the header stick 32dp higher so it is closer to the status bar (matching top padding)
-    val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
-    
-    val stickyHeaderInfo by remember(gridState, pagedMedia.itemCount, topInsetPx, stickyThresholdPx, columnCount, stickyDateHeaders) {
+
+    // Scrollbar date groups & O(log G) lookup
+    val dateGroupsForScrollbar by viewModel.photosDateGroups.collectAsState()
+    val dateGroupLookup = remember(dateGroupsForScrollbar) {
+        com.prantiux.pixelgallery.ui.utils.DateGroupIndexLookup(dateGroupsForScrollbar, contentOffsetIndex = 0)
+    }
+
+    // Floating Settings button tracking on upward scroll + seamless header dock handoff
+    var headerSettingsTopY by remember { mutableStateOf<Float?>(null) }
+    var floatingDockY by remember { mutableStateOf<Float?>(null) }
+    var showFloatingOnUpwardScroll by remember { mutableStateOf(false) }
+
+    val isPastHeaderDock by remember(gridState) {
         derivedStateOf {
-            if (!stickyDateHeaders) return@derivedStateOf null
-            
-            val visibleItems = gridState.layoutInfo.visibleItemsInfo
-            if (visibleItems.isEmpty()) return@derivedStateOf null
-            
-            // The item just below the threshold
-            val topItem = visibleItems.firstOrNull { it.offset.y + it.size.height >= stickyThresholdPx } ?: visibleItems.first()
-            if (topItem.index == 0) return@derivedStateOf null // PhotosTabHeader is visible, no sticky needed
-            
-            var activeHeader: MediaGridItem.Header? = null
-            var activeHeaderIndex = -1
-            var i = topItem.index
-            val minScanIndex = (topItem.index - 2000).coerceAtLeast(1)
-            while (i >= minScanIndex) {
-                val pagedIndex = i - 1
-                val item = if (pagedIndex < pagedMedia.itemCount) pagedMedia.peek(pagedIndex) else null
-                if (item is MediaGridItem.Header) {
-                    val visibleHeader = visibleItems.find { it.index == i }
-                    if (visibleHeader != null && visibleHeader.offset.y > stickyThresholdPx) {
-                        // This header hasn't reached the threshold yet. Keep scanning backwards.
-                    } else {
-                        activeHeader = item
-                        activeHeaderIndex = i
-                        break
-                    }
-                }
-                i--
+            val headerVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == 0 }
+            if (!headerVisible) {
+                true
+            } else {
+                val hY = headerSettingsTopY
+                val dY = floatingDockY
+                if (hY != null && dY != null) hY < dY - 1f else gridState.firstVisibleItemIndex > 0
             }
-            
-            if (activeHeader != null && activeHeaderIndex != -1) {
-                // Check if this date has <= columnCount items (1 row)
-                var isSingleRow = false
-                val startCheckIndex = activeHeaderIndex + 1
-                for (j in 0..columnCount) {
-                    val checkIndex = startCheckIndex + j
-                    if (checkIndex - 1 < pagedMedia.itemCount) {
-                        val checkItem = pagedMedia.peek(checkIndex - 1)
-                        if (checkItem is MediaGridItem.Header) {
-                            isSingleRow = true
-                            break
+        }
+    }
+
+    LaunchedEffect(isPastHeaderDock) {
+        if (!isPastHeaderDock) {
+            showFloatingOnUpwardScroll = false
+        }
+    }
+
+    val floatingSettingsNestedScroll = remember(density, isActiveTab) {
+        val showThresholdPx = with(density) { 20.dp.toPx() }
+        val hideThresholdPx = with(density) { 24.dp.toPx() }
+        object : NestedScrollConnection {
+            private var upwardAcc = 0f
+            private var downwardAcc = 0f
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!isActiveTab || isSelectionMode || showScrollbarOverlay) {
+                    upwardAcc = 0f
+                    downwardAcc = 0f
+                    return Offset.Zero
+                }
+                val dy = consumed.y
+                if (kotlin.math.abs(dy) < 1.5f) return Offset.Zero
+
+                if (dy > 0f) {
+                    // Consumed +Y = finger moving down = scrolling UP toward newer photos / header
+                    if (isPastHeaderDock) {
+                        upwardAcc += dy
+                        downwardAcc = 0f
+                        if (upwardAcc >= showThresholdPx) {
+                            showFloatingOnUpwardScroll = true
                         }
                     } else {
-                        isSingleRow = true
-                        break
+                        upwardAcc = 0f
+                        downwardAcc = 0f
+                        showFloatingOnUpwardScroll = false
+                    }
+                } else {
+                    // Consumed -Y = finger moving up = scrolling DOWN through timeline
+                    downwardAcc += -dy
+                    upwardAcc = 0f
+                    if (downwardAcc >= hideThresholdPx) {
+                        showFloatingOnUpwardScroll = false
                     }
                 }
-                
-                if (isSingleRow) return@derivedStateOf null
+                return Offset.Zero
             }
-            
+        }
+    }
+
+    // Calculate Sticky Header State using O(log G) dateGroupLookup
+    val topInsetPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }.toInt()
+    val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
+
+    val stickyHeaderInfo by remember(
+        gridState,
+        dateGroupLookup,
+        topInsetPx,
+        stickyThresholdPx,
+        columnCount,
+        stickyDateHeaders
+    ) {
+        derivedStateOf {
+            if (!stickyDateHeaders || dateGroupLookup.groupCount == 0) return@derivedStateOf null
+
+            val visibleItems = gridState.layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) return@derivedStateOf null
+
+            val topItem = visibleItems.firstOrNull { it.offset.y + it.size.height >= stickyThresholdPx }
+                ?: visibleItems.first()
+            if (topItem.index == 0) return@derivedStateOf null
+
+            val topPagingIdx = (topItem.index - 1).coerceAtLeast(0)
+            var groupIdx = dateGroupLookup.getOwningGroupIndex(topPagingIdx)
+            if (groupIdx < 0) return@derivedStateOf null
+
+            val headerLayoutIndex = dateGroupLookup.headerIndexAt(groupIdx) + 1
+            val visibleHeader = visibleItems.firstOrNull { it.index == headerLayoutIndex }
+            if (visibleHeader != null && visibleHeader.offset.y > stickyThresholdPx) {
+                groupIdx -= 1
+            }
+            if (groupIdx < 0) return@derivedStateOf null
+
+            // Hide sticky header if this group fits on a single row
+            if (dateGroupLookup.itemCountAt(groupIdx) <= columnCount) {
+                return@derivedStateOf null
+            }
+
+            val activeHeader = MediaGridItem.Header(
+                displayDate = dateGroupLookup.displayDateAt(groupIdx),
+                dateGroupKey = dateGroupLookup.dateKeyAt(groupIdx)
+            )
+
             var pushUpOffset = 0
-            if (activeHeader != null) {
-                val nextVisibleHeader = visibleItems.firstOrNull { 
-                    it.index > 0 && it.offset.y > stickyThresholdPx && 
-                    (if (it.index - 1 < pagedMedia.itemCount) pagedMedia.peek(it.index - 1) else null) is MediaGridItem.Header
+            if (groupIdx + 1 < dateGroupLookup.groupCount) {
+                val nextHeaderLayoutIndex = dateGroupLookup.headerIndexAt(groupIdx + 1) + 1
+                val nextVisibleHeader = visibleItems.firstOrNull {
+                    it.index == nextHeaderLayoutIndex && it.offset.y > stickyThresholdPx
                 }
                 if (nextVisibleHeader != null) {
                     val headerHeight = nextVisibleHeader.size.height
-                    // Add roughly 75% of a grid item's height (e.g. 75dp) to the threshold.
-                    // This makes the sticky header start pushing up when it covers 25% of the last row.
                     val extraThreshold = (75f * density.density).toInt()
                     val threshold = stickyThresholdPx + headerHeight + extraThreshold
                     if (nextVisibleHeader.offset.y <= threshold) {
@@ -304,24 +378,15 @@ fun PhotosContent(
                     }
                 }
             }
-            
-            if (activeHeader == null) null else Pair(activeHeader, pushUpOffset)
+
+            Pair(activeHeader, pushUpOffset)
         }
     }
-    
+
     val activeStickyHeaderKey by remember {
         derivedStateOf { stickyHeaderInfo?.first?.dateGroupKey }
     }
-    // Calculate navbar height for proper content padding
     val navBarHeight = calculateNavBarPadding()
-    
-    // Get view for haptic feedback
-    // (view is already declared at the top of the composable)    
-    // Prepare date group info for scrollbar
-    val dateGroupsForScrollbar by viewModel.photosDateGroups.collectAsState()
-    val dateGroupLookup = remember(dateGroupsForScrollbar) {
-        com.prantiux.pixelgallery.ui.utils.DateGroupIndexLookup(dateGroupsForScrollbar, contentOffsetIndex = 0)
-    }
     
     // Add BackHandler to exit selection mode on back press
     BackHandler(enabled = isSelectionMode) {
@@ -415,6 +480,7 @@ fun PhotosContent(
                         state = gridState,
                         modifier = Modifier
                             .fillMaxSize()
+                            .nestedScroll(floatingSettingsNestedScroll)
                             .pinchToResizeGrid(
                                 enabled = pinchGestureEnabled && !isSelectionMode,
                                 currentGridType = gridType,
@@ -424,11 +490,17 @@ fun PhotosContent(
                                 val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
                                 LaunchedEffect(isSelectionMode) {
                                     if (!isSelectionMode) return@LaunchedEffect
-                                    while (isActive) {
-                                        if (autoScrollSpeed.floatValue != 0f) {
-                                            gridState.scrollBy(autoScrollSpeed.floatValue)
+                                    snapshotFlow { autoScrollSpeed.floatValue != 0f }.collect { scrolling ->
+                                        if (scrolling) {
+                                            var lastNanos = 0L
+                                            while (isActive && autoScrollSpeed.floatValue != 0f) {
+                                                withFrameNanos { frameNanos ->
+                                                    val deltaScale = if (lastNanos == 0L) 1f else ((frameNanos - lastNanos) / 16_666_666f).coerceIn(0.25f, 3f)
+                                                    lastNanos = frameNanos
+                                                    gridState.dispatchRawDelta(autoScrollSpeed.floatValue * deltaScale)
+                                                }
+                                            }
                                         }
-                                        delay(10)
                                     }
                                 }
                                 it.dragToSelect(
@@ -441,9 +513,7 @@ fun PhotosContent(
                                         val pagingIndex = layoutIndex - 1 // offset for PhotosTabHeader
                                         if (pagingIndex >= 0 && pagingIndex < pagedMedia.itemCount) {
                                             val item = pagedMedia.peek(pagingIndex)
-                                            val id = if (item is com.prantiux.pixelgallery.model.MediaGridItem.Media) item.mediaItem.id else null
-                                            android.util.Log.e("DragToSelect", "PhotosScreen getItem: layoutIndex=$layoutIndex, pagingIndex=$pagingIndex, item=$item, id=$id")
-                                            id
+                                            if (item is com.prantiux.pixelgallery.model.MediaGridItem.Media) item.mediaItem.id else null
                                         } else null
                                     },
                                     haptic = haptic,
@@ -460,13 +530,14 @@ fun PhotosContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "photos_header", contentType = "header_banner", span = { GridItemSpan(maxLineSpan) }) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 com.prantiux.pixelgallery.ui.components.PhotosTabHeader(
                                     title = stringResource(R.string.photos),
                                     onSettingsClick = onNavigateToSettings,
                                     modifier = Modifier.fillMaxWidth(),
-                                    setStatusBarEnabled = isActiveTab
+                                    setStatusBarEnabled = isActiveTab,
+                                    onSettingsButtonPositioned = { headerSettingsTopY = it }
                                 )
                                 if (hasPartialAccess) {
                                     Surface(
@@ -509,6 +580,9 @@ fun PhotosContent(
                                     is MediaGridItem.Media -> item.mediaItem.id
                                 }
                             },
+                            contentType = { index ->
+                                if (pagedMedia.peek(index) is MediaGridItem.Header) 0 else 1
+                            },
                             span = { index ->
                                 val item = pagedMedia.peek(index)
                                 if (item is MediaGridItem.Header) {
@@ -524,11 +598,10 @@ fun PhotosContent(
                                 when (item) {
                                     is MediaGridItem.Header -> {
                                         val isDay = gridType.isDay
-                                        val isCurrentlySticky = stickyHeaderInfo?.first?.dateGroupKey == item.dateGroupKey
+                                        val isCurrentlySticky = activeStickyHeaderKey == item.dateGroupKey
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .animateItem()
                                                 .then(
                                                     if (isSelectionMode) {
                                                         Modifier.clickable(
@@ -616,6 +689,7 @@ fun PhotosContent(
                                             badgeType = badgeType,
                                             badgeEnabled = badgeEnabled,
                                             thumbnailQuality = thumbnailQuality,
+                                            thumbnailSizeDp = tileWidthDp,
                                             isPlaying = (playingMediaId == mediaItem.id),
                                             onVideoPlaybackComplete = {
                                                 autoPlayState.onPlaybackComplete(mediaItem.id)
@@ -637,7 +711,7 @@ fun PhotosContent(
                                                 }
                                             },
                                             onLongClick = null,
-                                            modifier = Modifier.fillMaxSize().animateItem()
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                 }
@@ -651,7 +725,7 @@ fun PhotosContent(
                 modifier = Modifier.align(Alignment.TopCenter)
             )
             
-            // Sticky Header Overlay
+            // Sticky Header Overlay positioned via graphicsLayer (zero measure/layout overhead)
             val currentStickyHeaderInfo = stickyHeaderInfo
             if (currentStickyHeaderInfo != null) {
                 val (header, pushUpOffset) = currentStickyHeaderInfo
@@ -659,7 +733,7 @@ fun PhotosContent(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { androidx.compose.ui.unit.IntOffset(0, totalOffsetY) }
+                        .graphicsLayer { translationY = totalOffsetY.toFloat() }
                         .clickable(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                             indication = null
@@ -722,6 +796,67 @@ fun PhotosContent(
                     showScrollbarOverlay = text.isNotEmpty()
                 }
             )
+
+            // Floating Settings icon: reveals on slight upward scroll, docks & hides immediately when header icon aligns
+            val shouldShowFloatingSettings = showFloatingOnUpwardScroll &&
+                isPastHeaderDock &&
+                !isSelectionMode &&
+                !showScrollbarOverlay &&
+                isActiveTab
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 20.dp)
+                    .size(48.dp)
+                    .onGloballyPositioned { coords ->
+                        floatingDockY = coords.positionInRoot().y
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = shouldShowFloatingSettings,
+                    enter = fadeIn(animationSpec = tween(180)) + scaleIn(
+                        initialScale = 0.88f,
+                        animationSpec = tween(180)
+                    ),
+                    exit = if (!isPastHeaderDock) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(150)) + scaleOut(
+                            targetScale = 0.88f,
+                            animationSpec = tween(150)
+                        )
+                    }
+                ) {
+                    IconButton(
+                        onClick = onNavigateToSettings,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                                .copy(alpha = 0.4f)
+                                .compositeOver(MaterialTheme.colorScheme.surface),
+                            shadowElevation = 0.dp,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                com.prantiux.pixelgallery.ui.icons.FontIcon(
+                                    unicode = com.prantiux.pixelgallery.ui.icons.FontIcons.Settings,
+                                    contentDescription = "Settings",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    size = 22.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             
             // Selection Top Bar - overlay above navigation bar
             val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()

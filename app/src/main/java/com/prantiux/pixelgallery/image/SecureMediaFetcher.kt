@@ -12,7 +12,9 @@ import com.prantiux.pixelgallery.data.SecureMediaRepository
 import com.prantiux.pixelgallery.data.SecureVaultCrypto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okio.Buffer
+import okio.buffer
+import okio.source
+import java.io.ByteArrayInputStream
 import java.io.File
 
 class SecureMediaFetcher(
@@ -33,16 +35,15 @@ class SecureMediaFetcher(
                 val decryptedBytes = SecureVaultCrypto.readFullyAndVerifyGcm(
                     secureMediaRepository.getDecryptedStream(file, pin)
                 )
-                val buffer = Buffer().write(decryptedBytes)
-                decryptedBytes.fill(0)
+                val bufferedSource = ByteArrayInputStream(decryptedBytes).source().buffer()
 
                 SourceResult(
                     source = coil.decode.ImageSource(
-                        source = buffer,
+                        source = bufferedSource,
                         context = options.context
                     ),
                     mimeType = null,
-                    dataSource = DataSource.DISK
+                    dataSource = DataSource.MEMORY
                 )
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -54,14 +55,10 @@ class SecureMediaFetcher(
     }
 
     class Factory(private val context: Context) : Fetcher.Factory<Uri> {
-        // Use an application-scoped context for the repository instance if possible,
-        // or just pass it in. For simplicity, we initialize one here. Note: currentSessionPin
-        // will be on a different instance if we do this! We need a singleton or pass the instance.
-        
-        // Wait, SecureMediaRepository is used per-ViewModel usually, but here we need the same instance 
-        // to share currentSessionPin. We should probably use a singleton for currentSessionPin, 
-        // or register the Factory with a shared repository instance.
-        
+        private val sharedRepository by lazy {
+            SecureMediaRepository(context.applicationContext)
+        }
+
         override fun create(
             data: Uri,
             options: Options,
@@ -69,9 +66,7 @@ class SecureMediaFetcher(
         ): Fetcher? {
             // Only handle "secure://" scheme URIs
             if (data.scheme != "secure") return null
-            // For now, we will create a new repository instance, but it means we need a static currentSessionPin
-            val repository = SecureMediaRepository(context)
-            return SecureMediaFetcher(data, options, repository)
+            return SecureMediaFetcher(data, options, sharedRepository)
         }
     }
 }

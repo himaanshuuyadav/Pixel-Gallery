@@ -14,6 +14,12 @@ import com.prantiux.pixelgallery.data.MediaLabelEntity
  * All filtering happens at query-time, not during ML inference or storage.
  */
 object SearchResultFilter {
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val WORD_REGEX_CACHE = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+
+    private fun wordBoundaryRegex(lowerTerm: String): Regex =
+        WORD_REGEX_CACHE.getOrPut(lowerTerm) { Regex("\\b${Regex.escape(lowerTerm)}\\b") }
     
     /**
      * Configurable thresholds for search accuracy
@@ -200,18 +206,18 @@ object SearchResultFilter {
     ): List<RankedResult> {
         val minConfidence = getMinConfidenceForQuery(query)
         val lowerQuery = query.lowercase()
-        
+        val queryRegex = wordBoundaryRegex(lowerQuery)
+        val queryWords = lowerQuery.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
+
         // Create media lookup map
         val mediaMap = mediaItems.associateBy { it.id }
-        
+
         // Process each matched label entity
         val rankedResults = matchedLabels.mapNotNull { labelEntity ->
             val mediaItem = mediaMap[labelEntity.mediaId] ?: return@mapNotNull null
             val parsedLabels = parseLabelsWithConfidence(labelEntity.labelsWithConfidence)
-            
+
             // Find the matched label and its confidence using whole-word / exact matching
-            val queryRegex = Regex("\\b${Regex.escape(lowerQuery)}\\b")
-            val queryWords = lowerQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
             val matchedLabel = parsedLabels.find { labelEntry ->
                 val lowerLabel = labelEntry.label.lowercase()
                 lowerLabel == lowerQuery ||

@@ -1409,8 +1409,9 @@ fun AppNavigation(
     val anySelectionMode = isSelectionMode || isTrashSelectionMode
     val haptic = LocalHapticFeedback.current
     
-    // Determine start destination based on default tab setting
-    val startDestination = remember(defaultTab, lastUsedTab) {
+    // Determine start destination once per session so changing Default Launch Tab in Settings
+    // takes effect on next launch without rebuilding NavHost and popping Settings.
+    val startDestination = rememberSaveable {
         val tab = if (defaultTab == "Last used") {
             // Don't open Settings tab on launch, default to Photos
             if (lastUsedTab == "Settings") "Photos" else lastUsedTab
@@ -1526,16 +1527,7 @@ fun AppNavigation(
             val isPredictiveBackTransitioning = remember { mutableStateOf(false) }
             val isPredictiveBackActive = remember { mutableStateOf(false) }
             
-            val resolvedDefaultTab = if (defaultTab == "Last used") {
-                if (lastUsedTab == "Settings") "Photos" else lastUsedTab
-            } else {
-                defaultTab
-            }
-            val defaultTabRoute = when (resolvedDefaultTab) {
-                "Albums" -> Screen.Albums.route
-                "Search" -> Screen.Search.route
-                else -> Screen.Photos.route
-            }
+            val defaultTabRoute = startDestination
             
             val defaultTabIndex = when (defaultTabRoute) {
                 Screen.Albums.route -> 1
@@ -1693,6 +1685,14 @@ fun AppNavigation(
                         .fillMaxSize()
                         .zIndex(1f)
                 ) {
+                        var visitedTabIndices by rememberSaveable { mutableStateOf(setOf(defaultTabIndex)) }
+                        LaunchedEffect(activeTabIndex) {
+                            if (activeTabIndex !in visitedTabIndices) {
+                                visitedTabIndices = visitedTabIndices + activeTabIndex
+                            }
+                        }
+
+                        if (0 in visitedTabIndices) {
                         val photosZIndex = when {
                             activeTabIndex == 0 -> 2f
                             isPredictiveBackActive.value && defaultTabIndex == 0 -> 1f
@@ -1725,7 +1725,9 @@ fun AppNavigation(
                                 isActiveTab = permissionsGranted && activeRoute == Screen.Photos.route
                             )
                         }
+                        }
 
+                        if (1 in visitedTabIndices) {
                         val albumsZIndex = when {
                             activeTabIndex == 1 -> 2f
                             isPredictiveBackActive.value && defaultTabIndex == 1 -> 1f
@@ -1778,7 +1780,9 @@ fun AppNavigation(
                                 isActiveTab = permissionsGranted && activeRoute == Screen.Albums.route
                             )
                         }
+                        }
 
+                        if (2 in visitedTabIndices) {
                         val searchZIndex = when {
                             activeTabIndex == 2 -> 2f
                             isPredictiveBackActive.value && defaultTabIndex == 2 -> 1f
@@ -1811,6 +1815,7 @@ fun AppNavigation(
                                 settingsDataStore = settingsDataStore,
                                 isActiveTab = permissionsGranted && activeRoute == Screen.Search.route
                             )
+                        }
                         }
                     }
 
@@ -2067,6 +2072,7 @@ fun AppNavigation(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .zIndex(99f)
                         .pointerInput(Unit) {
                             awaitPointerEventScope {
                                 while (true) {
@@ -2080,7 +2086,7 @@ fun AppNavigation(
 
             SharedTransitionLayout(modifier = Modifier.fillMaxSize().zIndex(100f)) {
                 AnimatedVisibility(
-                    visible = isOverlayVisible && !shareSheetState.isVisible,
+                    visible = isOverlayVisible,
                     enter = fadeIn(
                         animationSpec = tween(
                             durationMillis = 240,
@@ -2143,13 +2149,12 @@ fun AppNavigation(
                             animationSpec = tween(220)
                         ) + fadeOut(animationSpec = tween(180))
                     },
-                    modifier = Modifier.fillMaxSize().zIndex(10f)
+                    modifier = Modifier.fillMaxSize().zIndex(110f)
                 ) {
                     com.prantiux.pixelgallery.ui.screens.ShareScreen(
                         shareState = shareSheetState,
                         onDismiss = { viewModel.dismissShareSheet() },
                         onOpenEdit = { item ->
-                            viewModel.dismissShareSheet()
                             val intent = android.content.Intent(
                                 context,
                                 com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java
@@ -2163,6 +2168,7 @@ fun AppNavigation(
                             )
                             com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
                             context.startActivity(intent, options.toBundle())
+                            viewModel.dismissShareSheet()
                         },
                         sharedTransitionScope = this@SharedTransitionLayout,
                         animatedVisibilityScope = this
@@ -2213,22 +2219,7 @@ fun AppNavigation(
             )
             
             val showNavBar = !shareSheetState.isVisible && ((!isOverlayVisible && isTabRoute) || anySelectionMode)
-            var isDelayed by remember { mutableStateOf(showNavBar) }
-            
-            androidx.compose.runtime.LaunchedEffect(showNavBar) {
-                if (showNavBar) {
-                    // Delay to let screen slide-out animation finish first
-                    // We bypass this delay entirely when anySelectionMode is true
-                    kotlinx.coroutines.delay(250)
-                    isDelayed = true
-                } else {
-                    // Hide instantly so it doesn't get in the way
-                    isDelayed = false
-                }
-            }
-
-            // Bypass LaunchedEffect for selection mode to achieve frame-perfect sync
-            val effectiveShowNavBar = if (anySelectionMode) showNavBar else isDelayed
+            val effectiveShowNavBar = showNavBar
 
             val navBarAnimProgress by animateFloatAsState(
                 targetValue = if (effectiveShowNavBar) 1f else 0f,
@@ -2274,6 +2265,11 @@ fun AppNavigation(
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val view = LocalView.current
                 var showMoreMenu by remember { mutableStateOf(false) }
+                LaunchedEffect(anySelectionMode) {
+                    if (!anySelectionMode) {
+                        showMoreMenu = false
+                    }
+                }
 
                 val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
                 val isRestoreConfirmationActive by viewModel.isRestoreConfirmationActive.collectAsState()
@@ -2781,10 +2777,10 @@ fun AppNavigation(
             val albumVisibilityFeedback by viewModel.albumVisibilityFeedback.collectAsState()
             val smartLabelVisibilityFeedback by viewModel.smartLabelVisibilityFeedback.collectAsState()
             val operationFeedback by viewModel.operationFeedback.collectAsState()
-            val feedbackBottomPadding = if (effectiveShowNavBar) {
-                com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding() + 8.dp
-            } else {
-                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+            val feedbackBottomPadding = when {
+                anySelectionMode -> com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding() + 68.dp
+                effectiveShowNavBar -> com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding() + 8.dp
+                else -> WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
             }
             com.prantiux.pixelgallery.ui.components.AlbumVisibilityFeedbackHost(
                 feedback = albumVisibilityFeedback,

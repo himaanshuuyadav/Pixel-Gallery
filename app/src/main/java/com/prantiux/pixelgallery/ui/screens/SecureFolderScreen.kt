@@ -112,7 +112,9 @@ fun SecureFolderScreen(
             authAttempted = false
             SecureMediaRepository.clearSessionPin()
             repository.clearTempPlaybackCache()
-            context.imageLoader.memoryCache?.clear()
+            context.imageLoader.memoryCache?.let { memCache ->
+                memCache.keys.filter { it.key.startsWith("secure_") }.forEach { memCache.remove(it) }
+            }
             viewModel.exitSelectionMode()
             if (viewModel.overlayState.value.mediaType == "secure") {
                 viewModel.hideMediaOverlay()
@@ -166,7 +168,12 @@ fun SecureFolderScreen(
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                     super.onAuthenticationError(errorCode, errString)
                     isDeviceAuthPromptActive = false
-                    onNavigateBack() // Go back if they cancel
+                    if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    ) {
+                        onNavigateBack()
+                    }
                 }
                 override fun onAuthenticationFailed() {
                     super.onAuthenticationFailed()
@@ -440,7 +447,7 @@ private fun SecureFolderGrid(
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
-        isSelectionMode = false,
+        isSelectionMode = isSelectionMode,
         autoPlayEnabled = autoPlayGridVideos,
         itemCount = secureItems.size + 1, // +1 for SubPageScaffoldGrid spacer
         getItemIsVideo = { index ->
@@ -471,7 +478,7 @@ private fun SecureFolderGrid(
     Box(modifier = Modifier.fillMaxSize()) {
         SubPageScaffoldGrid(
             title = stringResource(R.string.secure_folder),
-            subtitle = if (secureItems.isEmpty()) null else " ",
+            subtitle = if (secureItems.isEmpty()) null else "${secureItems.size} ${if (secureItems.size == 1) "item" else "items"}",
             onNavigateBack = onNavigateBack,
             columns = 3,
             gridState = gridState,
@@ -536,7 +543,6 @@ private fun SecureFolderGrid(
         // Selection Count Bar - overlay above navigation bar
         val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
-        val operationFeedback by viewModel.operationFeedback.collectAsState()
 
         SelectionCountBar(
             isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
@@ -552,18 +558,6 @@ private fun SecureFolderGrid(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = effectiveSelectionPadding) // Connects directly to nav bar
-        )
-
-        OperationFeedbackHost(
-            feedback = operationFeedback,
-            bottomPadding = effectiveSelectionPadding + 8.dp,
-            onUndo = { payload ->
-                viewModel.undoOperationFeedback(context, payload)
-            },
-            onDismiss = { viewModel.dismissOperationFeedback() },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .zIndex(62f)
         )
         
         // Expressive Important Warning Bottom Sheet

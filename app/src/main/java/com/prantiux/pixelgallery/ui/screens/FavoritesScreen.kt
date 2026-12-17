@@ -63,13 +63,14 @@ fun FavoritesScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
     val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
+    val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
     val view = LocalView.current
     val navBarHeight = calculateNavBarPadding()
     val subPageNavBarHeight = calculateSubPageNavBarPadding()
-    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
+    val effectiveSelectionPadding = if (isSelectionMode || deleteSuccessMessage != null) navBarHeight else subPageNavBarHeight
 
     BackHandler(enabled = isSelectionMode) {
         viewModel.exitSelectionMode()
@@ -295,7 +296,6 @@ fun FavoritesScreen(
         }
         
         // Selection Count Bar - overlay above navigation bar
-        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
         SelectionCountBar(
             isVisible = (isSelectionMode || deleteSuccessMessage != null) && !isDeleteConfirmationActive,
             selectedCount = selectedItems.size,

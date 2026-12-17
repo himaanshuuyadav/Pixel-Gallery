@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -157,6 +158,7 @@ fun <T> Modifier.dragToSelect(
     val currentOnEnterSelectionMode by androidx.compose.runtime.rememberUpdatedState(onEnterSelectionMode)
     val currentOnSelectionChange by androidx.compose.runtime.rememberUpdatedState(onSelectionChange)
     val currentGetItemIdAtLayoutIndex by androidx.compose.runtime.rememberUpdatedState(getItemIdAtLayoutIndex)
+    val edgeThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
 
     this.pointerInput(Unit) {
         var initialDragIndex: Int? = null
@@ -170,15 +172,12 @@ fun <T> Modifier.dragToSelect(
             if (dragStart != null) {
                 // onDragStart
                 val offset = dragStart.position
-                android.util.Log.e("DragToSelect", "onDragStart: offset=$offset")
                 val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull {
                     offset.y >= it.offset.y && offset.y <= it.offset.y + it.size.height &&
                     offset.x >= it.offset.x && offset.x <= it.offset.x + it.size.width
                 }
-                android.util.Log.e("DragToSelect", "onDragStart item found: ${item != null}, index=${item?.index}")
                 if (item != null) {
                     val id = currentGetItemIdAtLayoutIndex(item.index)
-                    android.util.Log.e("DragToSelect", "onDragStart id=$id")
                     if (id != null) {
                         if (!currentIsSelectionMode) {
                             currentOnEnterSelectionMode(id)
@@ -204,31 +203,27 @@ fun <T> Modifier.dragToSelect(
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
                     val change = event.changes.firstOrNull { it.id == down.id }
                     if (change == null) {
-                        // onDragCancel
                         initialDragIndex = null
                         currentDragIndex = null
                         autoScrollSpeed.floatValue = 0f
                         break
                     }
-                        if (change.changedToUpIgnoreConsumed()) {
-                            // onDragEnd
-                            initialDragIndex = null
-                            currentDragIndex = null
-                            autoScrollSpeed.floatValue = 0f
-                            break
-                        }
+                    if (change.changedToUpIgnoreConsumed()) {
+                        initialDragIndex = null
+                        currentDragIndex = null
+                        autoScrollSpeed.floatValue = 0f
+                        break
+                    }
 
-                        // onDrag - process it even if change.isConsumed is true to avoid race conditions!
-                        val raw = change.position
-                        change.consume()
-                    
-                    android.util.Log.e("DragToSelect", "onDrag: raw=$raw, initialDragIndex=$initialDragIndex")
+                    val raw = change.position
+                    change.consume()
+
                     if (initialDragIndex != null) {
                         val distB = gridState.layoutInfo.viewportSize.height - raw.y
                         val distT = raw.y
                         autoScrollSpeed.floatValue = when {
-                            distB < 150f -> (150f - distB) * 0.2f
-                            distT < 150f -> -(150f - distT) * 0.2f
+                            distB < edgeThresholdPx -> (edgeThresholdPx - distB) * 0.2f
+                            distT < edgeThresholdPx -> -(edgeThresholdPx - distT) * 0.2f
                             else -> 0f
                         }
 
@@ -238,12 +233,10 @@ fun <T> Modifier.dragToSelect(
                             raw.y >= it.offset.y + insetY && raw.y <= it.offset.y + it.size.height - insetY &&
                             raw.x >= it.offset.x + insetX && raw.x <= it.offset.x + it.size.width - insetX
                         }
-                        android.util.Log.e("DragToSelect", "onDrag item found: ${dragItem != null}, index=${dragItem?.index}")
-                        
+
                         val newIdx = if (dragItem != null) {
                             dragItem.index
                         } else {
-                            // Fallback for dragging into padding or fast swiping
                             val visibleItems = gridState.layoutInfo.visibleItemsInfo
                             if (visibleItems.isNotEmpty()) {
                                 val firstItem = visibleItems.first()
@@ -260,16 +253,15 @@ fun <T> Modifier.dragToSelect(
                             }
                         }
 
-                        android.util.Log.e("DragToSelect", "onDrag newIdx=$newIdx, currentDragIndex=$currentDragIndex")
                         if (newIdx != null && newIdx != currentDragIndex) {
                             val start = initialDragIndex!!
                             val activeRange = if (newIdx >= start) start..newIdx else newIdx..start
 
-                            val activeIds = activeRange.mapNotNull { i ->
-                                val iId = currentGetItemIdAtLayoutIndex(i)
-                                android.util.Log.e("DragToSelect", "activeRange map: layoutIndex=$i, id=$iId")
-                                iId
-                            }.toSet()
+                            val activeIds = buildSet(activeRange.last - activeRange.first + 1) {
+                                for (i in activeRange) {
+                                    currentGetItemIdAtLayoutIndex(i)?.let { add(it) }
+                                }
+                            }
 
                             val newSelection = initialSelectedIds.toMutableSet()
                             if (dragSelectState) {
@@ -278,12 +270,12 @@ fun <T> Modifier.dragToSelect(
                                 newSelection.removeAll(activeIds)
                             }
 
-                                currentOnSelectionChange(newSelection)
-                                currentDragIndex = newIdx
-                                haptic?.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                            }
+                            currentOnSelectionChange(newSelection)
+                            currentDragIndex = newIdx
+                            haptic?.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
                         }
                     }
+                }
             }
         }
     }

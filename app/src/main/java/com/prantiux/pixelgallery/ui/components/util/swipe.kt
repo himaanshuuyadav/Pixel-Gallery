@@ -2,6 +2,8 @@ package com.prantiux.pixelgallery.ui.components.util
 
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -13,6 +15,9 @@ fun Modifier.swipe(
     onDrag: (dragAmount: Float) -> Unit = {},
     onDragEnd: (velocity: Float) -> Unit = {}
 ): Modifier {
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDrag by rememberUpdatedState(onDrag)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
     return this then Modifier
         .pointerInput(enabled) {
             if (enabled) {
@@ -20,19 +25,19 @@ fun Modifier.swipe(
                 detectVerticalDragGestures(
                     onDragStart = {
                         velocityTracker.resetTracking()
-                        onDragStart()
+                        latestOnDragStart()
                     },
                     onVerticalDrag = { change, dragAmount ->
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        onDrag(dragAmount)
+                        latestOnDrag(dragAmount)
                         change.consume()
                     },
                     onDragEnd = {
                         val velocity = velocityTracker.calculateVelocity().y
-                        onDragEnd(velocity)
+                        latestOnDragEnd(velocity)
                     },
                     onDragCancel = {
-                        onDragEnd(0f)
+                        latestOnDragEnd(0f)
                     }
                 )
             }

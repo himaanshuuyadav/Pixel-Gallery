@@ -593,7 +593,7 @@ internal fun ExpressiveMorphingCrest(
                 }
                 .background(
                     color = animatedColor,
-                    shape = MorphPolygonShape(morph, morphProgress)
+                    shape = MorphPolygonShape(morph, { morphProgress })
                 )
         )
         content()

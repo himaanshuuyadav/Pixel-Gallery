@@ -80,7 +80,8 @@ class MediaRepository(private val context: Context) {
             .getAllSyncSignatures()
             .associateBy { it.id }
 
-        if (existingSignatures.isEmpty() && onEmptyCacheFastPath != null) {
+        val isInitialPopulate = existingSignatures.isEmpty()
+        if (isInitialPopulate && onEmptyCacheFastPath != null) {
             onEmptyCacheFastPath()
         }
 
@@ -88,6 +89,7 @@ class MediaRepository(private val context: Context) {
         val dayFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.getDefault())
         val monthFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM", java.util.Locale.getDefault())
         val changedOrNewEntities = ArrayList<MediaEntity>()
+        var totalChangedOrAdded = 0
 
         streamAllMediaBatches().collect { mediaBatch ->
             streamedItemCount += mediaBatch.size
@@ -123,6 +125,16 @@ class MediaRepository(private val context: Context) {
                             dateGroupMonth = monthFormatter.format(zonedDateTime)
                         )
                     )
+                    totalChangedOrAdded++
+                }
+            }
+
+            // Stream initial DB population in 400-row transactions so the Room Paging UI renders progressively
+            if (isInitialPopulate && changedOrNewEntities.size >= 400) {
+                val batchSnapshot = changedOrNewEntities.toList()
+                changedOrNewEntities.clear()
+                database.withTransaction {
+                    database.mediaDao().upsertAll(batchSnapshot)
                 }
             }
         }
@@ -146,7 +158,7 @@ class MediaRepository(private val context: Context) {
 
         MediaDeltaSyncResult(
             streamedCount = streamedItemCount,
-            changedOrAddedCount = changedOrNewEntities.size,
+            changedOrAddedCount = totalChangedOrAdded,
             removedCount = missingIds.size
         )
     }

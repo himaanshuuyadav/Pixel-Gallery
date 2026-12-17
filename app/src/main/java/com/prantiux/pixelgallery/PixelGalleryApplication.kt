@@ -24,16 +24,20 @@ class PixelGalleryApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val decodeDispatcher = Dispatchers.IO.limitedParallelism(4)
+        val fetchDispatcher = Dispatchers.IO.limitedParallelism(6)
         return ImageLoader.Builder(this)
             .components {
                 add(VideoFrameDecoder.Factory())
                 add(com.prantiux.pixelgallery.image.MediaStoreThumbnailFetcher.Factory(this@PixelGalleryApplication))
                 add(com.prantiux.pixelgallery.image.SecureMediaFetcher.Factory(this@PixelGalleryApplication))
             }
-            .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+            .fetcherDispatcher(fetchDispatcher)
+            .decoderDispatcher(decodeDispatcher)
+            .allowHardware(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                    .maxSizePercent(0.24)
                     .strongReferencesEnabled(true)
                     .build()
             }

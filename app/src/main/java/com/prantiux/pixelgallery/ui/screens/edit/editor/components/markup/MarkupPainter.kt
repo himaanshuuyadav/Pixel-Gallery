@@ -2,6 +2,7 @@ package com.prantiux.pixelgallery.ui.screens.edit.editor.components.markup
 
 import android.graphics.Bitmap
 import android.graphics.Paint
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
@@ -127,7 +129,7 @@ fun MarkupPainter(
                 painterMotionEvent = PainterMotionEvent.Idle
             }
             androidx.compose.runtime.withFrameNanos { }
-            delay(50)
+            androidx.compose.runtime.withFrameNanos { }
             mutex.withLock {
                 val image = graphicsLayer.toImageBitmap().asAndroidBitmap()
                 applyDrawing(image) {
@@ -141,12 +143,10 @@ fun MarkupPainter(
         }
     }
 
-    AsyncImage(
-        model = bitmap,
-        contentDescription = null,
-        modifier = Modifier
-            .wrapContentSize()
-            .onSizeChanged { canvasLayoutSize = it }
+    val directBitmap = remember(bitmap) { (bitmap as? Bitmap)?.asImageBitmap() }
+    val canvasModifier = Modifier
+        .wrapContentSize()
+        .onSizeChanged { canvasLayoutSize = it }
             // Pinch-to-zoom, two-finger pan, single-finger Touch pan, and two-finger text rotation
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -627,8 +627,23 @@ fun MarkupPainter(
                 }
             }
             .then(modifier)
-    )
+    if (directBitmap != null) {
+        Image(
+            bitmap = directBitmap,
+            contentDescription = null,
+            modifier = canvasModifier
+        )
+    } else {
+        AsyncImage(
+            model = bitmap,
+            contentDescription = null,
+            modifier = canvasModifier
+        )
+    }
 }
+
+private val sharedMarkupMeasurePaint = Paint().apply { isAntiAlias = true }
+private val sharedMarkupDrawPaint = Paint().apply { isAntiAlias = true }
 
 /**
  * Inverse-rotate a point around a center by the given angle (degrees).
@@ -712,17 +727,18 @@ private fun measureTextBounds(annotation: TextAnnotation, canvasSize: Size): Rec
     val textSize = annotation.fontSize * canvasSize.height
     val x = annotation.position.x * canvasSize.width
     val y = annotation.position.y * canvasSize.height
-    val paint = Paint().apply {
+    val paint = sharedMarkupMeasurePaint.apply {
         this.textSize = textSize
-        isAntiAlias = true
     }
-    val lines = annotation.text.split("\n")
     var maxWidth = 0f
-    lines.forEach { line ->
+    var lineCount = 0
+    annotation.text.lineSequence().forEach { line ->
         val w = paint.measureText(line)
         if (w > maxWidth) maxWidth = w
+        lineCount++
     }
-    val totalHeight = lines.size * textSize * 1.2f
+    if (lineCount == 0) lineCount = 1
+    val totalHeight = lineCount * textSize * 1.2f
     return Rect(
         left = x,
         top = y - textSize, // baseline offset
@@ -776,12 +792,10 @@ private fun DrawScope.drawTextAnnotations(
         val textSize = annotation.fontSize * canvasSize.height
         val x = annotation.position.x * canvasSize.width
         val y = annotation.position.y * canvasSize.height
-        val textPaint = Paint().apply {
+        val textPaint = sharedMarkupDrawPaint.apply {
             color = annotation.color.toArgb()
             this.textSize = textSize
-            isAntiAlias = true
         }
-        val lines = annotation.text.split("\n")
         if (annotation.rotation != 0f) {
             val bounds = measureTextBounds(annotation, canvasSize)
             val cx = bounds.center.x
@@ -789,13 +803,15 @@ private fun DrawScope.drawTextAnnotations(
             nativeCanvas.save()
             nativeCanvas.rotate(annotation.rotation, cx, cy)
         }
-        lines.forEachIndexed { index, line ->
+        var lineIndex = 0
+        annotation.text.lineSequence().forEach { line ->
             nativeCanvas.drawText(
                 line,
                 x,
-                y + index * (textSize * 1.2f),
+                y + lineIndex * (textSize * 1.2f),
                 textPaint
             )
+            lineIndex++
         }
         if (annotation.rotation != 0f) {
             nativeCanvas.restore()

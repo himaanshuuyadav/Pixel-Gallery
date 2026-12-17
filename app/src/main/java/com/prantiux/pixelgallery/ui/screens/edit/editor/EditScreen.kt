@@ -398,7 +398,7 @@ fun EditScreen2(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (cropState.isCropping || requestMarkupApply) Modifier.blur(animatedBlurRadius) else Modifier)
+            .then(if (cropState.isCropping) Modifier.blur(animatedBlurRadius) else Modifier)
             .background(MaterialTheme.colorScheme.background)
     ) {
         // Top Bars
@@ -1223,8 +1223,7 @@ fun EditScreen2(
                         2 -> {
                         // Show the CropScrubber (with Save/Cancel buttons)
                         val density = LocalDensity.current
-                        val scrubberHeight = remember { bottomToolbarHeight }
-                        val heightDp = with(density) { scrubberHeight.toDp() }
+                        val heightDp = with(density) { bottomToolbarHeight.toDp() }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1422,16 +1421,16 @@ fun EditScreen2(
             showAspectMenu = false
         }
 
-        // Tier 2: Apply/cancel markup on drawing mode back press
+        // Tier 2: Cancel markup cleanly on system Back (matches explicit Cancel button and restores backup markup)
         BackHandler(enabled = isMarkupDrawing) {
-            if (paths.isNotEmpty() || textAnnotations.isNotEmpty()) {
-                requestMarkupApply = true
-            } else {
-                clearDrawing()
-                textAnnotations = emptyList()
-                selectedTextIndex = -1
-                navController.popBackStack()
+            clearDrawing()
+            textAnnotations = emptyList()
+            selectedTextIndex = -1
+            entryMarkupBackup?.let { backup ->
+                restoreMarkupBackup(backup)
+                entryMarkupBackup = null
             }
+            navController.popBackStack()
         }
 
         // Tier 3: Crop Scrubbing Mode -> cancel crop/rotation adjustments

@@ -115,6 +115,7 @@ fun AlbumsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var tabAnimationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val settingsDataStore = remember { SettingsDataStore(context) }
     
     // UNFILTERED: Use allCategorizedAlbumsFlow (not affected by Photos View Settings filter)
@@ -233,7 +234,8 @@ fun AlbumsScreen(
                                 return@AlbumsHeaderWithTabs
                             }
 
-                            scope.launch {
+                            tabAnimationJob?.cancel()
+                            tabAnimationJob = scope.launch {
                                 dragOffset.stop()
                                 tabTransitionTargetIndex = index
 
@@ -1186,7 +1188,7 @@ fun OtherAlbumsSection(
     favoriteAlbums: Set<String> = emptySet(),
     exitingIds: Set<String> = emptySet()
 ) {
-    val carouselState = rememberCarouselState { albums.size }
+    val carouselState = key(albums.size) { rememberCarouselState { albums.size } }
 
     Column(
         modifier = Modifier
@@ -1603,11 +1605,11 @@ fun ReorderBottomSheet(
     var isDoneConfirming by remember { mutableStateOf(false) }
     var dragStartMs by remember { mutableStateOf<Long?>(null) }
 
-    // Unified list architecture for seamless drag across categories.
-    var allAlbumsList by remember(mainAlbums, otherAlbums) {
+    // Unified list architecture decoupled from live background sync updates while sheet is open.
+    var allAlbumsList by remember {
         mutableStateOf((mainAlbums + otherAlbums).toMutableList())
     }
-    var mainCount by remember(mainAlbums) { mutableStateOf(mainAlbums.size) }
+    var mainCount by remember { mutableStateOf(mainAlbums.size) }
 
     val albumsOrderRotation by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (albumsOrderExpanded) 180f else 0f,

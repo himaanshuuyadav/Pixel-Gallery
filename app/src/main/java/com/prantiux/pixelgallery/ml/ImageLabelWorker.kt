@@ -152,6 +152,15 @@ class ImageLabelWorker(
                     val chunk = mediaDao.getUnlabeledImagesBatch(chunkLimit)
                     if (chunk.isEmpty()) break
 
+                    val chunkCharging = if (userInitiated) false else ImageLabelScheduler.isCharging(applicationContext)
+                    val chunkForeground = isAppInForeground()
+                    val chunkThrottled = isThermalThrottled()
+                    val chunkAdaptiveDelayMs = MlIndexingPolicy.computeAdaptiveDelayMs(
+                        isCharging = chunkCharging || userInitiated,
+                        isAppInForeground = chunkForeground,
+                        isThermalThrottled = chunkThrottled
+                    )
+
                     coroutineScope {
                         val frameChannel = Channel<DecodedLabelFrame>(capacity = 2)
 
@@ -262,13 +271,20 @@ class ImageLabelWorker(
                                         flushPending(force = false)
 
                                         if (isStopped) break
-                                        if (!userInitiated && !ImageLabelScheduler.isCharging(applicationContext)) break
+                                        // Sample power/foreground state every 16 frames instead of per image
+                                        val shouldRecheckEnv = processedThisSession % 16 == 0
+                                        val currentCharging = if (shouldRecheckEnv && !userInitiated) {
+                                            ImageLabelScheduler.isCharging(applicationContext)
+                                        } else true
+                                        if (!userInitiated && !currentCharging) break
 
-                                        val delayMs = MlIndexingPolicy.computeAdaptiveDelayMs(
-                                            isCharging = ImageLabelScheduler.isCharging(applicationContext),
-                                            isAppInForeground = isAppInForeground(),
-                                            isThermalThrottled = isThermalThrottled()
-                                        )
+                                        val delayMs = if (shouldRecheckEnv) {
+                                            MlIndexingPolicy.computeAdaptiveDelayMs(
+                                                isCharging = currentCharging || userInitiated,
+                                                isAppInForeground = isAppInForeground(),
+                                                isThermalThrottled = isThermalThrottled()
+                                            )
+                                        } else chunkAdaptiveDelayMs
                                         if (delayMs > 0L) {
                                             delay(delayMs)
                                         }

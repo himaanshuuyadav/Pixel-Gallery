@@ -49,6 +49,11 @@ object SecureVaultCrypto {
 
     private val LEGACY_STATIC_SALT = "PixelGallerySecureVaultStaticSalt".toByteArray(Charsets.UTF_8)
     private val secureRandom = SecureRandom()
+    private val sessionDerivedKeyCache = java.util.concurrent.ConcurrentHashMap<String, SecretKeySpec>()
+
+    fun clearDerivedFileKeyCache() {
+        sessionDerivedKeyCache.clear()
+    }
 
     @Synchronized
     private fun getOrCreateKeystoreKey(): SecretKey {
@@ -101,12 +106,22 @@ object SecureVaultCrypto {
     }
 
     fun deriveFileAesKey(pin: CharArray, salt: ByteArray, iterations: Int = FILE_PBKDF2_ITERATIONS): SecretKeySpec {
+        val cacheKey = if (iterations == FILE_PBKDF2_ITERATIONS) {
+            Base64.encodeToString(salt, Base64.NO_WRAP)
+        } else null
+        if (cacheKey != null) {
+            sessionDerivedKeyCache[cacheKey]?.let { return it }
+        }
         val keyBytes = derivePbkdf2(pin, salt, iterations)
-        return try {
+        val spec = try {
             SecretKeySpec(keyBytes, "AES")
         } finally {
             keyBytes.fill(0)
         }
+        if (cacheKey != null) {
+            sessionDerivedKeyCache[cacheKey] = spec
+        }
+        return spec
     }
 
     /**
@@ -287,15 +302,10 @@ object AppLockCoordinator {
     @Volatile
     var suppressNextBackgroundLock: Boolean = false
 
-    @Volatile
-    var lastShareTimestampMs: Long = 0L
-
     private var activeSecureScreens = 0
-    private var appLockEnabled = false
 
     @Synchronized
     fun setAppLockEnabled(activity: android.app.Activity?, enabled: Boolean) {
-        appLockEnabled = enabled
         applyWindowSecureFlag(activity)
     }
 

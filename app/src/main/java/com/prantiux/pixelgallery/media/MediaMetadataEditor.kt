@@ -61,8 +61,7 @@ object MediaMetadataEditor {
         "image/jpeg",
         "image/jpg",
         "image/png",
-        "image/webp",
-        "image/x-adobe-dng"
+        "image/webp"
     )
 
     private val GPS_EXIF_TAGS = listOf(

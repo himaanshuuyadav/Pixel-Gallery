@@ -8,6 +8,33 @@ import java.util.*
  * Supports: file name, album, media type, date, and size filtering
  */
 object SearchEngine {
+
+    private val YEAR_SEARCH_REGEX = Regex("\\b(202[0-9]|201[0-9])\\b")
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val KEYWORD_STRIP_REGEXES: List<Regex> by lazy {
+        val dateKeywords = listOf(
+            "today", "yesterday", "this week", "last week", "this month", "last month",
+            "january", "february", "march", "april", "may", "june",
+            "july", "august", "september", "october", "november", "december",
+            "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
+        ).sortedByDescending { it.length }
+        val typeKeywords = listOf(
+            "photos", "photo", "images", "image", "videos", "video",
+            "gifs", "gif", "screenshots", "screenshot", "camera",
+            "favourites", "favourite", "favorites", "favorite",
+            "selfies", "selfie"
+        ).sortedByDescending { it.length }
+        val sizeKeywords = listOf("small", "medium", "large")
+        val commonWords = listOf("from", "in", "on", "the", "a", "an")
+
+        buildList {
+            dateKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+            add(YEAR_SEARCH_REGEX)
+            typeKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+            sizeKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+            commonWords.forEach { add(Regex("\\b$it\\b")) }
+        }
+    }
     
     /**
      * Search results with priority ordering
@@ -86,8 +113,8 @@ object SearchEngine {
             query.contains("last week") -> DateFilter.LastWeek
             query.contains("this month") -> DateFilter.ThisMonth
             query.contains("last month") -> DateFilter.LastMonth
-            query.matches(Regex(".*\\b(202[0-9]|201[0-9])\\b.*")) -> {
-                val year = Regex("\\b(202[0-9]|201[0-9])\\b").find(query)?.value?.toInt()
+            YEAR_SEARCH_REGEX.containsMatchIn(query) -> {
+                val year = YEAR_SEARCH_REGEX.find(query)?.value?.toInt()
                 if (year != null) DateFilter.Year(year) else null
             }
             query.contains("january") || query.contains("jan ") -> DateFilter.Month(Calendar.JANUARY)
@@ -139,43 +166,10 @@ object SearchEngine {
      */
     private fun removeFilterKeywords(query: String): String {
         var cleaned = query
-
-        // Remove date keywords longest-first with word boundaries
-        val dateKeywords = listOf(
-            "today", "yesterday", "this week", "last week", "this month", "last month",
-            "january", "february", "march", "april", "may", "june",
-            "july", "august", "september", "october", "november", "december",
-            "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
-        ).sortedByDescending { it.length }
-        dateKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        for (regex in KEYWORD_STRIP_REGEXES) {
+            cleaned = cleaned.replace(regex, "")
         }
-
-        // Remove year patterns
-        cleaned = cleaned.replace(Regex("\\b(202[0-9]|201[0-9])\\b"), "")
-
-        // Remove type keywords longest-first with word boundaries
-        val typeKeywords = listOf(
-            "photos", "photo", "images", "image", "videos", "video",
-            "gifs", "gif", "screenshots", "screenshot", "camera",
-            "favourites", "favourite", "favorites", "favorite",
-            "selfies", "selfie"
-        ).sortedByDescending { it.length }
-        typeKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
-        }
-
-        // Remove size keywords with word boundaries
-        val sizeKeywords = listOf("small", "medium", "large")
-        sizeKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
-        }
-
-        // Remove common words
-        val commonWords = listOf("from", "in", "on", "the", "a", "an")
-        commonWords.forEach { cleaned = cleaned.replace(Regex("\\b$it\\b"), "") }
-
-        return cleaned.trim().replace(Regex("\\s+"), " ")
+        return cleaned.trim().replace(WHITESPACE_REGEX, " ")
     }
     
     /**

@@ -210,7 +210,9 @@ fun RecycleBinContent(
     val coroutineScope = rememberCoroutineScope()
     val navBarHeight = calculateNavBarPadding()
     val subPageNavBarHeight = calculateSubPageNavBarPadding()
-    val effectiveSelectionPadding = if (isSelectionMode) navBarHeight else subPageNavBarHeight
+    val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
+    val restoreSuccessMessage by viewModel.restoreSuccessMessage.collectAsState()
+    val effectiveSelectionPadding = if (isSelectionMode || deleteSuccessMessage != null || restoreSuccessMessage != null) navBarHeight else subPageNavBarHeight
     var showEmptyBinDialog by remember { mutableStateOf(false) }
     val view = LocalView.current
     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
@@ -519,7 +521,9 @@ fun RecycleBinContent(
                                         .then(
                                             if (index == 0) {
                                                 Modifier.onGloballyPositioned { coords ->
-                                                    if (firstHeaderTopPx == null) {
+                                                    if (firstHeaderTopPx == null ||
+                                                        (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0)
+                                                    ) {
                                                         firstHeaderTopPx = coords.positionInRoot().y
                                                     }
                                                 }
@@ -624,8 +628,6 @@ fun RecycleBinContent(
         )
         
         // Selection Top Bar - overlay above navigation bar
-        val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
-        val restoreSuccessMessage by viewModel.restoreSuccessMessage.collectAsState()
         com.prantiux.pixelgallery.ui.components.SelectionCountBar(
             isVisible = (isSelectionMode || deleteSuccessMessage != null || restoreSuccessMessage != null) && !isDeleteConfirmationActive && !isRestoreConfirmationActive,
             selectedCount = selectedItems.size,

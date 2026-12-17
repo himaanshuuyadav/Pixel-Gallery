@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import java.text.SimpleDateFormat
@@ -118,6 +119,63 @@ class MediaViewModel : ViewModel() {
         private const val FINAL_STAGE_SPLIT_START = 1000
         private const val FINAL_STAGE_STEP_SIZE = 100
         private const val LARGE_BATCH_EMIT_DELAY_MS = 12L
+
+        private val SEARCH_TODAY_REGEX = Regex("\\btoday\\b")
+        private val SEARCH_YESTERDAY_REGEX = Regex("\\byesterday\\b")
+        private val SEARCH_THIS_WEEK_REGEX = Regex("\\bthis week\\b")
+        private val SEARCH_LAST_WEEK_REGEX = Regex("\\blast week\\b")
+        private val SEARCH_THIS_MONTH_REGEX = Regex("\\bthis month\\b")
+        private val SEARCH_LAST_MONTH_REGEX = Regex("\\blast month\\b")
+        private val SEARCH_YEAR_REGEX = Regex("\\b(202[0-9]|201[0-9])\\b")
+        private val SEARCH_MONTH_REGEXES = listOf(
+            Regex("\\b(january|jan)\\b") to Calendar.JANUARY,
+            Regex("\\b(february|feb)\\b") to Calendar.FEBRUARY,
+            Regex("\\b(march|mar)\\b") to Calendar.MARCH,
+            Regex("\\b(april|apr)\\b") to Calendar.APRIL,
+            Regex("\\bmay\\b") to Calendar.MAY,
+            Regex("\\b(june|jun)\\b") to Calendar.JUNE,
+            Regex("\\b(july|jul)\\b") to Calendar.JULY,
+            Regex("\\b(august|aug)\\b") to Calendar.AUGUST,
+            Regex("\\b(september|sep)\\b") to Calendar.SEPTEMBER,
+            Regex("\\b(october|oct)\\b") to Calendar.OCTOBER,
+            Regex("\\b(november|nov)\\b") to Calendar.NOVEMBER,
+            Regex("\\b(december|dec)\\b") to Calendar.DECEMBER
+        )
+        private val SEARCH_VIDEOS_REGEX = Regex("\\b(videos?|mp4|movies?|recordings?)\\b")
+        private val SEARCH_PHOTOS_REGEX = Regex("\\b(photos?|images?|pictures?|pics?)\\b")
+        private val SEARCH_GIFS_REGEX = Regex("\\b(gifs?|animations?|animated)\\b")
+        private val SEARCH_SCREENSHOTS_REGEX = Regex("\\b(screenshots?|screen captures?|capture|ss)\\b")
+        private val SEARCH_CAMERA_REGEX = Regex("\\b(camera|dcim|shots?)\\b")
+        private val SEARCH_SMALL_REGEX = Regex("\\bsmall\\b")
+        private val SEARCH_MEDIUM_REGEX = Regex("\\bmedium\\b")
+        private val SEARCH_LARGE_REGEX = Regex("\\blarge\\b")
+        private val SEARCH_WHITESPACE_REGEX = Regex("\\s+")
+        private val SEARCH_STRIP_KEYWORD_REGEXES: List<Regex> by lazy {
+            val dateKeywords = listOf(
+                "today", "yesterday", "this week", "last week", "this month", "last month",
+                "january", "february", "march", "april", "may", "june",
+                "july", "august", "september", "october", "november", "december",
+                "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
+            )
+            val typeKeywords = listOf(
+                "photos", "photo", "images", "image", "pictures", "picture", "pics", "pic",
+                "videos", "video", "movies", "movie", "recordings", "recording", "mp4",
+                "animations", "animation", "animated", "gifs", "gif",
+                "screenshots", "screenshot", "screen capture", "ss",
+                "camera", "dcim", "shots", "shot", "captured",
+                "favourites", "favourite", "favorites", "favorite",
+                "selfies", "selfie"
+            ).sortedByDescending { it.length }
+            val sizeKeywords = listOf("small", "medium", "large")
+            val commonWords = listOf("from", "in", "on", "the", "a", "an", "file", "files")
+            buildList {
+                dateKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+                add(SEARCH_YEAR_REGEX)
+                typeKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+                sizeKeywords.forEach { add(Regex("\\b${Regex.escape(it)}\\b")) }
+                commonWords.forEach { add(Regex("\\b$it\\b")) }
+            }
+        }
     }
 
     private lateinit var repository: MediaRepository
@@ -143,10 +201,7 @@ class MediaViewModel : ViewModel() {
 
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-    
-    // Fast path flow for immediate UI rendering on first launch
-    private val _fastMediaFlow = MutableStateFlow<List<MediaItem>?>(null)
-    
+
     private val _mediaPermissionsGranted = MutableStateFlow(false)
     val mediaPermissionsGranted: StateFlow<Boolean> = _mediaPermissionsGranted.asStateFlow()
 
@@ -720,6 +775,7 @@ class MediaViewModel : ViewModel() {
                 }
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SearchState.Idle)
     
     // Recent searches from DataStore
@@ -889,26 +945,15 @@ class MediaViewModel : ViewModel() {
             if (!ready) {
                 flowOf(emptyList())
             } else {
-                _fastMediaFlow.combine(mediaEntitiesFlow) { fastMedia, entities ->
-                    Pair(fastMedia, entities)
-                }
-                .combine(database.favoriteDao().getAllFavoriteIdsFlow()) { pair, favIds ->
-                    val (fastMedia, entities) = pair
-                    withContext(Dispatchers.Default) {
-                        if (fastMedia != null && entities.isEmpty()) {
-                            if (BuildConfig.DEBUG) {
-                                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d(GALLERY_PERF_TAG, "mediaFlow: Emitting FAST PATH batch (${fastMedia.size} items)")
-                            }
-                            val favSet = favIds.toSet()
-                            if (favSet.isEmpty()) fastMedia else fastMedia.map { if (it.id in favSet) it.copy(isFavorite = true) else it }
-                        } else {
+                mediaEntitiesFlow
+                    .combine(database.favoriteDao().getAllFavoriteIdsFlow()) { entities, favIds ->
+                        withContext(Dispatchers.Default) {
                             traceGalleryPerf("mediaFlow.mapEntities") {
                                 logPerfIfLarge("mediaFlow.toMediaItems", entities.size)
                                 entities.toMediaItems(favIds.toSet()).toList()
                             }
                         }
                     }
-                }
                 .combine(_selectedAlbums) { mediaItems, selectedAlbums ->
                     mediaItems to selectedAlbums
                 }
@@ -991,7 +1036,7 @@ class MediaViewModel : ViewModel() {
         val selected: Set<String>?,
         val hidden: Set<String>,
         val sortMode: SortMode,
-        val gridType: GridType
+        val isDay: Boolean
     )
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -1006,18 +1051,20 @@ class MediaViewModel : ViewModel() {
                     _sortMode,
                     _gridType
                 ) { selected, hidden, sortMode, gridType ->
-                    PagedMediaState(true, selected, hidden, sortMode, gridType)
-                }.flatMapLatest { state ->
+                    PagedMediaState(true, selected, hidden, sortMode, gridType.isDay)
+                }
+                .distinctUntilChanged()
+                .flatMapLatest { state ->
                     val effectiveSelected = if (state.selected == null) null else state.selected - state.hidden
                     if (effectiveSelected != null && effectiveSelected.isEmpty()) {
                         flowOf(PagingData.empty())
                     } else {
                         Pager(
                             config = PagingConfig(
-                                pageSize = 100, 
-                                initialLoadSize = 100,
-                                enablePlaceholders = false, 
-                                prefetchDistance = 200
+                                pageSize = 120,
+                                initialLoadSize = 180,
+                                enablePlaceholders = false,
+                                prefetchDistance = 300
                             ),
                             pagingSourceFactory = {
                                 if (effectiveSelected == null) {
@@ -1067,11 +1114,11 @@ class MediaViewModel : ViewModel() {
                                     val afterMedia = after as? MediaGridItem.Media ?: return@insertSeparators null
                                     val beforeMedia = before as? MediaGridItem.Media
 
-                                    val beforeGroup = beforeMedia?.let { if (state.gridType.isDay) it.mediaItem.dateGroupDay else it.mediaItem.dateGroupMonth }
-                                    val afterGroup = if (state.gridType.isDay) afterMedia.mediaItem.dateGroupDay else afterMedia.mediaItem.dateGroupMonth
+                                    val beforeGroup = beforeMedia?.let { if (state.isDay) it.mediaItem.dateGroupDay else it.mediaItem.dateGroupMonth }
+                                    val afterGroup = if (state.isDay) afterMedia.mediaItem.dateGroupDay else afterMedia.mediaItem.dateGroupMonth
 
                                     if (beforeGroup != afterGroup) {
-                                        val displayDate = formatDisplayDate(afterMedia.mediaItem.dateAdded * 1000L, state.gridType.isDay)
+                                        val displayDate = formatDisplayDate(afterMedia.mediaItem.dateAdded * 1000L, state.isDay)
                                         MediaGridItem.Header(displayDate = displayDate, dateGroupKey = afterGroup)
                                     } else {
                                         null
@@ -1375,89 +1422,48 @@ class MediaViewModel : ViewModel() {
 
     private fun detectSearchDateFilter(query: String): SearchEngine.DateFilter? {
         return when {
-            Regex("\\btoday\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Today
-            Regex("\\byesterday\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Yesterday
-            Regex("\\bthis week\\b").containsMatchIn(query) -> SearchEngine.DateFilter.ThisWeek
-            Regex("\\blast week\\b").containsMatchIn(query) -> SearchEngine.DateFilter.LastWeek
-            Regex("\\bthis month\\b").containsMatchIn(query) -> SearchEngine.DateFilter.ThisMonth
-            Regex("\\blast month\\b").containsMatchIn(query) -> SearchEngine.DateFilter.LastMonth
-            Regex("\\b(202[0-9]|201[0-9])\\b").containsMatchIn(query) -> {
-                val year = Regex("\\b(202[0-9]|201[0-9])\\b").find(query)?.value?.toIntOrNull()
+            SEARCH_TODAY_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.Today
+            SEARCH_YESTERDAY_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.Yesterday
+            SEARCH_THIS_WEEK_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.ThisWeek
+            SEARCH_LAST_WEEK_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.LastWeek
+            SEARCH_THIS_MONTH_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.ThisMonth
+            SEARCH_LAST_MONTH_REGEX.containsMatchIn(query) -> SearchEngine.DateFilter.LastMonth
+            SEARCH_YEAR_REGEX.containsMatchIn(query) -> {
+                val year = SEARCH_YEAR_REGEX.find(query)?.value?.toIntOrNull()
                 if (year != null) SearchEngine.DateFilter.Year(year) else null
             }
-            Regex("\\b(january|jan)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JANUARY)
-            Regex("\\b(february|feb)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.FEBRUARY)
-            Regex("\\b(march|mar)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.MARCH)
-            Regex("\\b(april|apr)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.APRIL)
-            Regex("\\bmay\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.MAY)
-            Regex("\\b(june|jun)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JUNE)
-            Regex("\\b(july|jul)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.JULY)
-            Regex("\\b(august|aug)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.AUGUST)
-            Regex("\\b(september|sep)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.SEPTEMBER)
-            Regex("\\b(october|oct)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.OCTOBER)
-            Regex("\\b(november|nov)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.NOVEMBER)
-            Regex("\\b(december|dec)\\b").containsMatchIn(query) -> SearchEngine.DateFilter.Month(java.util.Calendar.DECEMBER)
-            else -> null
+            else -> SEARCH_MONTH_REGEXES.firstOrNull { (regex, _) ->
+                regex.containsMatchIn(query)
+            }?.second?.let { month -> SearchEngine.DateFilter.Month(month) }
         }
     }
 
     private fun detectSearchMediaTypeFilter(query: String): SearchEngine.MediaTypeFilter? {
         return when {
-            Regex("\\b(videos?|mp4|movies?|recordings?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Videos
-            Regex("\\b(photos?|images?|pictures?|pics?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Photos
-            Regex("\\b(gifs?|animations?|animated)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Gifs
-            Regex("\\b(screenshots?|screen captures?|capture|ss)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Screenshots
-            Regex("\\b(camera|dcim|shots?)\\b").containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Camera
+            SEARCH_VIDEOS_REGEX.containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Videos
+            SEARCH_PHOTOS_REGEX.containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Photos
+            SEARCH_GIFS_REGEX.containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Gifs
+            SEARCH_SCREENSHOTS_REGEX.containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Screenshots
+            SEARCH_CAMERA_REGEX.containsMatchIn(query) -> SearchEngine.MediaTypeFilter.Camera
             else -> null
         }
     }
 
     private fun detectSearchSizeFilter(query: String): SearchEngine.SizeFilter? {
         return when {
-            Regex("\\bsmall\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Small
-            Regex("\\bmedium\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Medium
-            Regex("\\blarge\\b").containsMatchIn(query) -> SearchEngine.SizeFilter.Large
+            SEARCH_SMALL_REGEX.containsMatchIn(query) -> SearchEngine.SizeFilter.Small
+            SEARCH_MEDIUM_REGEX.containsMatchIn(query) -> SearchEngine.SizeFilter.Medium
+            SEARCH_LARGE_REGEX.containsMatchIn(query) -> SearchEngine.SizeFilter.Large
             else -> null
         }
     }
 
     private fun removeKeywords(query: String): String {
         var cleaned = query
-
-        val dateKeywords = listOf(
-            "today", "yesterday", "this week", "last week", "this month", "last month",
-            "january", "february", "march", "april", "may", "june",
-            "july", "august", "september", "october", "november", "december",
-            "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
-        )
-        dateKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
+        for (regex in SEARCH_STRIP_KEYWORD_REGEXES) {
+            cleaned = cleaned.replace(regex, "")
         }
-
-        cleaned = cleaned.replace(Regex("\\b(202[0-9]|201[0-9])\\b"), "")
-
-        val typeKeywords = listOf(
-            "photos", "photo", "images", "image", "pictures", "picture", "pics", "pic",
-            "videos", "video", "movies", "movie", "recordings", "recording", "mp4",
-            "animations", "animation", "animated", "gifs", "gif",
-            "screenshots", "screenshot", "screen capture", "ss",
-            "camera", "dcim", "shots", "shot", "captured",
-            "favourites", "favourite", "favorites", "favorite",
-            "selfies", "selfie"
-        ).sortedByDescending { it.length }
-        typeKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
-        }
-
-        val sizeKeywords = listOf("small", "medium", "large")
-        sizeKeywords.forEach { kw ->
-            cleaned = cleaned.replace(Regex("\\b${Regex.escape(kw)}\\b"), "")
-        }
-
-        val commonWords = listOf("from", "in", "on", "the", "a", "an", "file", "files")
-        commonWords.forEach { cleaned = cleaned.replace(Regex("\\b$it\\b"), "") }
-
-        return cleaned.trim().replace(Regex("\\s+"), " ")
+        return cleaned.trim().replace(SEARCH_WHITESPACE_REGEX, " ")
     }
     
     private fun parseMediaTypeFilter(filter: SearchEngine.MediaTypeFilter): Pair<Boolean, String> {
@@ -1829,14 +1835,15 @@ class MediaViewModel : ViewModel() {
         // Observe WorkManager for ML labeling progress
         observeLabelingProgress(appContext)
 
-        // Update fully selected date groups whenever selection changes
+        // Update fully selected date groups whenever selection changes (debounced so rapid drag-select doesn't thrash SQLite)
         viewModelScope.launch {
-            _selectedItems.collect { selectedIds ->
+            _selectedItems.collectLatest { selectedIds ->
                 if (selectedIds.isEmpty()) {
                     _fullySelectedDateGroups.value = emptySet()
-                    return@collect
+                    return@collectLatest
                 }
 
+                delay(100)
                 withContext(Dispatchers.IO) {
                     val entities = database.mediaDao().getMediaByIdsChunked(selectedIds.toList())
                     val dayGroups = entities.groupBy { it.dateGroupDay }
@@ -2007,9 +2014,7 @@ class MediaViewModel : ViewModel() {
             if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("SYNC_ENGINE", "refresh(): Starting delta MediaStore → Room sync")
 
             try {
-                val syncResult = repository.syncMediaStoreDeltaToRoom(database) {
-                    _fastMediaFlow.value = repository.fetchInitialFastBatch(250)
-                }
+                val syncResult = repository.syncMediaStoreDeltaToRoom(database)
                 streamedItemCount = syncResult.streamedCount
 
                 if (syncResult.changedOrAddedCount > 0 || syncResult.removedCount > 0) {
@@ -2025,8 +2030,6 @@ class MediaViewModel : ViewModel() {
                     loadTrashedItems(context, showLoader = false)
                 }
 
-                // Clear startup fast-path memory batch once Room has synced
-                _fastMediaFlow.value = null
                 lastSyncCompletedMs = SystemClock.elapsedRealtime()
 
                 if (BuildConfig.DEBUG) {
@@ -2061,7 +2064,7 @@ class MediaViewModel : ViewModel() {
                 }
 
                 if (triggerPendingRefresh) {
-                    refresh(context, showLoader = false)
+                    refresh(context, showLoader = false, force = true)
                 }
             }
         }
@@ -2441,19 +2444,21 @@ class MediaViewModel : ViewModel() {
                 } else {
                     // Android 10 (Q) and older: attempt delete and handle RecoverableSecurityException
                     val selectedIds = _selectedItems.value.toList()
-                    val uris = withContext(Dispatchers.IO) {
+                    val selectedEntities = withContext(Dispatchers.IO) {
                         selectedIds.chunked(900).flatMap { chunk ->
                             database.mediaDao().getMediaByIds(chunk)
-                        }.map { android.net.Uri.parse(it.uri) }
+                        }
                     }
+                    val entityPairs = selectedEntities.map { android.net.Uri.parse(it.uri) to it.id }
+                    val uris = entityPairs.map { it.first }
                     val attempt = repository.tryDeleteOrGetRecoverablePendingIntent(context, uris)
                     val deletedSet = attempt.deletedUris.toSet()
-                    val deletedNowIds = uris.zip(selectedIds).filter { (uri, _) -> uri in deletedSet }.map { it.second }
+                    val deletedNowIds = entityPairs.filter { (uri, _) -> uri in deletedSet }.map { it.second }
                     if (deletedNowIds.isNotEmpty()) {
                         removeMediaFromRoom(deletedNowIds)
                         markLocalMutation()
                     }
-                    val remainingPairs = uris.zip(selectedIds).filter { (uri, _) -> uri !in deletedSet }
+                    val remainingPairs = entityPairs.filter { (uri, _) -> uri !in deletedSet }
                     if (attempt.recoverableIntent != null && permanentDeleteRequestLauncher != null && remainingPairs.isNotEmpty()) {
                         pendingDeleteUris = remainingPairs.map { it.first }
                         pendingDeleteIds = remainingPairs.map { it.second }
@@ -2483,29 +2488,36 @@ class MediaViewModel : ViewModel() {
                     return@launch
                 }
                 
-                val mediaEntities = database.mediaDao().getMediaByIdsChunked(selectedIds)
+                val mediaEntities = withContext(Dispatchers.IO) {
+                    database.mediaDao().getMediaByIdsChunked(selectedIds)
+                }
                 var successCount = 0
                 val urisToDelete = mutableListOf<android.net.Uri>()
                 val idsToDelete = mutableListOf<Long>()
                 val createdSecureFiles = mutableListOf<File>()
                 
-                for (entity in mediaEntities) {
-                    val createdFile = secureRepository.moveToSecureFolder(entity.toMediaItem(), pin)
-                    if (createdFile != null) {
-                        successCount++
-                        createdSecureFiles.add(createdFile)
-                        urisToDelete.add(android.net.Uri.parse(entity.uri))
-                        idsToDelete.add(entity.id)
+                withContext(Dispatchers.IO) {
+                    for (entity in mediaEntities) {
+                        val createdFile = secureRepository.moveToSecureFolder(entity.toMediaItem(), pin)
+                        if (createdFile != null) {
+                            successCount++
+                            createdSecureFiles.add(createdFile)
+                            urisToDelete.add(android.net.Uri.parse(entity.uri))
+                            idsToDelete.add(entity.id)
+                        }
                     }
                 }
                 com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(pin)
                 
                 if (successCount > 0) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    val directDeleted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                         com.prantiux.pixelgallery.ui.utils.PermissionUtils.canSilentlyManageMedia(context) &&
-                        urisToDelete.isNotEmpty() &&
-                        repository.deleteMediaItemsDirectly(context, urisToDelete)
+                        urisToDelete.isNotEmpty()
                     ) {
+                        repository.deleteMediaItemsDirectly(context, urisToDelete)
+                    } else false
+
+                    if (directDeleted) {
                         removeMediaFromRoom(idsToDelete)
                         markLocalMutation()
                         updateSecureMediaCount(context)
@@ -2528,7 +2540,9 @@ class MediaViewModel : ViewModel() {
                         pendingDeleteIds = idsToDelete
                         pendingSecureFilesToRollback = createdSecureFiles
                         pendingPermanentDeleteCallback = onComplete
-                        val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, urisToDelete)
+                        val pendingIntent = withContext(Dispatchers.IO) {
+                            android.provider.MediaStore.createDeleteRequest(context.contentResolver, urisToDelete)
+                        }
                         if (permanentDeleteRequestLauncher != null) {
                             permanentDeleteRequestLauncher?.invoke(pendingIntent)
                             // Don't exit selection mode yet, wait for user confirmation
@@ -2742,7 +2756,9 @@ class MediaViewModel : ViewModel() {
                     }
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     pendingDeleteCallback = onComplete
-                    val pendingIntent = repository.createTrashRequest(listOf(item.uri))
+                    val pendingIntent = withContext(Dispatchers.IO) {
+                        repository.createTrashRequest(listOf(item.uri))
+                    }
                     if (pendingIntent != null && trashRequestLauncher != null) {
                         trashRequestLauncher?.invoke(pendingIntent)
                     } else {
@@ -2889,10 +2905,10 @@ class MediaViewModel : ViewModel() {
     }
     
     // Get trash request for Android 11+ (returns PendingIntent to launch)
-    suspend fun getTrashRequest(): android.app.PendingIntent? {
+    suspend fun getTrashRequest(): android.app.PendingIntent? = withContext(Dispatchers.IO) {
         val targetIds = pendingDirectDeleteIds ?: _selectedItems.value.toList()
         val uris = database.mediaDao().getMediaByIdsChunked(targetIds).map { android.net.Uri.parse(it.uri) }
-        return repository.createTrashRequest(uris)
+        repository.createTrashRequest(uris)
     }
     
     fun shareSelectedItems(context: Context) {
@@ -2963,32 +2979,40 @@ class MediaViewModel : ViewModel() {
             val labelDao = database.mediaLabelDao()
             val labelsToRemove = albumType.positiveLabels.map { it.lowercase() }.toSet()
             val snapshots = ArrayList<com.prantiux.pixelgallery.data.MediaLabelEntity>(items.size)
+            val updates = ArrayList<com.prantiux.pixelgallery.data.MediaLabelEntity>(items.size)
 
-            items.forEach { mediaItemId ->
-                val existingEntity = labelDao.getLabelsForMedia(mediaItemId)
-                if (existingEntity != null) {
-                    val parsedLabels = com.prantiux.pixelgallery.search.SearchResultFilter
-                        .parseLabelsWithConfidence(existingEntity.labelsWithConfidence)
-                    val filteredLabels = parsedLabels.filter { it.label !in labelsToRemove }
+            withContext(Dispatchers.IO) {
+                items.forEach { mediaItemId ->
+                    val existingEntity = labelDao.getLabelsForMedia(mediaItemId)
+                    if (existingEntity != null) {
+                        val parsedLabels = com.prantiux.pixelgallery.search.SearchResultFilter
+                            .parseLabelsWithConfidence(existingEntity.labelsWithConfidence)
+                        val filteredLabels = parsedLabels.filter { it.label !in labelsToRemove }
 
-                    if (filteredLabels.size != parsedLabels.size) {
-                        snapshots.add(existingEntity)
-                        val updatedEntity = if (filteredLabels.isEmpty()) {
-                            // Keep empty row so LEFT JOIN ml.mediaId IS NULL won't re-index hidden items.
-                            existingEntity.copy(
-                                labels = "",
-                                labelsWithConfidence = ""
-                            )
-                        } else {
-                            val newLabelsString = filteredLabels.joinToString(",") {
-                                "${it.label}:${String.format(java.util.Locale.US, "%.2f", it.confidence)}"
+                        if (filteredLabels.size != parsedLabels.size) {
+                            snapshots.add(existingEntity)
+                            val updatedEntity = if (filteredLabels.isEmpty()) {
+                                // Keep empty row so LEFT JOIN ml.mediaId IS NULL won't re-index hidden items.
+                                existingEntity.copy(
+                                    labels = "",
+                                    labelsWithConfidence = ""
+                                )
+                            } else {
+                                val newLabelsString = filteredLabels.joinToString(",") {
+                                    "${it.label}:${String.format(java.util.Locale.US, "%.2f", it.confidence)}"
+                                }
+                                existingEntity.copy(
+                                    labels = filteredLabels.joinToString(",") { it.label },
+                                    labelsWithConfidence = newLabelsString
+                                )
                             }
-                            existingEntity.copy(
-                                labels = filteredLabels.joinToString(",") { it.label },
-                                labelsWithConfidence = newLabelsString
-                            )
+                            updates.add(updatedEntity)
                         }
-                        labelDao.update(updatedEntity)
+                    }
+                }
+                if (updates.isNotEmpty()) {
+                    database.withTransaction {
+                        updates.forEach { labelDao.update(it) }
                     }
                 }
             }
@@ -3261,6 +3285,9 @@ class MediaViewModel : ViewModel() {
                     val hidden = tuple[1] as Set<String>
                     val type = tuple[2] as GridType
                     val sortMode = tuple[3] as SortMode
+                    if (sortMode != SortMode.DATE_DESC && sortMode != SortMode.DATE_ASC) {
+                        return@flatMapLatest flowOf(emptyList())
+                    }
                     val effectiveSelected = if (selected == null) null else selected - hidden
                     val sqlFlow = if (effectiveSelected == null) {
                         if (hidden.isEmpty()) {
@@ -3868,6 +3895,8 @@ class MediaViewModel : ViewModel() {
     }
     
     // ML Labeling functions
+    private var lastSmartAlbumRevisionProgress = -1
+
     private fun observeLabelingProgress(context: Context) {
         val workManager = WorkManager.getInstance(context)
         viewModelScope.launch {
@@ -3897,7 +3926,11 @@ class MediaViewModel : ViewModel() {
                     if (total > 0) {
                         val previous = _labelingProgress.value
                         _labelingProgress.value = Pair(progress, total)
-                        if (previous != Pair(progress, total) || workToCheck.state == WorkInfo.State.SUCCEEDED) {
+                        val isFinished = workToCheck.state == WorkInfo.State.SUCCEEDED
+                        val advancedEnough = lastSmartAlbumRevisionProgress < 0 ||
+                            (progress - lastSmartAlbumRevisionProgress) >= 25
+                        if (isFinished || (previous != Pair(progress, total) && advancedEnough)) {
+                            lastSmartAlbumRevisionProgress = progress
                             _smartAlbumsRevision.value += 1L
                         }
                     }
@@ -3998,23 +4031,28 @@ class MediaViewModel : ViewModel() {
                 val items = database.mediaDao().getMediaByIdsChunked(itemIds).toMediaItems(favIds)
                 val result = repository.moveMediaToAlbum(items, targetAlbum)
 
-                if (result.updatedInPlace.isNotEmpty()) {
+                if (result.updatedInPlace.isNotEmpty() || result.copiedAndDeletedIds.isNotEmpty()) {
                     withContext(Dispatchers.IO) {
-                        result.updatedInPlace.forEach { update ->
-                            database.mediaDao().updateMediaLocation(
-                                id = update.id,
-                                bucketId = update.bucketId,
-                                bucketName = update.bucketName,
-                                path = update.path
-                            )
+                        database.withTransaction {
+                            result.updatedInPlace.forEach { update ->
+                                database.mediaDao().updateMediaLocation(
+                                    id = update.id,
+                                    bucketId = update.bucketId,
+                                    bucketName = update.bucketName,
+                                    path = update.path
+                                )
+                            }
+                            if (result.copiedAndDeletedIds.isNotEmpty()) {
+                                database.mediaDao().deleteByIdsChunked(result.copiedAndDeletedIds)
+                                database.favoriteDao().removeFavoritesChunked(result.copiedAndDeletedIds)
+                                database.mediaLabelDao().deleteLabelsForMediaIdsChunked(result.copiedAndDeletedIds)
+                            }
                         }
                     }
-                }
-                if (result.copiedAndDeletedIds.isNotEmpty()) {
-                    removeMediaFromRoom(result.copiedAndDeletedIds)
-                    refresh(context, showLoader = false, force = true)
-                }
-                if (result.updatedInPlace.isNotEmpty() || result.copiedAndDeletedIds.isNotEmpty()) {
+                    if (result.copiedAndDeletedIds.isNotEmpty()) {
+                        _smartAlbumsRevision.value += 1L
+                        refresh(context, showLoader = false, force = true)
+                    }
                     markLocalMutation()
                 }
 
@@ -4023,7 +4061,9 @@ class MediaViewModel : ViewModel() {
                     val sourceIds = result.pendingDeletionPairs.map { it.first.id }
                     val copiedUris = result.pendingDeletionPairs.map { it.second }
                     val launcher = permanentDeleteRequestLauncher
-                    val pendingIntent = repository.createPermanentDeleteRequest(sourceUris)
+                    val pendingIntent = withContext(Dispatchers.IO) {
+                        repository.createPermanentDeleteRequest(sourceUris)
+                    }
                     if (pendingIntent != null && launcher != null) {
                         isDeletingForAlbumMove = true
                         pendingDeleteUris = sourceUris

@@ -29,8 +29,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -130,11 +133,27 @@ fun ImageViewer(
     previewFlipH: Boolean = false
 ) {
 
-    val resizedBitmap = remember(currentImage) {
-        currentImage?.let { resizeBitmap(it, 2048, 2048) }
+    val resizedBitmap by produceState<Bitmap?>(
+        initialValue = currentImage?.takeIf { it.width <= 2048 && it.height <= 2048 },
+        key1 = currentImage
+    ) {
+        val src = currentImage
+        value = if (src == null || (src.width <= 2048 && src.height <= 2048)) {
+            src
+        } else {
+            withContext(Dispatchers.Default) { resizeBitmap(src, 2048, 2048) }
+        }
     }
-    val resizedOriginalBitmap = remember(originalImage) {
-        originalImage?.let { resizeBitmap(it, 2048, 2048) }
+    val resizedOriginalBitmap by produceState<Bitmap?>(
+        initialValue = originalImage?.takeIf { it.width <= 2048 && it.height <= 2048 },
+        key1 = originalImage
+    ) {
+        val src = originalImage
+        value = if (src == null || (src.width <= 2048 && src.height <= 2048)) {
+            src
+        } else {
+            withContext(Dispatchers.Default) { resizeBitmap(src, 2048, 2048) }
+        }
     }
 
     // Compose the effective preview matrix: existing previewMatrix + sharpness contrast boost
@@ -231,55 +250,91 @@ fun ImageViewer(
                                         Size(bitmap.width.toFloat(), bitmap.height.toFloat())
                                     )
                                 }
-                                Image(
-                                    bitmap = remember(bitmap) { bitmap.asImageBitmap() },
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    alignment = Alignment.Center,
-                                    colorFilter = if (showOriginal) null else effectiveMatrix?.let { ColorFilter.colorMatrix(it) },
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .then(
-                                            if (!showOriginal && blurRadius > 0f) Modifier.blur(
-                                                radiusX = (blurRadius * 2f).dp,
-                                                radiusY = (blurRadius * 2f).dp
-                                            ) else Modifier
-                                        )
-                                        .pointerInput(Unit) {
-                                            val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
-                                            awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                val triggeredTimeout = withTimeoutOrNull(220L) {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                        if (event.changes.count { it.pressed } > 1) return@withTimeoutOrNull false
-                                                        val ch = event.changes.firstOrNull { it.id == down.id }
-                                                            ?: return@withTimeoutOrNull false
-                                                        if (!ch.pressed) return@withTimeoutOrNull false
-                                                        val dx = ch.position.x - down.position.x
-                                                        val dy = ch.position.y - down.position.y
-                                                        if (dx * dx + dy * dy > touchSlopSq) return@withTimeoutOrNull false
-                                                    }
-                                                }
-                                                if (triggeredTimeout == null) {
-                                                    latestOnLongClick?.invoke()
-                                                    latestOnCompareOriginalChange(true)
-                                                    try {
+                                        .zoomable(zoomState = zoomState)
+                                ) {
+                                    Image(
+                                        bitmap = remember(bitmap) { bitmap.asImageBitmap() },
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        alignment = Alignment.Center,
+                                        colorFilter = if (showOriginal) null else effectiveMatrix?.let { ColorFilter.colorMatrix(it) },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                if (!showOriginal && blurRadius > 0f) Modifier.blur(
+                                                    radiusX = (blurRadius * 2f).dp,
+                                                    radiusY = (blurRadius * 2f).dp
+                                                ) else Modifier
+                                            )
+                                            .pointerInput(Unit) {
+                                                val touchSlopSq = viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    val triggeredTimeout = withTimeoutOrNull(220L) {
                                                         while (true) {
                                                             val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                            if (event.changes.count { it.pressed } > 1) return@withTimeoutOrNull false
                                                             val ch = event.changes.firstOrNull { it.id == down.id }
-                                                            if (ch == null || !ch.pressed || event.changes.count { it.pressed } > 1) {
-                                                                break
-                                                            }
+                                                                ?: return@withTimeoutOrNull false
+                                                            if (!ch.pressed) return@withTimeoutOrNull false
+                                                            val dx = ch.position.x - down.position.x
+                                                            val dy = ch.position.y - down.position.y
+                                                            if (dx * dx + dy * dy > touchSlopSq) return@withTimeoutOrNull false
                                                         }
-                                                    } finally {
-                                                        latestOnCompareOriginalChange(false)
+                                                    }
+                                                    if (triggeredTimeout == null) {
+                                                        latestOnLongClick?.invoke()
+                                                        latestOnCompareOriginalChange(true)
+                                                        try {
+                                                            while (true) {
+                                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                                val ch = event.changes.firstOrNull { it.id == down.id }
+                                                                if (ch == null || !ch.pressed || event.changes.count { it.pressed } > 1) {
+                                                                    break
+                                                                }
+                                                            }
+                                                        } finally {
+                                                            latestOnCompareOriginalChange(false)
+                                                        }
                                                     }
                                                 }
                                             }
+                                    )
+                                    // Vignette overlay clipped strictly inside the fitted image rectangle so it tracks zoom/crop
+                                    if (!showOriginal && vignetteIntensity > 0f) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val imgW = bitmap.width.toFloat().coerceAtLeast(1f)
+                                            val imgH = bitmap.height.toFloat().coerceAtLeast(1f)
+                                            val scale = minOf(size.width / imgW, size.height / imgH)
+                                            val contentW = imgW * scale
+                                            val contentH = imgH * scale
+                                            val left = (size.width - contentW) / 2f
+                                            val top = (size.height - contentH) / 2f
+                                            val contentCx = size.width / 2f
+                                            val contentCy = size.height / 2f
+                                            val contentRadius = maxOf(contentW, contentH) / 2f * 1.2f
+
+                                            val alpha = (vignetteIntensity * 200f / 255f).coerceIn(0f, 1f)
+                                            drawRect(
+                                                brush = Brush.radialGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to Color.Transparent,
+                                                        0.5f to Color.Transparent,
+                                                        1.0f to Color.Black.copy(alpha = alpha)
+                                                    ),
+                                                    center = Offset(contentCx, contentCy),
+                                                    radius = contentRadius,
+                                                    tileMode = TileMode.Clamp
+                                                ),
+                                                topLeft = Offset(left, top),
+                                                size = Size(contentW, contentH)
+                                            )
                                         }
-                                        .zoomable(zoomState = zoomState)
-                                )
+                                    }
+                                }
                             }
                         }
                         if (showOriginal) {
@@ -297,34 +352,6 @@ fun ImageViewer(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
-                        }
-                    // Vignette overlay — separate composable so it doesn't interfere with colorFilter
-                    if (!showOriginal && vignetteIntensity > 0f) {
-                        val bmp = currentImage
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val imgW = bmp?.width?.toFloat() ?: size.width
-                            val imgH = bmp?.height?.toFloat() ?: size.height
-                            val scale = minOf(size.width / imgW, size.height / imgH)
-                            val contentW = imgW * scale
-                            val contentH = imgH * scale
-                            val contentCx = size.width / 2f
-                            val contentCy = size.height / 2f
-                            val contentRadius = maxOf(contentW, contentH) / 2f * 1.2f
-
-                            val alpha = (vignetteIntensity * 200f / 255f).coerceIn(0f, 1f)
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to Color.Transparent,
-                                        0.5f to Color.Transparent,
-                                        1.0f to Color.Black.copy(alpha = alpha)
-                                    ),
-                                    center = Offset(contentCx, contentCy),
-                                    radius = contentRadius,
-                                    tileMode = TileMode.Clamp
-                                )
-                            )
-                        }
                         }
                     }
                 } else {

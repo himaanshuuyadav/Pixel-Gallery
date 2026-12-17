@@ -158,16 +158,20 @@ fun HorizontalScrubber(
                 val center = width / 2f
                 
                 val tickSpacing = (spacerWidth + normalWidth).toPx()
-                val pxPerValue = tickSpacing / 5f 
+                val pxPerValue = tickSpacing / 5f
                 val startValueOffset = currentValueInternal * pxPerValue
-                
+
                 val minTick = minValue.roundToInt()
                 val maxTick = maxValue.roundToInt()
-                
-                for (i in minTick..maxTick) {
-                    if (i % 5 != 0) continue
+                val leftTickBound = ((startValueOffset - center) / pxPerValue).toInt()
+                val rightTickBound = ((startValueOffset + width - center) / pxPerValue).toInt()
+                val visibleStartTick = (((maxOf(minTick, leftTickBound)) / 5) * 5).coerceIn(minTick, maxTick)
+                val visibleEndTick = minOf(maxTick, rightTickBound + 5)
+
+                for (i in visibleStartTick..visibleEndTick step 5) {
+                    if (i < minTick || i > maxTick) continue
                     val xPos = center + (i * pxPerValue) - startValueOffset
-                    
+
                     if (xPos >= 0 && xPos <= width) {
                         val isCenter = i == 0
                         val isFifty = i % 50 == 0

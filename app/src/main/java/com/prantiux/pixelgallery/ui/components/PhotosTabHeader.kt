@@ -6,6 +6,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,7 +24,8 @@ fun PhotosTabHeader(
     title: String,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
-    setStatusBarEnabled: Boolean = true
+    setStatusBarEnabled: Boolean = true,
+    onSettingsButtonPositioned: ((Float) -> Unit)? = null
 ) {
     val height = 216.dp
     val titleSize = 45.sp
@@ -72,6 +75,9 @@ fun PhotosTabHeader(
                     modifier = Modifier
                         .size(48.dp)
                         .padding(bottom = 0.dp)
+                        .onGloballyPositioned { coords ->
+                            onSettingsButtonPositioned?.invoke(coords.positionInRoot().y)
+                        }
                 ) {
                     Surface(
                         shape = CircleShape,

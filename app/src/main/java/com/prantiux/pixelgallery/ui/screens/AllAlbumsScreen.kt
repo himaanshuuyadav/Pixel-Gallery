@@ -285,8 +285,15 @@ fun AlbumSimpleCard(
                 )
         ) {
             if (thumbnailUri != null) {
+                val cardContext = androidx.compose.ui.platform.LocalContext.current
+                val cardRequest = remember(thumbnailUri, cardContext) {
+                    coil.request.ImageRequest.Builder(cardContext)
+                        .data(thumbnailUri)
+                        .size(coil.size.Size(512, 512))
+                        .build()
+                }
                 AsyncImage(
-                    model = thumbnailUri,
+                    model = cardRequest,
                     contentDescription = album.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -469,8 +476,15 @@ fun AlbumListCard(
                 )
         ) {
             if (thumbnailUri != null) {
+                val rowContext = androidx.compose.ui.platform.LocalContext.current
+                val rowRequest = remember(thumbnailUri, rowContext) {
+                    coil.request.ImageRequest.Builder(rowContext)
+                        .data(thumbnailUri)
+                        .size(coil.size.Size(256, 256))
+                        .build()
+                }
                 AsyncImage(
-                    model = thumbnailUri,
+                    model = rowRequest,
                     contentDescription = album.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

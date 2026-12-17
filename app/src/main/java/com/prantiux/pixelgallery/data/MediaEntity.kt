@@ -13,7 +13,10 @@ import androidx.room.PrimaryKey
         Index(value = ["isVideo", "dateAdded"]),      // Composite for common filter+sort
         Index(value = ["bucketId", "dateAdded"]),     // Composite for album views
         Index("displayName"),                         // Single index for name-based search
-        Index("size")                                 // Single index for size-based filtering
+        Index("size"),                                // Single index for size-based filtering
+        Index("dateGroupDay"),                        // Index for day group count & selection queries
+        Index("dateGroupMonth"),                      // Index for month group count & selection queries
+        Index("bucketName")                           // Index for album/search text filtering
     ]
 )
 data class MediaEntity(

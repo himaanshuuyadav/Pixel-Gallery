@@ -224,7 +224,6 @@ object ShareUtils {
                 richChooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             AppLockCoordinator.suppressNextBackgroundLock = true
-            AppLockCoordinator.lastShareTimestampMs = SystemClock.elapsedRealtime()
             try {
                 launcherContext.startActivity(richChooser)
                 true
@@ -240,15 +239,26 @@ object ShareUtils {
                 } catch (fallbackErr: Throwable) {
                     android.util.Log.e("ShareUtils", "Basic chooser launch failed", fallbackErr)
                     AppLockCoordinator.suppressNextBackgroundLock = false
-                    AppLockCoordinator.lastShareTimestampMs = 0L
                     false
                 }
             }
         } catch (t: Throwable) {
             android.util.Log.e("ShareUtils", "Unexpected error preparing share intent", t)
             AppLockCoordinator.suppressNextBackgroundLock = false
-            AppLockCoordinator.lastShareTimestampMs = 0L
             false
+        }
+    }
+
+    suspend fun prepareShareableEntries(
+        context: Context,
+        entries: List<ShareMediaEntry>
+    ): List<ShareMediaEntry> = withContext(Dispatchers.IO) {
+        entries.map { entry ->
+            val shareableUri = WallpaperUtils.prepareShareableWallpaperUri(context, entry.uri)
+            val resolvedMime = entry.mimeType.ifBlank {
+                context.contentResolver.getType(shareableUri).orEmpty()
+            }
+            entry.copy(uri = shareableUri, mimeType = resolvedMime)
         }
     }
 
@@ -381,7 +391,6 @@ object ShareUtils {
                 sendIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             AppLockCoordinator.suppressNextBackgroundLock = true
-            AppLockCoordinator.lastShareTimestampMs = SystemClock.elapsedRealtime()
             launcherContext.startActivity(sendIntent)
             true
         } catch (t: Throwable) {
@@ -548,7 +557,8 @@ object ShareUtils {
 
     suspend fun resizeImagesForSharing(
         context: Context,
-        entries: List<ShareMediaEntry>
+        entries: List<ShareMediaEntry>,
+        stripLocationIfNotResized: Boolean = false
     ): List<ShareMediaEntry> = withContext(Dispatchers.IO) {
         val outDir = prepareCleanDirectory(context)
         entries.mapIndexed { index, entry ->
@@ -556,7 +566,7 @@ object ShareUtils {
             if (mime.startsWith("video/", ignoreCase = true)) {
                 return@mapIndexed entry
             }
-            resizeSingleImage(context, entry, outDir, index) ?: entry
+            resizeSingleImage(context, entry, mime, outDir, index, stripLocationIfNotResized) ?: entry
         }
     }
 
@@ -612,8 +622,10 @@ object ShareUtils {
     private fun resizeSingleImage(
         context: Context,
         entry: ShareMediaEntry,
+        mime: String,
         outDir: File,
-        index: Int
+        index: Int,
+        stripLocationIfNotResized: Boolean
     ): ShareMediaEntry? {
         val originalBytes = if (entry.sizeBytes > 0L) {
             entry.sizeBytes
@@ -649,8 +661,12 @@ object ShareUtils {
         }
         lighter?.uri?.lastPathSegment?.let { File(outDir, it).delete() }
 
-        // Already smaller than any re-encode; preserve original entry cleanly
-        return entry
+        // Already smaller than any re-encode; preserve original unless Hide Location requires stripping
+        return if (stripLocationIfNotResized) {
+            stripSingleImageExif(context, entry, mime, outDir, index) ?: entry
+        } else {
+            entry
+        }
     }
 
     private fun reencodeWithoutMetadata(
