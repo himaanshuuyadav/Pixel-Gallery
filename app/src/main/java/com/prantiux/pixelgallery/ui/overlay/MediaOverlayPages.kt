@@ -921,7 +921,7 @@ private fun OverlayImagePageContent(
         contentAlignment = Alignment.Center
     ) {
         val activeMotionFile = if (page == pagerState.currentPage && state.isMotionPlaying) {
-            state.currentCapabilities?.motionVideoFile
+            state.resolveCapabilities(pageItem, overlayState.mediaType == "secure")?.motionVideoFile
         } else null
 
         val photoHeroEligible = !pageItem.isVideo &&

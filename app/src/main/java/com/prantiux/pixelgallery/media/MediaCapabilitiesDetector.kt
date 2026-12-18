@@ -27,6 +27,7 @@ data class PhotoCapabilities(
     val isUltraHdr: Boolean = false,
     val isBurst: Boolean = false,
     val is4k: Boolean = false,
+    val hasMotionPhoto: Boolean = false,
     val motionVideoFile: File? = null
 )
 
@@ -38,6 +39,21 @@ object MediaCapabilitiesDetector {
 
     private val FTYP_MARKER = byteArrayOf('f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
     private val capabilitiesCache = LruCache<String, PhotoCapabilities>(128)
+    // Persistent lightweight flags (no File handles) so Ultra HDR / motion-photo badges appear synchronously on Frame 0.
+    private val metadataFlagsCache = LruCache<String, PhotoCapabilities>(512)
+
+    fun cacheKeyFor(item: MediaItem): String = "${item.id}_${item.size}"
+
+    fun getCachedCapabilities(item: MediaItem): PhotoCapabilities? {
+        val key = cacheKeyFor(item)
+        capabilitiesCache.get(key)?.let { cached ->
+            val motionFile = cached.motionVideoFile
+            if (motionFile == null || (motionFile.exists() && motionFile.length() > 0L)) {
+                return cached
+            }
+        }
+        return metadataFlagsCache.get(key)
+    }
 
     fun detectQuickBadges(item: MediaItem): QuickMediaBadges {
         val name = item.displayName
@@ -64,7 +80,7 @@ object MediaCapabilitiesDetector {
 
     suspend fun inspectMediaCapabilities(context: Context, item: MediaItem): PhotoCapabilities =
         withContext(Dispatchers.IO) {
-            val cacheKey = "${item.id}_${item.size}"
+            val cacheKey = cacheKeyFor(item)
             capabilitiesCache.get(cacheKey)?.let { cached ->
                 val motionFile = cached.motionVideoFile
                 if (motionFile == null || (motionFile.exists() && motionFile.length() > 0L)) {
@@ -77,9 +93,11 @@ object MediaCapabilitiesDetector {
                 val quickCaps = PhotoCapabilities(
                     isRaw = quick.isRaw,
                     isBurst = quick.isBurst,
-                    is4k = quick.is4k
+                    is4k = quick.is4k,
+                    hasMotionPhoto = false
                 )
                 capabilitiesCache.put(cacheKey, quickCaps)
+                metadataFlagsCache.put(cacheKey, quickCaps)
                 return@withContext quickCaps
             }
 
@@ -120,9 +138,11 @@ object MediaCapabilitiesDetector {
                 isUltraHdr = isUltraHdr,
                 isBurst = quick.isBurst,
                 is4k = quick.is4k,
+                hasMotionPhoto = motionFile != null,
                 motionVideoFile = motionFile
             )
             capabilitiesCache.put(cacheKey, result)
+            metadataFlagsCache.put(cacheKey, result.copy(motionVideoFile = null))
             result
         }
 

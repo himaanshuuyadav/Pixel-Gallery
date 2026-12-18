@@ -262,7 +262,18 @@ internal class OverlaySessionState(initialIndex: Int) {
     var bottomBarBounds by mutableStateOf<Rect?>(null)
     var videoControlsBounds by mutableStateOf<Rect?>(null)
 
-    var currentCapabilities by mutableStateOf<PhotoCapabilities?>(null)
+    val capabilitiesByKey = mutableStateMapOf<String, PhotoCapabilities>()
+
+    fun resolveCapabilities(item: MediaItem?, isSecureMode: Boolean): PhotoCapabilities? {
+        if (item == null || isSecureMode) return null
+        val key = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.cacheKeyFor(item)
+        return capabilitiesByKey[key]
+            ?: com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.getCachedCapabilities(item)
+    }
+
+    fun storeCapabilities(item: MediaItem, caps: PhotoCapabilities) {
+        capabilitiesByKey[com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.cacheKeyFor(item)] = caps
+    }
     var onAnimateToNextPage by mutableStateOf<(suspend () -> Unit)?>(null)
     var isVideoOpeningSettled by mutableStateOf(true)
     var isOpeningTransitionSettled by mutableStateOf(true)

@@ -714,6 +714,17 @@ private fun OverlaySessionSetupEffects(
             mediaItems.getOrNull(state.currentIndex + 1)?.takeIf { !it.isVideo }?.let { next ->
                 imageLoader.enqueue(buildOverlayImageRequest(context, next, targetDecodeSize))
             }
+            if (!isSecureMode) {
+                listOf(state.currentIndex, state.currentIndex - 1, state.currentIndex + 1)
+                    .mapNotNull { idx -> mediaItems.getOrNull(idx) }
+                    .forEach { target ->
+                        launch {
+                            val caps = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector
+                                .inspectMediaCapabilities(context, target)
+                            state.storeCapabilities(target, caps)
+                        }
+                    }
+            }
 
             state.openingProgress = 1f
             state.barsRevealUnlocked = true
@@ -757,12 +768,12 @@ private fun OverlaySessionSetupEffects(
 
     LaunchedEffect(currentItem?.id, isSecureMode) {
         state.isMotionPlaying = false
-        state.currentCapabilities = null
-        val item = currentItem
-        state.currentCapabilities = if (item != null && !isSecureMode) {
-            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
-        } else {
-            null
+        val item = currentItem ?: return@LaunchedEffect
+        if (isSecureMode) return@LaunchedEffect
+        val existing = state.resolveCapabilities(item, isSecureMode = false)
+        if (existing == null || (existing.hasMotionPhoto && existing.motionVideoFile == null)) {
+            val caps = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
+            state.storeCapabilities(item, caps)
         }
     }
 
@@ -848,14 +859,26 @@ private fun OverlayPagerSyncEffects(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, state.hasResolvedInitialIndex, overlayState.isVisible) {
+    LaunchedEffect(pagerState.currentPage, pagerState.targetPage, state.hasResolvedInitialIndex, overlayState.isVisible) {
         if (overlayState.isVisible && state.hasResolvedInitialIndex) {
             val imageLoader = coil.Coil.imageLoader(context)
-            mediaItems.getOrNull(pagerState.currentPage - 1)?.takeIf { !it.isVideo }?.let { prev ->
-                imageLoader.enqueue(buildOverlayImageRequest(context, prev, targetDecodeSize))
-            }
-            mediaItems.getOrNull(pagerState.currentPage + 1)?.takeIf { !it.isVideo }?.let { next ->
-                imageLoader.enqueue(buildOverlayImageRequest(context, next, targetDecodeSize))
+            val anchor = pagerState.targetPage
+            val neighborIndices = listOf(anchor - 2, anchor - 1, anchor, anchor + 1, anchor + 2).distinct()
+            neighborIndices.forEach { idx ->
+                val neighbor = mediaItems.getOrNull(idx) ?: return@forEach
+                if (!neighbor.isVideo && (idx == anchor - 1 || idx == anchor + 1)) {
+                    imageLoader.enqueue(buildOverlayImageRequest(context, neighbor, targetDecodeSize))
+                }
+                if (overlayState.mediaType != "secure") {
+                    val existing = state.resolveCapabilities(neighbor, isSecureMode = false)
+                    if (existing == null || (existing.hasMotionPhoto && existing.motionVideoFile == null)) {
+                        launch {
+                            val caps = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector
+                                .inspectMediaCapabilities(context, neighbor)
+                            state.storeCapabilities(neighbor, caps)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1094,6 +1117,7 @@ private fun BoxScope.OverlayChromeLayer(
     }
 
     val isCurrentItemFavorited = currentItem?.let { state.favoriteStates[it.id] ?: it.isFavorite } ?: false
+    val resolvedCapabilities = state.resolveCapabilities(currentItem, isSecureMode)
     OverlayTopBar(
         visible = state.barsRevealUnlocked && state.showControls && state.showBars && !state.isAnyVideoFullscreen &&
             !isDetailsOpen && !state.isDismissing &&
@@ -1103,7 +1127,7 @@ private fun BoxScope.OverlayChromeLayer(
         isZoomed = state.isZoomed,
         barColor = barColor,
         currentItem = currentItem,
-        currentCapabilities = state.currentCapabilities,
+        currentCapabilities = resolvedCapabilities,
         isMotionPlaying = state.isMotionPlaying,
         onToggleMotion = { state.isMotionPlaying = !state.isMotionPlaying },
         isTrashMode = isTrashMode,
@@ -1295,7 +1319,7 @@ private fun BoxScope.OverlayChromeLayer(
             scope = scope,
             screenHeight = screenHeight,
             currentItem = currentItem,
-            currentCapabilities = state.currentCapabilities,
+            currentCapabilities = state.resolveCapabilities(currentItem, isSecureMode),
             isSecureMode = isSecureMode,
             isTrashMode = isTrashMode,
             detailsPanelProgress = state.detailsPanelProgress,
@@ -1388,6 +1412,7 @@ private fun BoxScope.OverlayTopBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 64.dp)
                         .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1399,10 +1424,28 @@ private fun BoxScope.OverlayTopBar(
                         )
                     }
 
+                    val quickBadges = remember(currentItem?.id, currentItem?.size) {
+                        currentItem?.let { com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.detectQuickBadges(it) }
+                    }
+                    val badgeTags = remember(currentItem?.id, currentCapabilities, quickBadges) {
+                        buildList {
+                            val isRaw = currentCapabilities?.isRaw ?: quickBadges?.isRaw ?: false
+                            val isUltraHdr = currentCapabilities?.isUltraHdr == true
+                            val is4k = currentCapabilities?.is4k ?: quickBadges?.is4k ?: false
+                            val isBurst = currentCapabilities?.isBurst ?: quickBadges?.isBurst ?: false
+                            if (isRaw) add("RAW")
+                            if (isUltraHdr) add("Ultra HDR")
+                            if (is4k) add("4K")
+                            if (isBurst) add("Burst")
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp)
+                            .heightIn(min = 42.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Text(
                             text = remember(currentItem?.dateAdded) {
@@ -1416,13 +1459,6 @@ private fun BoxScope.OverlayTopBar(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                             style = MaterialTheme.typography.bodySmall
                         )
-                        val badgeTags = buildList {
-                            val caps = currentCapabilities
-                            if (caps?.isRaw == true) add("RAW")
-                            if (caps?.isUltraHdr == true) add("Ultra HDR")
-                            if (caps?.is4k == true) add("4K")
-                            if (caps?.isBurst == true) add("Burst")
-                        }
                         if (badgeTags.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1444,7 +1480,13 @@ private fun BoxScope.OverlayTopBar(
                         }
                     }
 
-                    if (currentCapabilities?.motionVideoFile != null && currentItem?.isVideo == false) {
+                    val showMotionSlot = !isSecureMode &&
+                        currentItem?.isVideo == false &&
+                        (currentCapabilities?.hasMotionPhoto == true ||
+                            currentCapabilities?.motionVideoFile != null ||
+                            (currentCapabilities == null && quickBadges?.isLikelyMotion == true))
+                    if (showMotionSlot) {
+                        val motionReady = currentCapabilities?.motionVideoFile != null
                         val motionRotation by animateFloatAsState(
                             targetValue = if (isMotionPlaying) 360f else 0f,
                             animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
@@ -1452,7 +1494,10 @@ private fun BoxScope.OverlayTopBar(
                         )
                         IconButton(
                             onClick = onToggleMotion,
-                            modifier = Modifier.bounceScale(scaleDown = 0.85f)
+                            enabled = motionReady,
+                            modifier = Modifier
+                                .bounceScale(scaleDown = 0.85f)
+                                .graphicsLayer { alpha = if (motionReady) 1f else 0.5f }
                         ) {
                             AnimatedContent(
                                 targetState = isMotionPlaying,
