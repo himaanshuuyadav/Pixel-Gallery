@@ -168,7 +168,7 @@ fun SelectableMediaItem(
     onVideoPlaybackComplete: () -> Unit = {},
     searchQuery: String? = null,
     searchFilter: String? = null,
-    enableLongPress: Boolean = true,
+    enableLongPress: Boolean = false,
     thumbnailSizeDp: androidx.compose.ui.unit.Dp? = null,
     heroLaunchState: com.prantiux.pixelgallery.ui.utils.GridHeroLaunchState? = null
 ) {

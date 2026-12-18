@@ -38,7 +38,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -278,15 +277,10 @@ fun MediaThumbnail(
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .then(
-                if (isHiddenForOverlay) Modifier.graphicsLayer { alpha = 0f } else Modifier
-            )
-            .then(
-                if (isSelected) {
-                    Modifier.background(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), shape = shape)
-                } else {
-                    Modifier
-                }
+            .graphicsLayer { alpha = if (isHiddenForOverlay) 0f else 1f }
+            .background(
+                color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.1f) else Color.Transparent,
+                shape = shape
             )
     ) {
         var isVideoRendered by remember(isPlaying, item.id) { mutableStateOf(false) }
@@ -297,8 +291,8 @@ fun MediaThumbnail(
                 .graphicsLayer {
                     scaleX = selectionScale
                     scaleY = selectionScale
+                    alpha = if (isSelectionMode && !isSelected) 0.6f else 1f
                 }
-                .then(if (isSelectionMode && !isSelected) Modifier.alpha(0.6f) else Modifier)
                 .clip(innerShape)
                 .combinedClickable(
                     onClick = onClick,

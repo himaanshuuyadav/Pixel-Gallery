@@ -198,9 +198,9 @@ fun <T> Modifier.dragToSelect(
                     return@awaitEachGesture
                 }
 
-                // Custom Drag Loop
+                // Consume on Initial so child combinedClickable sees UP/MOVE consumed and never toggles on lift
                 while (true) {
-                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id }
                     if (change == null) {
                         initialDragIndex = null
@@ -209,6 +209,7 @@ fun <T> Modifier.dragToSelect(
                         break
                     }
                     if (change.changedToUpIgnoreConsumed()) {
+                        change.consume()
                         initialDragIndex = null
                         currentDragIndex = null
                         autoScrollSpeed.floatValue = 0f
