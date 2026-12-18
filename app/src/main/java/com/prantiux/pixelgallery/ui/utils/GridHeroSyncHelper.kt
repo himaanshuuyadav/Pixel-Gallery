@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -53,7 +54,8 @@ class GridHeroLaunchState(
     private val isMatchingOverlay: Boolean,
     private val selectedItemId: Long?,
     private val launchItemId: Long?,
-    private val isLaunchSettled: Boolean
+    private val isLaunchSettled: Boolean,
+    private val closingItemId: Long?
 ) {
     fun isCurrentOverlayItem(itemId: Long): Boolean =
         isMatchingOverlay && selectedItemId == itemId
@@ -61,8 +63,14 @@ class GridHeroLaunchState(
     fun keepGridHeroForOpen(itemId: Long): Boolean =
         isCurrentOverlayItem(itemId) && !isLaunchSettled && itemId == launchItemId
 
-    fun attachSharedHero(itemId: Long): Boolean =
-        !isCurrentOverlayItem(itemId) || keepGridHeroForOpen(itemId)
+    fun attachSharedHero(itemId: Long): Boolean = when {
+        // While the matching overlay is open, only keep the launched hero tile attached until opening settles.
+        // Once settled, detach all grid shared elements so horizontal swipes never match grid tiles mid-flight.
+        isMatchingOverlay -> keepGridHeroForOpen(itemId)
+        // While closing back to the grid, attach ONLY the currently viewed item so offscreen pager neighbors cannot collide.
+        closingItemId != null -> itemId == closingItemId
+        else -> true
+    }
 
     fun isSharedElementVisible(itemId: Long): Boolean =
         !isCurrentOverlayItem(itemId)
@@ -84,10 +92,26 @@ fun rememberGridHeroLaunchState(
 ): GridHeroLaunchState {
     val sharedScope = LocalSharedTransitionScope.current
     var settledLaunchId by remember { mutableLongStateOf(0L) }
+    var activeClosingItemId by remember { mutableStateOf<Long?>(null) }
+    var activeClosingLaunchId by remember { mutableLongStateOf(0L) }
+    val wasMatchingOverlay = remember { mutableStateOf(false) }
+
     val launchItemId = remember(overlayState.launchId, isMatchingOverlay) {
         if (isMatchingOverlay) overlayState.selectedItemId else null
     }
     val isLaunchSettled = overlayState.launchId != 0L && settledLaunchId == overlayState.launchId
+
+    // Synchronously lock closingItemId on the exact frame isMatchingOverlay transitions true -> false
+    // so only the currently viewed tile participates in the close transition.
+    if (isMatchingOverlay) {
+        wasMatchingOverlay.value = true
+        if (overlayState.selectedItemId != null) {
+            activeClosingItemId = overlayState.selectedItemId
+            activeClosingLaunchId = overlayState.launchId
+        }
+    } else if (wasMatchingOverlay.value) {
+        wasMatchingOverlay.value = false
+    }
 
     LaunchedEffect(isMatchingOverlay, overlayState.launchId, sharedScope) {
         val launchId = overlayState.launchId
@@ -107,12 +131,31 @@ fun rememberGridHeroLaunchState(
         }
     }
 
-    return remember(isMatchingOverlay, overlayState.selectedItemId, launchItemId, isLaunchSettled) {
+    LaunchedEffect(isMatchingOverlay, activeClosingLaunchId, sharedScope) {
+        if (!isMatchingOverlay && activeClosingItemId != null) {
+            val myClosingLaunchId = activeClosingLaunchId
+            if (sharedScope != null) {
+                val becameActive = withTimeoutOrNull(250L) {
+                    snapshotFlow { sharedScope.isTransitionActive }.first { it }
+                    true
+                } ?: false
+                if (becameActive) {
+                    snapshotFlow { !sharedScope.isTransitionActive }.first { it }
+                }
+            }
+            if (!isMatchingOverlay && activeClosingLaunchId == myClosingLaunchId) {
+                activeClosingItemId = null
+            }
+        }
+    }
+
+    return remember(isMatchingOverlay, overlayState.selectedItemId, launchItemId, isLaunchSettled, activeClosingItemId) {
         GridHeroLaunchState(
             isMatchingOverlay = isMatchingOverlay,
             selectedItemId = overlayState.selectedItemId,
             launchItemId = launchItemId,
-            isLaunchSettled = isLaunchSettled
+            isLaunchSettled = isLaunchSettled,
+            closingItemId = if (!isMatchingOverlay) activeClosingItemId else null
         )
     }
 }

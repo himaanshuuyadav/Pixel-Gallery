@@ -303,23 +303,8 @@ private fun OverlayVideoPageContent(
     sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope?
 ) {
-    if (page != pagerState.currentPage) {
-        AsyncImage(
-            model = buildOverlayImageRequest(
-                context = context,
-                item = pageItem,
-                size = Size(1080, 1080),
-                useThumbPlaceholder = true,
-                crossfade = false
-            ),
-            contentDescription = pageItem.displayName,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
-        )
-        return
-    }
-
-    val player = state.exoPlayer ?: return
+    val isCurrentPage = page == pagerState.currentPage
+    val player = if (isCurrentPage) state.exoPlayer else null
     val videoZoomState = rememberZoomState()
     var thumbIntrinsicSize by remember(pageItem.id) { mutableStateOf(ComposeSize.Zero) }
     val cachedThumbSize = remember(pageItem.id, pageItem.uri, pageItem.size) {
@@ -335,19 +320,21 @@ private fun OverlayVideoPageContent(
         }
     }
     var textureSizePx by remember(pageItem.id) { mutableStateOf(IntSize.Zero) }
-    val activeVideoSize = player.videoSize
-    val activeFormat = player.videoFormat
-    val hasResolvedPlayerSize = state.isOpeningTransitionSettled &&
+    val activeVideoSize = player?.videoSize
+    val activeFormat = player?.videoFormat
+    val hasResolvedPlayerSize = isCurrentPage &&
+        player != null &&
+        state.isOpeningTransitionSettled &&
         state.videoIntrinsicSize.width > 0f &&
         state.videoIntrinsicSize.height > 0f
     val (resolvedVideoWidth, resolvedVideoHeight) = when {
         hasResolvedPlayerSize -> {
             state.videoIntrinsicSize.width to state.videoIntrinsicSize.height
         }
-        state.isOpeningTransitionSettled && activeVideoSize.width > 0 && activeVideoSize.height > 0 -> {
+        isCurrentPage && state.isOpeningTransitionSettled && activeVideoSize != null && activeVideoSize.width > 0 && activeVideoSize.height > 0 -> {
             (activeVideoSize.width * activeVideoSize.pixelWidthHeightRatio) to activeVideoSize.height.toFloat()
         }
-        state.isOpeningTransitionSettled && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0 -> {
+        isCurrentPage && state.isOpeningTransitionSettled && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0 -> {
             val swap = (activeFormat.rotationDegrees % 180) != 0
             val w = (if (swap) activeFormat.height else activeFormat.width).toFloat()
             val h = (if (swap) activeFormat.width else activeFormat.height).toFloat()
@@ -374,8 +361,8 @@ private fun OverlayVideoPageContent(
                 (state.videoIntrinsicSize.width / state.videoIntrinsicSize.height)
         ) < 0.03f
 
-    LaunchedEffect(safeVideoWidth, safeVideoHeight) {
-        if (safeVideoWidth > 0f && safeVideoHeight > 0f) {
+    LaunchedEffect(isCurrentPage, safeVideoWidth, safeVideoHeight) {
+        if (isCurrentPage && safeVideoWidth > 0f && safeVideoHeight > 0f) {
             videoZoomState.setContentSize(ComposeSize(safeVideoWidth, safeVideoHeight))
         }
     }
@@ -404,7 +391,6 @@ private fun OverlayVideoPageContent(
         val fittedWidthDp = with(density) { fittedWidthPx.toDp() }
         val fittedHeightDp = with(density) { fittedHeightPx.toDp() }
 
-        val isCurrentPage = page == pagerState.currentPage
         val detailsProgress = state.detailsPanelProgress.value.coerceIn(0f, 1f)
         val isDetailsTransforming = isCurrentPage && detailsProgress > 0.01f
 
@@ -434,18 +420,16 @@ private fun OverlayVideoPageContent(
         } else 0.dp
         val gestureClipShape = remember(gestureCornerDp) { RoundedCornerShape(gestureCornerDp) }
 
-        val videoHeroKey = if (isCurrentPage) {
-            gridHeroSharedKey(
-                mediaType = overlayState.mediaType,
-                albumId = overlayState.albumId,
-                itemId = pageItem.id
-            )
-        } else null
+        val videoHeroKey = gridHeroSharedKey(
+            mediaType = overlayState.mediaType,
+            albumId = overlayState.albumId,
+            itemId = pageItem.id
+        )
         val videoGridHeroSharedMod = if (videoHeroKey != null && sharedTransitionScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedElementWithCallerManagedVisibility(
                     sharedContentState = rememberSharedContentState(key = videoHeroKey),
-                    visible = overlayState.isVisible && isCurrentPage,
+                    visible = overlayState.isVisible || !isCurrentPage,
                     boundsTransform = PhotoGridBoundsTransform,
                     clipInOverlayDuringTransition = OverlayClip(gestureClipShape)
                 )
@@ -454,7 +438,7 @@ private fun OverlayVideoPageContent(
             Modifier
         }
 
-        val videoSharedMod = if (isCurrentPage && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        val videoSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedBounds(
                     sharedContentState = rememberSharedContentState(key = "share_hero_${pageItem.id}"),
@@ -486,31 +470,37 @@ private fun OverlayVideoPageContent(
                     this.scaleY *= deleteScale
                     this.alpha *= deleteAlpha
                 }
-                .zoomable(
-                    zoomState = videoZoomState,
-                    onTap = {
-                        if (!isDetailsOpen) {
-                            state.showBars = !state.showBars
-                            if (state.showBars) {
-                                state.lastInteractionTime = System.currentTimeMillis()
-                            }
-                            state.showControls = state.showBars
-                        }
-                    },
-                    onDoubleTap = { position ->
-                        if (latestDoubleTapToZoom) {
-                            val targetScale = when (latestDoubleTapZoomLevel) {
-                                "3x" -> 3f
-                                "4x" -> 4f
-                                "Fit" -> {
-                                    val fillScale = maxOf(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
-                                    val ratio = fillScale / fitScale
-                                    if (ratio <= 1.05f) 2f else ratio
+                .then(
+                    if (isCurrentPage) {
+                        Modifier.zoomable(
+                            zoomState = videoZoomState,
+                            onTap = {
+                                if (!isDetailsOpen) {
+                                    state.showBars = !state.showBars
+                                    if (state.showBars) {
+                                        state.lastInteractionTime = System.currentTimeMillis()
+                                    }
+                                    state.showControls = state.showBars
                                 }
-                                else -> 2f
+                            },
+                            onDoubleTap = { position ->
+                                if (latestDoubleTapToZoom) {
+                                    val targetScale = when (latestDoubleTapZoomLevel) {
+                                        "3x" -> 3f
+                                        "4x" -> 4f
+                                        "Fit" -> {
+                                            val fillScale = maxOf(screenWidth / rawVideoWidth, screenHeight / rawVideoHeight)
+                                            val ratio = fillScale / fitScale
+                                            if (ratio <= 1.05f) 2f else ratio
+                                        }
+                                        else -> 2f
+                                    }
+                                    videoZoomState.toggleScale(targetScale = targetScale, position = position)
+                                }
                             }
-                            videoZoomState.toggleScale(targetScale = targetScale, position = position)
-                        }
+                        )
+                    } else {
+                        Modifier
                     }
                 )
         ) {
@@ -527,7 +517,7 @@ private fun OverlayVideoPageContent(
                         useThumbPlaceholder = true,
                         crossfade = false
                     ),
-                    contentDescription = null,
+                    contentDescription = if (isCurrentPage) null else pageItem.displayName,
                     onSuccess = { imgState ->
                         thumbIntrinsicSize = imgState.painter.intrinsicSize
                     },
@@ -538,52 +528,56 @@ private fun OverlayVideoPageContent(
                 )
             }
 
-            var videoTextureView by remember { mutableStateOf<TextureView?>(null) }
-            DisposableEffect(player, videoTextureView) {
-                val tv = videoTextureView
-                if (tv != null) {
-                    player.setVideoTextureView(tv)
-                }
-                onDispose {
+            if (player != null) {
+                var videoTextureView by remember { mutableStateOf<TextureView?>(null) }
+                DisposableEffect(player, videoTextureView) {
+                    val tv = videoTextureView
                     if (tv != null) {
-                        player.clearVideoTextureView(tv)
+                        player.setVideoTextureView(tv)
+                    }
+                    onDispose {
+                        if (tv != null) {
+                            player.clearVideoTextureView(tv)
+                        }
                     }
                 }
+                val isAwaitingInitialVideoHero =
+                    isGridHeroOverlay(overlayState) &&
+                        pageItem.id == initialLaunchVideoId &&
+                        !state.isVideoOpeningSettled
+                val isHeroTransitionRunning =
+                    isGridHeroOverlay(overlayState) &&
+                        sharedTransitionScope?.isTransitionActive == true
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            clipToOutline = true
+                            videoTextureView = this
+                        }
+                    },
+                    onRelease = { tv ->
+                        player.clearVideoTextureView(tv)
+                        if (videoTextureView === tv) {
+                            videoTextureView = null
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (gestureCornerDp > 0.dp) Modifier.clip(gestureClipShape) else Modifier)
+                        .onSizeChanged { textureSizePx = it }
+                        .graphicsLayer {
+                            alpha = if (
+                                state.isDismissing ||
+                                isAwaitingInitialVideoHero ||
+                                isHeroTransitionRunning ||
+                                !state.isVideoFirstFrameRendered ||
+                                !textureMatchesVideoAspect
+                            ) 0f else 1f
+                        }
+                )
             }
-            val isAwaitingInitialVideoHero =
-                isGridHeroOverlay(overlayState) &&
-                    pageItem.id == initialLaunchVideoId &&
-                    !state.isVideoOpeningSettled
-            val isHeroTransitionRunning =
-                isGridHeroOverlay(overlayState) &&
-                    sharedTransitionScope?.isTransitionActive == true
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        clipToOutline = true
-                        videoTextureView = this
-                    }
-                },
-                onRelease = { tv ->
-                    player.clearVideoTextureView(tv)
-                    if (videoTextureView === tv) {
-                        videoTextureView = null
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (gestureCornerDp > 0.dp) Modifier.clip(gestureClipShape) else Modifier)
-                    .onSizeChanged { textureSizePx = it }
-                    .graphicsLayer {
-                        alpha = if (
-                            state.isDismissing ||
-                            isAwaitingInitialVideoHero ||
-                            isHeroTransitionRunning ||
-                            !state.isVideoFirstFrameRendered ||
-                            !textureMatchesVideoAspect
-                        ) 0f else 1f
-                    }
-            )
+
+            if (player != null) {
 
             val latestIsZoomed by rememberUpdatedState(state.isZoomed)
             val handleSeekDoubleTap: (SeekIndicatorState) -> Unit = { direction ->
@@ -795,6 +789,7 @@ private fun OverlayVideoPageContent(
                     }
                 }
             }
+            } // end if (player != null)
         }
     }
 }
@@ -910,7 +905,7 @@ private fun OverlayImagePageContent(
             state.currentCapabilities?.motionVideoFile
         } else null
 
-        val photoHeroKey = if (!pageItem.isVideo && page == pagerState.currentPage) {
+        val photoHeroKey = if (!pageItem.isVideo) {
             gridHeroSharedKey(
                 mediaType = overlayState.mediaType,
                 albumId = overlayState.albumId,
@@ -921,7 +916,7 @@ private fun OverlayImagePageContent(
             with(sharedTransitionScope) {
                 Modifier.sharedElementWithCallerManagedVisibility(
                     sharedContentState = rememberSharedContentState(key = photoHeroKey),
-                    visible = overlayState.isVisible && (page == pagerState.currentPage),
+                    visible = overlayState.isVisible || !isCurrentPage,
                     boundsTransform = PhotoGridBoundsTransform,
                     clipInOverlayDuringTransition = OverlayClip(gestureClipShape)
                 )
@@ -930,7 +925,7 @@ private fun OverlayImagePageContent(
             Modifier
         }
 
-        val imageSharedMod = if (page == pagerState.currentPage && sharedTransitionScope != null && animatedVisibilityScope != null) {
+        val imageSharedMod = if (sharedTransitionScope != null && animatedVisibilityScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedBounds(
                     sharedContentState = rememberSharedContentState(key = "share_hero_${pageItem.id}"),
