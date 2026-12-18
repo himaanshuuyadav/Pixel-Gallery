@@ -1597,6 +1597,9 @@ fun AppNavigation(
             }
             
             // Media overlay data collection - only collect the active source when overlay is visible
+            var isOverlayUsingFallbackList by remember {
+                mutableStateOf(false)
+            }
             if (isOverlayVisible) {
                 val overlayContext = androidx.compose.ui.platform.LocalContext.current
                 val isAlbumOverlay = overlayState.mediaType == "album" || overlayState.mediaType == "smartalbum"
@@ -1610,8 +1613,14 @@ fun AppNavigation(
                 val overlayMediaItems: List<com.prantiux.pixelgallery.model.MediaItem> = when {
                     isSmartAlbumOverlay -> emptyList()
                     isAlbumOverlay -> {
-                        val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
-                        albumMediaForOverlay
+                        val activePreloadedAlbumId by viewModel.activeAlbumOverlayId.collectAsState()
+                        if (activePreloadedAlbumId == overlayState.albumId) {
+                            val cachedAlbumMedia by viewModel.activeAlbumOverlayMedia.collectAsState()
+                            cachedAlbumMedia
+                        } else {
+                            val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
+                            albumMediaForOverlay
+                        }
                     }
                     overlayState.mediaType == "search" -> {
                         val searchQuery = overlayState.searchQuery ?: ""
@@ -1680,11 +1689,14 @@ fun AppNavigation(
                     }
                 }
 
+                val usingFallback = !isSmartAlbumOverlay &&
+                    overlayMediaItems.isEmpty() &&
+                    (overlayState.mediaType == "photos" || overlayState.mediaType == "album") &&
+                    overlayState.selectedItem != null
+                isOverlayUsingFallbackList = usingFallback
                 finalOverlayMediaItems = if (isSmartAlbumOverlay) {
                     smartAlbumOverlayMedia ?: emptyList()
-                } else if (overlayMediaItems.isEmpty() &&
-                    (overlayState.mediaType == "photos" || overlayState.mediaType == "album")
-                ) {
+                } else if (usingFallback) {
                     listOfNotNull(overlayState.selectedItem)
                 } else {
                     overlayMediaItems
@@ -2148,6 +2160,7 @@ fun AppNavigation(
                                 onExternalViewDismissed()
                             }
                         },
+                        isFallbackList = isOverlayUsingFallbackList,
                         sharedTransitionScope = rootSharedTransitionScope,
                         animatedVisibilityScope = this
                     )

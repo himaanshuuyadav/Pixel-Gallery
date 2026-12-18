@@ -337,15 +337,17 @@ private fun OverlayVideoPageContent(
     var textureSizePx by remember(pageItem.id) { mutableStateOf(IntSize.Zero) }
     val activeVideoSize = player.videoSize
     val activeFormat = player.videoFormat
-    val hasResolvedPlayerSize = state.videoIntrinsicSize.width > 0f && state.videoIntrinsicSize.height > 0f
+    val hasResolvedPlayerSize = state.isOpeningTransitionSettled &&
+        state.videoIntrinsicSize.width > 0f &&
+        state.videoIntrinsicSize.height > 0f
     val (resolvedVideoWidth, resolvedVideoHeight) = when {
         hasResolvedPlayerSize -> {
             state.videoIntrinsicSize.width to state.videoIntrinsicSize.height
         }
-        activeVideoSize.width > 0 && activeVideoSize.height > 0 -> {
+        state.isOpeningTransitionSettled && activeVideoSize.width > 0 && activeVideoSize.height > 0 -> {
             (activeVideoSize.width * activeVideoSize.pixelWidthHeightRatio) to activeVideoSize.height.toFloat()
         }
-        activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0 -> {
+        state.isOpeningTransitionSettled && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0 -> {
             val swap = (activeFormat.rotationDegrees % 180) != 0
             val w = (if (swap) activeFormat.height else activeFormat.width).toFloat()
             val h = (if (swap) activeFormat.width else activeFormat.height).toFloat()
@@ -820,13 +822,21 @@ private fun OverlayImagePageContent(
 ) {
     val zoomState = rememberZoomState()
     var imageIntrinsicSize by remember(pageItem.uri, pageItem.size) {
-        mutableStateOf(
-            if (pageItem.width > 0 && pageItem.height > 0) {
-                ComposeSize(pageItem.width.toFloat(), pageItem.height.toFloat())
+        val initialSize = if (pageItem.width > 0 && pageItem.height > 0) {
+            ComposeSize(pageItem.width.toFloat(), pageItem.height.toFloat())
+        } else {
+            val thumbKey = ThumbnailMemoryKeyRegistry.get(pageItem.id)
+                ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
+            val bmp = Coil.imageLoader(context).memoryCache
+                ?.get(MemoryCache.Key(thumbKey))
+                ?.bitmap
+            if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                ComposeSize(bmp.width.toFloat(), bmp.height.toFloat())
             } else {
                 ComposeSize.Zero
             }
-        )
+        }
+        mutableStateOf(initialSize)
     }
 
     LaunchedEffect(pagerState.currentPage, zoomState.scale) {

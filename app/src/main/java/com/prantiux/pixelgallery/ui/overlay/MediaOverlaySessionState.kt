@@ -253,6 +253,9 @@ internal class OverlaySessionState(initialIndex: Int) {
     var currentCapabilities by mutableStateOf<PhotoCapabilities?>(null)
     var onAnimateToNextPage by mutableStateOf<(suspend () -> Unit)?>(null)
     var isVideoOpeningSettled by mutableStateOf(true)
+    var isOpeningTransitionSettled by mutableStateOf(true)
+    var startedWithSingleFallback by mutableStateOf(false)
+    var awaitingFullListResolution by mutableStateOf(false)
 
     fun showPillNotificationWithAction(
         msg: String,

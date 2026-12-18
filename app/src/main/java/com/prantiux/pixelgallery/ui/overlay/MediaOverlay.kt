@@ -119,6 +119,7 @@ fun MediaOverlay(
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
     onDismiss: () -> Unit,
+    isFallbackList: Boolean = false,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
@@ -127,13 +128,13 @@ fun MediaOverlay(
         com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme(darkTheme = true, amoledMode = true) {
             MediaOverlayImpl(
                 viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
-                sharedTransitionScope, animatedVisibilityScope
+                isFallbackList, sharedTransitionScope, animatedVisibilityScope
             )
         }
     } else {
         MediaOverlayImpl(
             viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
-            sharedTransitionScope, animatedVisibilityScope
+            isFallbackList, sharedTransitionScope, animatedVisibilityScope
         )
     }
 }
@@ -147,19 +148,60 @@ private fun MediaOverlayImpl(
     settingsDataStore: com.prantiux.pixelgallery.data.SettingsDataStore,
     videoPositionDataStore: com.prantiux.pixelgallery.data.VideoPositionDataStore,
     onDismiss: () -> Unit,
+    isFallbackList: Boolean = false,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
     val state = remember { OverlaySessionState(overlayState.selectedIndex) }
+    val isHeroLaunch = overlayState.isVisible && com.prantiux.pixelgallery.ui.utils.isGridHeroOverlay(overlayState)
 
-    LaunchedEffect(mediaItems, state.isDeleting) {
-        if (!state.isDeleting) {
-            state.frozenMediaItems.clear()
-            state.frozenMediaItems.addAll(mediaItems)
+    val initialLaunchVideoId = remember(overlayState.launchId) {
+        if (isHeroLaunch &&
+            (overlayState.selectedItem?.isVideo == true || mediaItems.firstOrNull { it.id == overlayState.selectedItemId }?.isVideo == true)
+        ) {
+            overlayState.selectedItemId
+        } else {
+            null
         }
     }
 
-    val effectiveMediaItems = if (state.isDeleting) state.frozenMediaItems else mediaItems
+    remember(overlayState.launchId) {
+        state.isOpeningTransitionSettled = !isHeroLaunch
+        state.isVideoOpeningSettled = initialLaunchVideoId == null
+        state.startedWithSingleFallback = isFallbackList
+        state.awaitingFullListResolution = isFallbackList
+        if (isFallbackList) {
+            state.frozenMediaItems.clear()
+            state.frozenMediaItems.addAll(mediaItems)
+        }
+        true
+    }
+
+    val holdFallbackUntilOpeningSettles = state.startedWithSingleFallback &&
+        !state.isOpeningTransitionSettled &&
+        !isFallbackList
+
+    LaunchedEffect(mediaItems, state.isDeleting, isFallbackList, state.isOpeningTransitionSettled) {
+        if (!state.isDeleting) {
+            if (state.startedWithSingleFallback && !state.isOpeningTransitionSettled) {
+                if (isFallbackList && state.frozenMediaItems.isEmpty()) {
+                    state.frozenMediaItems.addAll(mediaItems)
+                }
+            } else {
+                state.frozenMediaItems.clear()
+                state.frozenMediaItems.addAll(mediaItems)
+                if (!isFallbackList) {
+                    state.awaitingFullListResolution = false
+                }
+            }
+        }
+    }
+
+    val effectiveMediaItems = if (state.isDeleting || holdFallbackUntilOpeningSettles) {
+        state.frozenMediaItems
+    } else {
+        mediaItems
+    }
 
     val scope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
@@ -233,21 +275,6 @@ private fun MediaOverlayImpl(
         }
     }
     val currentItem = effectiveMediaItems.getOrNull(activeIndex)
-
-    val initialLaunchVideoId = remember(overlayState.launchId) {
-        if (overlayState.isVisible &&
-            com.prantiux.pixelgallery.ui.utils.isGridHeroOverlay(overlayState) &&
-            (overlayState.selectedItem?.isVideo == true || effectiveMediaItems.getOrNull(activeIndex)?.isVideo == true)
-        ) {
-            overlayState.selectedItemId
-        } else {
-            null
-        }
-    }
-    remember(overlayState.launchId) {
-        state.isVideoOpeningSettled = initialLaunchVideoId == null
-        true
-    }
 
     val overlayAudioAttributes = remember {
         androidx.media3.common.AudioAttributes.Builder()
@@ -597,7 +624,7 @@ private fun OverlaySessionSetupEffects(
     LaunchedEffect(overlayState.isVisible, overlayState.launchId, sharedTransitionScope) {
         if (!overlayState.isVisible) {
             state.exoPlayer?.pause()
-        } else if (initialLaunchVideoId != null && !state.isVideoOpeningSettled) {
+        } else if (!state.isOpeningTransitionSettled || (initialLaunchVideoId != null && !state.isVideoOpeningSettled)) {
             if (sharedTransitionScope != null) {
                 val becameActive = withTimeoutOrNull(350L) {
                     snapshotFlow { sharedTransitionScope.isTransitionActive }.first { it }
@@ -607,6 +634,7 @@ private fun OverlaySessionSetupEffects(
                     snapshotFlow { !sharedTransitionScope.isTransitionActive }.first { it }
                 }
             }
+            state.isOpeningTransitionSettled = true
             state.isVideoOpeningSettled = true
         }
     }
@@ -683,8 +711,8 @@ private fun OverlaySessionSetupEffects(
         }
     }
 
-    LaunchedEffect(mediaItems, overlayState.selectedItemId, state.hasResolvedInitialIndex, overlayState.isVisible) {
-        if (overlayState.isVisible && !state.hasResolvedInitialIndex && mediaItems.isNotEmpty()) {
+    LaunchedEffect(mediaItems, overlayState.selectedItemId, state.hasResolvedInitialIndex, overlayState.isVisible, state.awaitingFullListResolution) {
+        if (overlayState.isVisible && !state.hasResolvedInitialIndex && !state.awaitingFullListResolution && mediaItems.isNotEmpty()) {
             val targetId = overlayState.selectedItemId
             if (targetId != null) {
                 val idx = mediaItems.indexOfFirst { it.id == targetId }
@@ -795,11 +823,16 @@ private fun OverlayPagerSyncEffects(
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, mediaItems.size) {
+    LaunchedEffect(pagerState.currentPage, mediaItems.size, state.hasResolvedInitialIndex, state.awaitingFullListResolution) {
         state.currentIndex = pagerState.currentPage
         val viewedItem = mediaItems.getOrNull(pagerState.currentPage)
         state.currentlyViewedId = viewedItem?.id
-        if (overlayState.isVisible && state.hasResolvedInitialIndex && viewedItem != null) {
+        if (overlayState.isVisible &&
+            state.hasResolvedInitialIndex &&
+            !state.awaitingFullListResolution &&
+            viewedItem != null &&
+            (viewedItem.id != overlayState.selectedItemId || pagerState.currentPage != overlayState.selectedIndex)
+        ) {
             viewModel.updateOverlaySelectedIndex(pagerState.currentPage, viewedItem.id, viewedItem)
         }
     }

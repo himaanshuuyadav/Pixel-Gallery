@@ -110,6 +110,11 @@ fun AlbumDetailScreen(
     )
     
     val overlayState by viewModel.overlayState.collectAsState()
+    LaunchedEffect(albumId) {
+        viewModel.setActiveAlbumForOverlay(albumId)
+    }
+    @Suppress("UNUSED_VARIABLE")
+    val preloadedAlbumMediaForOverlay by viewModel.activeAlbumOverlayMedia.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
     val fullySelectedDateGroups by viewModel.fullySelectedDateGroups.collectAsState()

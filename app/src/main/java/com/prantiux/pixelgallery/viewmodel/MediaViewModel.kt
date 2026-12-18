@@ -873,7 +873,7 @@ class MediaViewModel : ViewModel() {
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
@@ -989,7 +989,7 @@ class MediaViewModel : ViewModel() {
         .conflate()
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
@@ -1645,6 +1645,27 @@ class MediaViewModel : ViewModel() {
             .conflate()
     }
 
+    private val _activeAlbumOverlayId = MutableStateFlow<String?>(null)
+    val activeAlbumOverlayId: StateFlow<String?> = _activeAlbumOverlayId.asStateFlow()
+
+    val activeAlbumOverlayMedia: StateFlow<List<MediaItem>> = _activeAlbumOverlayId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank() || com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.isSmartAlbum(id)) {
+                flowOf(emptyList())
+            } else {
+                albumMediaFlow(id)
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    fun setActiveAlbumForOverlay(albumId: String?) {
+        _activeAlbumOverlayId.value = albumId
+    }
+
     /**
      * PAGED ALBUM MEDIA FLOW: Media from specific album for Paging 3
      */
@@ -2130,12 +2151,16 @@ class MediaViewModel : ViewModel() {
         // For photos/search/favorites, use the correct list index.
         val index = when (mediaType) {
             "album", "smartalbum" -> {
-                // Use 0 as placeholder; overlay will resolve correct position by selectedItemId
-                0
+                if (mediaType == "album" && _activeAlbumOverlayId.value == albumId) {
+                    activeAlbumOverlayMedia.value.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
+                } else {
+                    // Use 0 as placeholder; overlay will resolve correct position by selectedItemId
+                    0
+                }
             }
-            "favorites" -> favoritesFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
-            "secure" -> _secureMediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
-            else -> mediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
+            "favorites" -> favoritesFlow.value.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
+            "secure" -> _secureMediaFlow.value.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
+            else -> mediaFlow.value.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
         }
         showMediaOverlay(mediaType, albumId, index, searchQuery, item.id, selectedItem = item)
     }
