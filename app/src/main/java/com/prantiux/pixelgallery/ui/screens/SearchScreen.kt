@@ -917,8 +917,7 @@ fun SearchScreen(
                     val isMatchingSearchOverlay = overlayState.isVisible && overlayState.mediaType == "search"
                     val heroLaunchState = rememberGridHeroLaunchState(
                         overlayState = overlayState,
-                        isMatchingOverlay = isMatchingSearchOverlay,
-                        logTag = "SearchTransition"
+                        isMatchingOverlay = isMatchingSearchOverlay
                     )
                     ListGridOverlayScrollSyncEffect(
                         isMatchingOverlay = isMatchingSearchOverlay,

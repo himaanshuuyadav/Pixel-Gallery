@@ -100,8 +100,7 @@ fun FavoritesScreen(
     val isMatchingFavoritesOverlay = overlayState.isVisible && overlayState.mediaType == "favorites"
     val heroLaunchState = rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isMatchingFavoritesOverlay,
-        logTag = "FavoritesTransition"
+        isMatchingOverlay = isMatchingFavoritesOverlay
     )
     ListGridOverlayScrollSyncEffect(
         isMatchingOverlay = isMatchingFavoritesOverlay,

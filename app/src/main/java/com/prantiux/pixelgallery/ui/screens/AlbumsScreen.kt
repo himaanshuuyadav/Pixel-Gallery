@@ -829,8 +829,7 @@ fun HighlightAlbumSection(
             overlayState.albumId == currentAlbum.id
         val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
             overlayState = overlayState,
-            isMatchingOverlay = isMatchingPreviewOverlay,
-            logTag = "AlbumsPreviewTransition"
+            isMatchingOverlay = isMatchingPreviewOverlay
         )
         val resolvedTransitionTarget = transitionTargetIndex?.takeIf {
             it in albums.indices && it != currentTabIndex

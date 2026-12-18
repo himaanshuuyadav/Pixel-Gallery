@@ -126,8 +126,7 @@ fun SmartAlbumViewScreen(
         overlayState.albumId == albumId
     val heroLaunchState = rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isMatchingSmartAlbumOverlay,
-        logTag = "SmartAlbumTransition"
+        isMatchingOverlay = isMatchingSmartAlbumOverlay
     )
     GridOverlayScrollSyncEffect(
         isMatchingOverlay = isMatchingSmartAlbumOverlay,

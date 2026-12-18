@@ -383,15 +383,6 @@ private fun MediaOverlayImpl(
         onDismiss = onDismiss
     )
 
-    val animatedOpeningProgress by animateFloatAsState(
-        targetValue = state.openingProgress,
-        animationSpec = tween(
-            durationMillis = 220,
-            delayMillis = 0,
-            easing = FastOutSlowInEasing
-        ),
-        label = "openingProgress"
-    )
     val isCurrentItemVideo = effectiveMediaItems.getOrNull(state.currentIndex)?.isVideo == true
     val scrimColor by animateColorAsState(
         targetValue = when {
@@ -454,7 +445,7 @@ private fun MediaOverlayImpl(
                         state.predictiveBackProgress > 0f -> 1f - state.predictiveBackProgress
                         state.gestureMode == GestureMode.VERTICAL_DOWN ->
                             1f - (abs(state.verticalOffset.value) / OverlayConstants.VERTICAL_CLOSE_THRESHOLD_PX).coerceIn(0f, 1f)
-                        else -> animatedOpeningProgress
+                        else -> 1f
                     }.coerceIn(0f, 1f)
                     drawRect(scrimColor.copy(alpha = alpha))
                 }
@@ -502,6 +493,7 @@ private fun MediaOverlayImpl(
             transitionBarProgress = transitionBarProgress,
             isHeroLaunch = isHeroLaunch,
             isShareSheetVisible = isShareSheetVisible,
+            muteByDefault = muteByDefault,
             sharedTransitionScope = sharedTransitionScope,
             screenHeight = screenHeight,
             context = context,
@@ -722,8 +714,6 @@ private fun OverlaySessionSetupEffects(
             state.isDismissing = false
             state.showBars = true
             state.showControls = true
-            state.imageZIndex.snapTo(1f)
-            state.openingProgress = 0f
             state.scale = OverlayConstants.MIN_ZOOM_SCALE
             state.offsetX = 0f
             state.offsetY = 0f
@@ -756,9 +746,6 @@ private fun OverlaySessionSetupEffects(
                         }
                     }
             }
-
-            state.openingProgress = 1f
-            state.imageZIndex.snapTo(0f)
         }
     }
 
@@ -931,6 +918,7 @@ private fun BoxScope.OverlayChromeLayer(
     transitionBarProgress: Float,
     isHeroLaunch: Boolean,
     isShareSheetVisible: Boolean,
+    muteByDefault: Boolean,
     sharedTransitionScope: SharedTransitionScope?,
     screenHeight: Float,
     context: Context,
@@ -968,7 +956,6 @@ private fun BoxScope.OverlayChromeLayer(
     }
 
     val latestIsCurrentItemVideo by rememberUpdatedState(currentItem?.isVideo == true)
-    val latestVideoControlsBounds by rememberUpdatedState(state.videoControlsBounds)
 
     val shareItem: () -> Unit = {
         mediaItems.getOrNull(state.currentIndex)?.let { item ->
@@ -1277,7 +1264,6 @@ private fun BoxScope.OverlayChromeLayer(
         confirmationProgress = confirmationProgress,
         barTopCornerRadius = barTopCornerRadius,
         latestIsCurrentItemVideo = latestIsCurrentItemVideo,
-        latestVideoControlsBounds = latestVideoControlsBounds,
         detailsPanelProgress = state.detailsPanelProgress,
         frozenMediaItems = state.frozenMediaItems,
         onMenuExpandedChange = { state.menuExpanded = it },
@@ -1313,85 +1299,89 @@ private fun BoxScope.OverlayChromeLayer(
         onDismissPill = { state.showNotificationPill = false }
     )
 
-    state.exoPlayer?.let { player ->
-        if (currentItem?.isVideo == true && (videoControlsAlpha > 0.001f || videoControlsVisible)) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .zIndex(86f)
-                    .then(barsSharedOverlayModifier)
-                    .graphicsLayer {
-                        alpha = videoControlsAlpha
-                        translationY = closeProgress * 100f
-                    }
-            ) {
-                val bottomBarHeightDp = with(LocalDensity.current) {
-                    state.bottomBarBounds?.height?.toDp() ?: 0.dp
+    if (currentItem?.isVideo == true && (videoControlsAlpha > 0.001f || videoControlsVisible)) {
+        val navBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+        val bottomBarHeightDp = with(LocalDensity.current) {
+            state.bottomBarBounds?.height?.toDp() ?: (navBarInset + 60.dp)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(86f)
+                .fillMaxWidth()
+                .then(barsSharedOverlayModifier)
+                .graphicsLayer {
+                    alpha = videoControlsAlpha
+                    translationY = closeProgress * 100f
                 }
-                key(currentItem.id) {
-                    CustomVideoControls(
-                        exoPlayer = player,
-                        mediaItem = currentItem,
-                        isPlaying = state.isPlaying,
-                        canExportFrame = !isTrashMode && currentItem.uri.scheme != "secure",
-                        bottomPadding = bottomBarHeightDp,
-                        onPlayPauseClick = {
-                            if (player.isPlaying) {
-                                player.pause()
-                                state.isPlaying = false
-                            } else {
-                                if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
-                                    player.prepare()
-                                } else if (player.playbackState == Player.STATE_ENDED) {
-                                    player.seekTo(0)
-                                }
-                                player.play()
-                                state.isPlaying = true
+        ) {
+            key(currentItem.id) {
+                CustomVideoControls(
+                    exoPlayer = state.exoPlayer,
+                    mediaItem = currentItem,
+                    isPlaying = state.isPlaying,
+                    muteByDefault = muteByDefault,
+                    isZoomed = state.isZoomed,
+                    barColor = barColor,
+                    canExportFrame = !isTrashMode && currentItem.uri.scheme != "secure",
+                    bottomPadding = bottomBarHeightDp,
+                    onPlayPauseClick = {
+                        val player = state.exoPlayer ?: return@CustomVideoControls
+                        if (player.isPlaying) {
+                            player.pause()
+                            state.isPlaying = false
+                        } else {
+                            if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+                                player.prepare()
+                            } else if (player.playbackState == Player.STATE_ENDED) {
+                                player.seekTo(0)
                             }
-                        },
-                        onFullscreenChange = { isFullscreen ->
-                            state.isVideoFullscreen = isFullscreen
-                            state.isAnyVideoFullscreen = isFullscreen
-                        },
-                        onControlsBoundsChanged = { bounds ->
-                            state.videoControlsBounds = bounds
-                        },
-                        onInteraction = {
-                            state.lastInteractionTime = System.currentTimeMillis()
-                        },
-                        onFrameExportResult = { savedUri ->
-                            if (savedUri != null) {
-                                viewModel.refresh(context, showLoader = false, force = true)
-                                state.showPillNotificationWithAction(
-                                    "Frame saved to gallery",
-                                    FontIcons.Check,
-                                    false,
-                                    "View"
-                                ) {
-                                    state.exoPlayer?.pause()
-                                    state.isPlaying = false
-                                    if (state.isVideoFullscreen) {
-                                        state.isVideoFullscreen = false
-                                        state.isAnyVideoFullscreen = false
-                                    }
-                                    val existingIdx = mediaItems.indexOfFirst { it.uri == savedUri }
-                                    if (existingIdx >= 0) {
-                                        state.currentIndex = existingIdx
-                                        state.currentlyViewedId = mediaItems[existingIdx].id
-                                    } else {
-                                        state.pendingExportedFrameUri = savedUri
-                                    }
-                                }
-                            } else {
-                                state.showPillNotification(
-                                    "Failed to export frame",
-                                    FontIcons.Close,
-                                    false
-                                )
-                            }
+                            player.play()
+                            state.isPlaying = true
                         }
-                    )
-                }
+                    },
+                    onFullscreenChange = { isFullscreen ->
+                        state.isVideoFullscreen = isFullscreen
+                        state.isAnyVideoFullscreen = isFullscreen
+                    },
+                    onControlsBoundsChanged = { bounds ->
+                        state.videoControlsBounds = bounds
+                    },
+                    onInteraction = {
+                        state.lastInteractionTime = System.currentTimeMillis()
+                    },
+                    onFrameExportResult = { savedUri ->
+                        if (savedUri != null) {
+                            viewModel.refresh(context, showLoader = false, force = true)
+                            state.showPillNotificationWithAction(
+                                "Frame saved to gallery",
+                                FontIcons.Check,
+                                false,
+                                "View"
+                            ) {
+                                state.exoPlayer?.pause()
+                                state.isPlaying = false
+                                if (state.isVideoFullscreen) {
+                                    state.isVideoFullscreen = false
+                                    state.isAnyVideoFullscreen = false
+                                }
+                                val existingIdx = mediaItems.indexOfFirst { it.uri == savedUri }
+                                if (existingIdx >= 0) {
+                                    state.currentIndex = existingIdx
+                                    state.currentlyViewedId = mediaItems[existingIdx].id
+                                } else {
+                                    state.pendingExportedFrameUri = savedUri
+                                }
+                            }
+                        } else {
+                            state.showPillNotification(
+                                "Failed to export frame",
+                                FontIcons.Close,
+                                false
+                            )
+                        }
+                    }
+                )
             }
         }
     }
@@ -1635,7 +1625,6 @@ private fun BoxScope.OverlayMoreAndBottomBar(
     confirmationProgress: Float,
     barTopCornerRadius: androidx.compose.ui.unit.Dp,
     latestIsCurrentItemVideo: Boolean,
-    latestVideoControlsBounds: Rect?,
     detailsPanelProgress: Animatable<Float, AnimationVector1D>,
     frozenMediaItems: androidx.compose.runtime.snapshots.SnapshotStateList<MediaItem>,
     onMenuExpandedChange: (Boolean) -> Unit,
@@ -1781,47 +1770,18 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                     .fillMaxWidth()
                     .drawBehind {
                         if (latestIsCurrentItemVideo && !showDeleteConfirmation && confirmationProgress <= 0.001f) {
-                            val vcHeight = (latestVideoControlsBounds?.height ?: 0f).coerceAtLeast(110.dp.toPx())
                             if (isZoomed) {
-                                val totalHeight = size.height + vcHeight
-                                if (totalHeight > 0f && size.width > 0f) {
-                                    val brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color.Transparent,
-                                            0.22f to barColor.copy(alpha = barColor.alpha * 0.14f),
-                                            0.48f to barColor.copy(alpha = barColor.alpha * 0.42f),
-                                            0.74f to barColor.copy(alpha = barColor.alpha * 0.78f),
-                                            0.90f to barColor.copy(alpha = barColor.alpha * 0.94f),
-                                            1.0f to barColor
-                                        ),
-                                        startY = -vcHeight,
-                                        endY = size.height
-                                    )
-                                    drawRect(
-                                        brush = brush,
-                                        topLeft = Offset(0f, -vcHeight),
-                                        size = androidx.compose.ui.geometry.Size(size.width, totalHeight)
-                                    )
-                                }
+                                val brush = Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to barColor.copy(alpha = barColor.alpha * 0.74f),
+                                        0.62f to barColor.copy(alpha = barColor.alpha * 0.90f),
+                                        1.0f to barColor
+                                    ),
+                                    startY = 0f,
+                                    endY = size.height
+                                )
+                                drawRect(brush = brush)
                             } else {
-                                if (vcHeight > 0f && size.width > 0f) {
-                                    val brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color.Transparent,
-                                            0.24f to barColor.copy(alpha = barColor.alpha * 0.14f),
-                                            0.52f to barColor.copy(alpha = barColor.alpha * 0.44f),
-                                            0.80f to barColor.copy(alpha = barColor.alpha * 0.80f),
-                                            1.0f to barColor
-                                        ),
-                                        startY = -vcHeight,
-                                        endY = 0f
-                                    )
-                                    drawRect(
-                                        brush = brush,
-                                        topLeft = Offset(0f, -vcHeight),
-                                        size = androidx.compose.ui.geometry.Size(size.width, vcHeight)
-                                    )
-                                }
                                 drawRect(color = barColor)
                             }
                         } else {
@@ -2852,9 +2812,12 @@ private fun BoxScope.OverlayDetailsSheet(
  */
 @Composable
 private fun CustomVideoControls(
-    exoPlayer: ExoPlayer,
+    exoPlayer: ExoPlayer?,
     mediaItem: com.prantiux.pixelgallery.model.MediaItem?,
     isPlaying: Boolean,
+    muteByDefault: Boolean,
+    isZoomed: Boolean,
+    barColor: Color,
     canExportFrame: Boolean = true,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onPlayPauseClick: () -> Unit,
@@ -2864,25 +2827,37 @@ private fun CustomVideoControls(
     onFrameExportResult: (Uri?) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    var isMuted by remember { mutableStateOf(exoPlayer.volume == 0f) }
+    var isMuted by remember { mutableStateOf(exoPlayer?.let { it.volume == 0f } ?: muteByDefault) }
     var isFullscreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(exoPlayer) {
+        if (exoPlayer != null) {
+            isMuted = exoPlayer.volume == 0f
+        }
+    }
     
-    // Track duration and ended state
-    var duration by remember { mutableLongStateOf(exoPlayer.duration.coerceAtLeast(0L)) }
-    var videoEnded by remember { mutableStateOf(exoPlayer.playbackState == androidx.media3.common.Player.STATE_ENDED) }
+    // Track duration and ended state (seeded from MediaItem duration on frame 0 before ExoPlayer builds)
+    var duration by remember(mediaItem?.id) {
+        mutableLongStateOf((exoPlayer?.duration?.takeIf { it > 0L } ?: mediaItem?.duration ?: 0L).coerceAtLeast(0L))
+    }
+    var videoEnded by remember { mutableStateOf(exoPlayer?.playbackState == androidx.media3.common.Player.STATE_ENDED) }
     
     // Shared scrub and position state between slider and time text
     val scrubPosition = remember { mutableStateOf<Long?>(null) }
-    val currentPositionState = remember { mutableLongStateOf(exoPlayer.currentPosition.coerceAtLeast(0L)) }
+    val currentPositionState = remember { mutableLongStateOf(exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L) }
     val displaySecondsState = remember {
         derivedStateOf { (scrubPosition.value ?: currentPositionState.longValue) / 1000L }
     }
     
     // Continually check for end state and duration changes
-    LaunchedEffect(Unit) {
+    LaunchedEffect(exoPlayer, mediaItem?.id) {
+        val player = exoPlayer ?: return@LaunchedEffect
         while (isActive) {
-            duration = exoPlayer.duration.coerceAtLeast(0L)
-            videoEnded = exoPlayer.playbackState == androidx.media3.common.Player.STATE_ENDED
+            val playerDur = player.duration
+            if (playerDur > 0L) {
+                duration = playerDur
+            }
+            videoEnded = player.playbackState == androidx.media3.common.Player.STATE_ENDED
             kotlinx.coroutines.delay(200L)
         }
     }
@@ -2901,26 +2876,54 @@ private fun CustomVideoControls(
     val controlsContentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface
     val controlsPillColor = if (isDarkTheme) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Video progress bar and time above bottom bar (unified gradient rendered by MediaOverlay bottom bar)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(bottom = bottomPadding) // Positioned strictly above bottom bar
-                .onGloballyPositioned { coordinates ->
-                    onControlsBoundsChanged(coordinates.boundsInRoot())
+    // Draw the video gradient inside CustomVideoControls' own bounds above the bottom bar
+    // so SharedTransitionScope overlay layer recording never clips it during open/close flight.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = bottomPadding)
+            .drawBehind {
+                if (size.height > 0f && size.width > 0f) {
+                    val brush = if (isZoomed) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.30f to barColor.copy(alpha = barColor.alpha * 0.14f),
+                                0.65f to barColor.copy(alpha = barColor.alpha * 0.42f),
+                                1.0f to barColor.copy(alpha = barColor.alpha * 0.74f)
+                            ),
+                            startY = 0f,
+                            endY = size.height
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.24f to barColor.copy(alpha = barColor.alpha * 0.14f),
+                                0.52f to barColor.copy(alpha = barColor.alpha * 0.44f),
+                                0.80f to barColor.copy(alpha = barColor.alpha * 0.80f),
+                                1.0f to barColor
+                            ),
+                            startY = 0f,
+                            endY = size.height
+                        )
+                    }
+                    drawRect(brush = brush)
                 }
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent()
-                            onInteraction()
-                        }
+            }
+            .onGloballyPositioned { coordinates ->
+                onControlsBoundsChanged(coordinates.boundsInRoot())
+            }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent()
+                        onInteraction()
                     }
                 }
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
+            }
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Play/Pause button and Time display - button left, time center
                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -2938,7 +2941,7 @@ private fun CustomVideoControls(
                     
                     Surface(
                         onClick = {
-                            if (videoEnded) {
+                            if (videoEnded && exoPlayer != null) {
                                 // Restart video
                                 exoPlayer.seekTo(0)
                                 exoPlayer.play()
@@ -3014,13 +3017,14 @@ private fun CustomVideoControls(
                         val showFrameExport = canExportFrame && !isSecureVideo
                         Surface(
                             onClick = {
+                                val player = exoPlayer ?: return@Surface
                                 isMuted = !isMuted
-                                exoPlayer.volume = if (isMuted) 0f else 1f
+                                player.volume = if (isMuted) 0f else 1f
                                 val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
                                     .setUsage(androidx.media3.common.C.USAGE_MEDIA)
                                     .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
                                     .build()
-                                exoPlayer.setAudioAttributes(audioAttributes, !isMuted)
+                                player.setAudioAttributes(audioAttributes, !isMuted)
                             },
                             interactionSource = muteInteraction,
                             shape = if (!showFrameExport) CircleShape else androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp),
@@ -3061,9 +3065,10 @@ private fun CustomVideoControls(
                             Surface(
                                 onClick = {
                                     if (isExportingFrame) return@Surface
+                                    val player = exoPlayer ?: return@Surface
                                     isExportingFrame = true
                                     if (mediaItem != null) {
-                                        val position = exoPlayer.currentPosition
+                                        val position = player.currentPosition
                                         coroutineScope.launch {
                                             extractAndSaveFrame(context, mediaItem.uri, position, mediaItem.dateAdded * 1000L) { savedUri ->
                                                 isExportingFrame = false
@@ -3128,7 +3133,6 @@ private fun CustomVideoControls(
                 )
             }
         }
-    }
 }
 
 /**
@@ -3150,7 +3154,7 @@ private fun formatVideoTime(timeMs: Long): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VideoSlider(
-    exoPlayer: androidx.media3.exoplayer.ExoPlayer,
+    exoPlayer: androidx.media3.exoplayer.ExoPlayer?,
     duration: Long,
     haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
     scrubPosition: androidx.compose.runtime.MutableState<Long?>,
@@ -3161,16 +3165,18 @@ private fun VideoSlider(
     var isScrubbing by remember { mutableStateOf(false) }
     var lastSeekTime by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(isPlaying, isScrubbing) {
+    LaunchedEffect(exoPlayer, isPlaying, isScrubbing) {
+        val player = exoPlayer ?: return@LaunchedEffect
         while (isPlaying && !isScrubbing) {
-            currentPositionState.longValue = exoPlayer.currentPosition
+            currentPositionState.longValue = player.currentPosition
             kotlinx.coroutines.delay(50L) // Smooth 20fps updates without 60Hz recomposition churn
         }
     }
 
-    LaunchedEffect(isScrubbing, isPlaying) {
+    LaunchedEffect(exoPlayer, isScrubbing, isPlaying) {
+        val player = exoPlayer ?: return@LaunchedEffect
         while (isActive && !isScrubbing && !isPlaying) {
-            currentPositionState.longValue = exoPlayer.currentPosition
+            currentPositionState.longValue = player.currentPosition
             kotlinx.coroutines.delay(100L)
         }
     }
@@ -3182,8 +3188,9 @@ private fun VideoSlider(
             0f
         },
         onValueChange = { newValue ->
+            val player = exoPlayer ?: return@Slider
             if (!isScrubbing) {
-                exoPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             }
             isScrubbing = true
             currentPositionState.longValue = newValue.toLong()
@@ -3193,14 +3200,15 @@ private fun VideoSlider(
             val now = System.currentTimeMillis()
             if (now - lastSeekTime > 40) {
                 lastSeekTime = now
-                exoPlayer.seekTo(currentPositionState.longValue)
+                player.seekTo(currentPositionState.longValue)
             }
         },
         onValueChangeFinished = {
             isScrubbing = false
             scrubPosition.value = null
-            exoPlayer.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
-            exoPlayer.seekTo(currentPositionState.longValue)
+            val player = exoPlayer ?: return@Slider
+            player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+            player.seekTo(currentPositionState.longValue)
             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         },
         valueRange = 0f..duration.toFloat().coerceAtLeast(1f),

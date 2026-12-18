@@ -448,8 +448,7 @@ private fun SecureFolderGrid(
     val isMatchingSecureOverlay = overlayState.isVisible && overlayState.mediaType == "secure"
     val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isMatchingSecureOverlay,
-        logTag = "SecureTransition"
+        isMatchingOverlay = isMatchingSecureOverlay
     )
     val density = androidx.compose.ui.platform.LocalDensity.current
     val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }

@@ -211,8 +211,7 @@ fun AlbumDetailScreen(
         overlayState.albumId == albumId
     val heroLaunchState = rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isMatchingAlbumOverlay,
-        logTag = "AlbumTransition"
+        isMatchingOverlay = isMatchingAlbumOverlay
     )
     GridOverlayScrollSyncEffect(
         isMatchingOverlay = isMatchingAlbumOverlay,

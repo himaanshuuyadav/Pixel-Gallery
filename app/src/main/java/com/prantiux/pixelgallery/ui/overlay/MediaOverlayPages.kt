@@ -81,7 +81,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.Player
@@ -144,7 +143,6 @@ internal fun BoxScope.OverlayMediaPager(
         userScrollEnabled = !state.showDeleteConfirmation && !state.isZoomed && !isDetailsOpen,
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(state.imageZIndex.value)
             .swipe(
                 enabled = !state.isZoomed && !state.showDeleteConfirmation && !isDetailsOpen && !state.isVideoFullscreen,
                 onDragStart = {

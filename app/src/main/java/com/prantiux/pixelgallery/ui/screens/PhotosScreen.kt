@@ -400,8 +400,7 @@ fun PhotosContent(
     val isPhotosOverlayVisible = overlayState.isVisible && overlayState.mediaType == "photos"
     val heroLaunchState = rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isPhotosOverlayVisible,
-        logTag = "PhotosTransition"
+        isMatchingOverlay = isPhotosOverlayVisible
     )
     val navBarPx = with(density) { navBarHeight.toPx() }.toInt()
     val hasDateHeaders = sortMode == SortMode.DATE_DESC || sortMode == SortMode.DATE_ASC

@@ -8,7 +8,6 @@
 
 package com.prantiux.pixelgallery.navigation
 
-import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -150,8 +149,6 @@ sealed class Screen(val route: String, val title: String, val iconUnicode: Strin
     object HiddenAlbums : Screen("hidden_albums", "Hidden Albums")
     object ChangePin : Screen("secure_folder_change_pin", "Change PIN")
 }
-
-private const val OVERLAY_DEBUG_TAG = "OverlayDebug"
 
 private object HierarchicalNavMotion {
     private val hierarchicalRoutes = setOf(
@@ -1498,13 +1495,6 @@ fun AppNavigation(
             val shareSheetState by viewModel.shareSheetState.collectAsState()
             var finalOverlayMediaItems by remember {
                 mutableStateOf<List<com.prantiux.pixelgallery.model.MediaItem>>(emptyList())
-            }
-
-
-            androidx.compose.runtime.LaunchedEffect(isOverlayVisible) {
-                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
-                    Log.d(OVERLAY_DEBUG_TAG, "Overlay visible: $isOverlayVisible")
-                }
             }
 
             val targetTabIndex = when (activeRoute) {

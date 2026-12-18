@@ -1,6 +1,5 @@
 package com.prantiux.pixelgallery.ui.utils
 
-import android.util.Log
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
@@ -124,8 +123,7 @@ class GridHeroLaunchState(
 @Composable
 fun rememberGridHeroLaunchState(
     overlayState: MediaViewModel.MediaOverlayState,
-    isMatchingOverlay: Boolean,
-    logTag: String = "PhotosTransition"
+    isMatchingOverlay: Boolean
 ): GridHeroLaunchState {
     val sharedScope = LocalSharedTransitionScope.current
     var settledLaunchId by remember { mutableLongStateOf(0L) }
@@ -158,12 +156,8 @@ fun rememberGridHeroLaunchState(
                 true
             } ?: false
             if (becameActive) {
-                Log.d(logTag, "Opening transition started for launchId=$launchId itemId=$launchItemId")
                 snapshotFlow { !sharedScope.isTransitionActive }.first { it }
                 settledLaunchId = launchId
-                Log.d(logTag, "Opening transition settled for launchId=$launchId itemId=$launchItemId")
-            } else {
-                Log.d(logTag, "Opening transition never became active for launchId=$launchId; keeping unsettled")
             }
         }
     }

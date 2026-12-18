@@ -237,8 +237,7 @@ fun RecycleBinContent(
     val isMatchingTrashOverlay = overlayState.isVisible && overlayState.mediaType == "trash"
     val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
         overlayState = overlayState,
-        isMatchingOverlay = isMatchingTrashOverlay,
-        logTag = "TrashTransition"
+        isMatchingOverlay = isMatchingTrashOverlay
     )
     
     // Group items by days left

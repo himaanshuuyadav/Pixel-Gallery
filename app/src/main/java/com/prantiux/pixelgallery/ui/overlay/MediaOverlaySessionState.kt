@@ -238,7 +238,6 @@ internal class OverlaySessionState(initialIndex: Int) {
     val horizontalOffset = Animatable(0f)
     val verticalOffset = Animatable(0f)
     val detailsPanelProgress = Animatable(0f)
-    val imageZIndex = Animatable(1f)
     var isNavigating by mutableStateOf(false)
 
     var showControls by mutableStateOf(true)
@@ -246,7 +245,6 @@ internal class OverlaySessionState(initialIndex: Int) {
     var lastInteractionTime by mutableLongStateOf(System.currentTimeMillis())
 
     var isDismissing by mutableStateOf(false)
-    var openingProgress by mutableFloatStateOf(0f)
     val predictiveBackAnim = Animatable(0f)
     var predictiveBackSwipeEdge by mutableIntStateOf(0)
 
