@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -36,8 +37,10 @@ import com.prantiux.pixelgallery.ui.components.SubPageScaffoldGrid
 import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.components.SelectionCountBar
+import com.prantiux.pixelgallery.ui.utils.GridOverlayScrollSyncEffect
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.calculateSubPageNavBarPadding
+import com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
 import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
@@ -53,7 +56,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SmartAlbumViewScreen(
     viewModel: MediaViewModel,
@@ -98,6 +101,15 @@ fun SmartAlbumViewScreen(
     val pagedAlbumMediaFlow = remember(albumId) { viewModel.pagedAlbumMediaFlow(context, albumId) }
     val pagedAlbumMedia = pagedAlbumMediaFlow.collectAsLazyPagingItems()
     val favoriteIds by viewModel.favoriteIdsSetFlow.collectAsState()
+    val overlayState by viewModel.overlayState.collectAsState()
+    LaunchedEffect(albumId) {
+        viewModel.setActiveAlbumForOverlay(albumId, context)
+    }
+    @Suppress("UNUSED_VARIABLE")
+    val preloadedSmartAlbumOverlayMedia by viewModel.activeAlbumOverlayMedia.collectAsState()
+    val density = LocalDensity.current
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
+    val statusBarsIgnoringTopPx = with(density) { statusBarsIgnoringTopDp.toPx() }.toInt()
     
     val deleteSuccessMessage by viewModel.deleteSuccessMessage.collectAsState()
     val navBarHeight = calculateNavBarPadding()
@@ -109,6 +121,24 @@ fun SmartAlbumViewScreen(
     val albumName = albumType?.displayName ?: "Smart Album"
 
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val isMatchingSmartAlbumOverlay = overlayState.isVisible &&
+        overlayState.mediaType == "smartalbum" &&
+        overlayState.albumId == albumId
+    val heroLaunchState = rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isMatchingSmartAlbumOverlay,
+        logTag = "SmartAlbumTransition"
+    )
+    GridOverlayScrollSyncEffect(
+        isMatchingOverlay = isMatchingSmartAlbumOverlay,
+        overlayState = overlayState,
+        pagedItems = pagedAlbumMedia,
+        gridState = gridState,
+        hasDateHeaders = false,
+        headerItemCount = 1,
+        topClearancePx = statusBarsIgnoringTopPx,
+        bottomClearancePx = with(density) { subPageNavBarHeight.toPx() }.toInt()
+    )
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
         isSelectionMode = isSelectionMode,
@@ -342,7 +372,8 @@ fun SmartAlbumViewScreen(
                                 thumbnailQuality = thumbnailQuality,
                                 isPlaying = (autoPlayState.playingMediaId == mediaItem.id),
                                 onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(mediaItem.id) },
-                                enableLongPress = false
+                                enableLongPress = false,
+                                heroLaunchState = heroLaunchState
                             )
                         }
                         null -> {
@@ -377,7 +408,7 @@ fun SmartAlbumViewScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .statusBarsPadding()
+                .padding(top = statusBarsIgnoringTopDp)
                 .padding(start = 12.dp, top = 12.dp)
                 .size(48.dp)
                 .clickable(
@@ -413,7 +444,7 @@ fun SmartAlbumViewScreen(
             gridState = gridState,
             mode = com.prantiux.pixelgallery.ui.components.ScrollbarMode.SMOOTH_SCROLLING,
             contentOffsetIndex = 1,
-            topPadding = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            topPadding = 72.dp + statusBarsIgnoringTopDp,
             totalItems = pagedAlbumMedia.itemCount,
             dateGroups = emptyList(),
             coroutineScope = coroutineScope,

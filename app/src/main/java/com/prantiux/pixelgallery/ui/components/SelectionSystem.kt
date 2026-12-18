@@ -63,7 +63,8 @@ fun handleMediaItemClick(
             selectedIndex = index,
             searchQuery = searchQuery,
             selectedItemId = item.id,
-            searchFilter = searchFilter
+            searchFilter = searchFilter,
+            selectedItem = item
         )
     }
 }
@@ -167,10 +168,24 @@ fun SelectableMediaItem(
     onVideoPlaybackComplete: () -> Unit = {},
     searchQuery: String? = null,
     searchFilter: String? = null,
-    enableLongPress: Boolean = true
+    enableLongPress: Boolean = true,
+    thumbnailSizeDp: androidx.compose.ui.unit.Dp? = null,
+    heroLaunchState: com.prantiux.pixelgallery.ui.utils.GridHeroLaunchState? = null
 ) {
     val isSelected = isItemSelected(item, selectedItems)
-    
+    val attachSharedHero = heroLaunchState?.attachSharedHero(item.id) ?: false
+    val sharedElementKey = if (attachSharedHero) {
+        com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey(
+            mediaType = mediaType,
+            albumId = albumId,
+            itemId = item.id,
+            searchQuery = searchQuery,
+            searchFilter = searchFilter
+        )
+    } else {
+        null
+    }
+
     MediaThumbnail(
         item = item,
         isSelected = isSelected,
@@ -179,6 +194,12 @@ fun SelectableMediaItem(
         badgeType = badgeType,
         badgeEnabled = badgeEnabled,
         thumbnailQuality = thumbnailQuality,
+        thumbnailSizeDp = thumbnailSizeDp,
+        sharedElementKey = sharedElementKey,
+        isSharedElementVisible = heroLaunchState?.isSharedElementVisible(item.id) ?: true,
+        isHiddenForOverlay = heroLaunchState?.isHiddenForOverlay(item.id) ?: false,
+        isDurationPillHidden = heroLaunchState?.isHeroPillHidden(item.id) ?: false,
+        elevateDurationPillInOverlay = heroLaunchState?.elevateHeroPillInOverlay(item.id) ?: false,
         isPlaying = isPlaying,
         onVideoPlaybackComplete = onVideoPlaybackComplete,
         onClick = {

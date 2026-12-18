@@ -423,7 +423,9 @@ private fun OverlayVideoPageContent(
         val videoHeroKey = gridHeroSharedKey(
             mediaType = overlayState.mediaType,
             albumId = overlayState.albumId,
-            itemId = pageItem.id
+            itemId = pageItem.id,
+            searchQuery = overlayState.searchQuery,
+            searchFilter = overlayState.searchFilter
         )
         val videoGridHeroSharedMod = if (videoHeroKey != null && sharedTransitionScope != null) {
             with(sharedTransitionScope) {
@@ -909,7 +911,9 @@ private fun OverlayImagePageContent(
             gridHeroSharedKey(
                 mediaType = overlayState.mediaType,
                 albumId = overlayState.albumId,
-                itemId = pageItem.id
+                itemId = pageItem.id,
+                searchQuery = overlayState.searchQuery,
+                searchFilter = overlayState.searchFilter
             )
         } else null
         val gridHeroSharedMod = if (photoHeroKey != null && sharedTransitionScope != null) {

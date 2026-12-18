@@ -1603,6 +1603,8 @@ fun AppNavigation(
             if (isOverlayVisible) {
                 val overlayContext = androidx.compose.ui.platform.LocalContext.current
                 val isAlbumOverlay = overlayState.mediaType == "album" || overlayState.mediaType == "smartalbum"
+                val activePreloadedAlbumId by viewModel.activeAlbumOverlayId.collectAsState()
+                val hasPreloadedAlbum = isAlbumOverlay && activePreloadedAlbumId == overlayState.albumId
                 val isSmartAlbumOverlay = isAlbumOverlay && SmartAlbumGenerator.isSmartAlbum(overlayState.albumId)
                 var smartAlbumOverlayMedia by remember { mutableStateOf<List<com.prantiux.pixelgallery.model.MediaItem>?>(null) }
 
@@ -1611,20 +1613,28 @@ fun AppNavigation(
                 }
 
                 val overlayMediaItems: List<com.prantiux.pixelgallery.model.MediaItem> = when {
+                    hasPreloadedAlbum -> {
+                        val cachedAlbumMedia by viewModel.activeAlbumOverlayMedia.collectAsState()
+                        cachedAlbumMedia
+                    }
                     isSmartAlbumOverlay -> emptyList()
                     isAlbumOverlay -> {
-                        val activePreloadedAlbumId by viewModel.activeAlbumOverlayId.collectAsState()
-                        if (activePreloadedAlbumId == overlayState.albumId) {
-                            val cachedAlbumMedia by viewModel.activeAlbumOverlayMedia.collectAsState()
-                            cachedAlbumMedia
-                        } else {
-                            val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
-                            albumMediaForOverlay
-                        }
+                        val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
+                        albumMediaForOverlay
                     }
                     overlayState.mediaType == "search" -> {
                         val searchQuery = overlayState.searchQuery ?: ""
-                        val searchResults by viewModel.searchMediaFlow(searchQuery).collectAsState(initial = emptyList())
+                        val currentSearchState by viewModel.searchState.collectAsState()
+                        val preloadedSearchResults = (currentSearchState as? com.prantiux.pixelgallery.viewmodel.SearchState.Success)
+                            ?.results
+                            ?.takeIf { it.query == searchQuery }
+                            ?.matchedMedia
+                        val searchResults = if (preloadedSearchResults != null) {
+                            preloadedSearchResults
+                        } else {
+                            val collectedSearch by viewModel.searchMediaFlow(searchQuery).collectAsState(initial = emptyList())
+                            collectedSearch
+                        }
                         remember(searchResults, overlayState.searchFilter) {
                             when (overlayState.searchFilter) {
                                 "Images" -> searchResults.filter { !it.isVideo }
@@ -1669,15 +1679,16 @@ fun AppNavigation(
 
                 val hiddenAlbumsForOverlay by viewModel.hiddenAlbumsFlow.collectAsState()
                 val smartAlbumsRevisionForOverlay by viewModel.smartAlbumsRevision.collectAsState()
-                androidx.compose.runtime.LaunchedEffect(
+                LaunchedEffect(
                     isOverlayVisible,
                     overlayState.mediaType,
                     overlayState.albumId,
+                    hasPreloadedAlbum,
                     hiddenAlbumsForOverlay,
                     smartAlbumsRevisionForOverlay
                 ) {
                     if (!isOverlayVisible) return@LaunchedEffect
-                    if (isSmartAlbumOverlay) {
+                    if (isSmartAlbumOverlay && !hasPreloadedAlbum) {
                         val sortedSmartMedia = withContext(Dispatchers.Default) {
                             SmartAlbumGenerator.getMediaForSmartAlbum(
                                 overlayContext,
@@ -1689,17 +1700,23 @@ fun AppNavigation(
                     }
                 }
 
-                val usingFallback = !isSmartAlbumOverlay &&
-                    overlayMediaItems.isEmpty() &&
-                    (overlayState.mediaType == "photos" || overlayState.mediaType == "album") &&
-                    overlayState.selectedItem != null
-                isOverlayUsingFallbackList = usingFallback
-                finalOverlayMediaItems = if (isSmartAlbumOverlay) {
+                val resolvedList = if (isSmartAlbumOverlay && !hasPreloadedAlbum) {
                     smartAlbumOverlayMedia ?: emptyList()
-                } else if (usingFallback) {
-                    listOfNotNull(overlayState.selectedItem)
                 } else {
                     overlayMediaItems
+                }
+                val usingFallback = resolvedList.isEmpty() &&
+                    (overlayState.mediaType == "photos" ||
+                        overlayState.mediaType == "album" ||
+                        overlayState.mediaType == "smartalbum" ||
+                        overlayState.mediaType == "search" ||
+                        overlayState.mediaType == "favorites") &&
+                    overlayState.selectedItem != null
+                isOverlayUsingFallbackList = usingFallback
+                finalOverlayMediaItems = if (usingFallback) {
+                    listOfNotNull(overlayState.selectedItem)
+                } else {
+                    resolvedList
                 }
             }
 

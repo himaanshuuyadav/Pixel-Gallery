@@ -1648,12 +1648,38 @@ class MediaViewModel : ViewModel() {
     private val _activeAlbumOverlayId = MutableStateFlow<String?>(null)
     val activeAlbumOverlayId: StateFlow<String?> = _activeAlbumOverlayId.asStateFlow()
 
+    private var activeAlbumOverlayContext: Context? = null
+
     val activeAlbumOverlayMedia: StateFlow<List<MediaItem>> = _activeAlbumOverlayId
         .flatMapLatest { id ->
-            if (id.isNullOrBlank() || com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.isSmartAlbum(id)) {
-                flowOf(emptyList())
-            } else {
-                albumMediaFlow(id)
+            val ctx = activeAlbumOverlayContext
+            when {
+                id.isNullOrBlank() -> flowOf(emptyList())
+                com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.isSmartAlbum(id) && ctx != null -> {
+                    kotlinx.coroutines.flow.combine(
+                        _databaseReady,
+                        database.mediaLabelDao().observeAllLabels(),
+                        database.favoriteDao().getAllFavoriteIdsFlow(),
+                        _hiddenAlbums,
+                        _smartAlbumsRevision
+                    ) { ready, _, _, hidden, _ ->
+                        ready to hidden
+                    }.flatMapLatest { (ready, hidden) ->
+                        if (!ready) {
+                            flowOf(emptyList())
+                        } else {
+                            kotlinx.coroutines.flow.flow {
+                                val smartMedia = withContext(Dispatchers.Default) {
+                                    com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.getMediaForSmartAlbum(ctx, id, hidden)
+                                        .sortedByDescending { it.dateAdded }
+                                }
+                                emit(smartMedia)
+                            }
+                        }
+                    }
+                }
+                com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator.isSmartAlbum(id) -> flowOf(emptyList())
+                else -> albumMediaFlow(id)
             }
         }
         .stateIn(
@@ -1662,7 +1688,10 @@ class MediaViewModel : ViewModel() {
             initialValue = emptyList()
         )
 
-    fun setActiveAlbumForOverlay(albumId: String?) {
+    fun setActiveAlbumForOverlay(albumId: String?, context: Context? = null) {
+        if (context != null) {
+            activeAlbumOverlayContext = context.applicationContext
+        }
         _activeAlbumOverlayId.value = albumId
     }
 

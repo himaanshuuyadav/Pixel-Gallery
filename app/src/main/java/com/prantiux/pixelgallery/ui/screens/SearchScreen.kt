@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 
 package com.prantiux.pixelgallery.ui.screens
 
@@ -78,6 +78,8 @@ import coil.compose.AsyncImage
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
+import com.prantiux.pixelgallery.ui.utils.ListGridOverlayScrollSyncEffect
+import com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
 import com.prantiux.pixelgallery.search.SearchEngine
@@ -119,6 +121,7 @@ fun SearchScreen(
     val coroutineScope = rememberCoroutineScope()
     // ROOM-FIRST: Use Room flows for base media lists
     val isLoading by viewModel.isLoading.collectAsState()
+    val overlayState by viewModel.overlayState.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val searchState by viewModel.searchState.collectAsState()
     
@@ -272,12 +275,14 @@ fun SearchScreen(
                 }
         )
         
+        val headerDensity = LocalDensity.current
+        val statusBarsIgnoringTopDp = with(headerDensity) { WindowInsets.statusBarsIgnoringVisibility.getTop(headerDensity).toDp() }
         Column(modifier = Modifier.fillMaxSize()) {
         // Search Bar Header with Animated Cards
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .padding(top = statusBarsIgnoringTopDp)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             // Material 3 DockedSearchBar with animated shape
@@ -909,6 +914,21 @@ fun SearchScreen(
                     val headerItemsCount = remember(showAlbums, searchResults.matchedAlbums, filteredMedia) {
                         spacerCount + headerCount + mediaHeaderCount
                     }
+                    val isMatchingSearchOverlay = overlayState.isVisible && overlayState.mediaType == "search"
+                    val heroLaunchState = rememberGridHeroLaunchState(
+                        overlayState = overlayState,
+                        isMatchingOverlay = isMatchingSearchOverlay,
+                        logTag = "SearchTransition"
+                    )
+                    ListGridOverlayScrollSyncEffect(
+                        isMatchingOverlay = isMatchingSearchOverlay,
+                        overlayState = overlayState,
+                        items = filteredMedia,
+                        gridState = gridState,
+                        headerItemCount = headerItemsCount,
+                        topClearancePx = 0,
+                        bottomClearancePx = with(density) { navBarHeight.toPx() }.toInt()
+                    )
                     
                     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
                         gridState = gridState,
@@ -1128,7 +1148,8 @@ fun SearchScreen(
                                     onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(item.id) },
                                     searchQuery = searchQuery,
                                     searchFilter = selectedFilter,
-                                    enableLongPress = false
+                                    enableLongPress = false,
+                                    heroLaunchState = heroLaunchState
                                 )
                             }
                         }

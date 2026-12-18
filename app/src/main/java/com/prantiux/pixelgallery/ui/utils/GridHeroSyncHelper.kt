@@ -15,7 +15,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.prantiux.pixelgallery.model.MediaGridItem
-import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
+import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -28,14 +28,23 @@ import kotlinx.coroutines.withTimeoutOrNull
 fun gridHeroSharedKey(
     mediaType: String,
     albumId: String,
-    itemId: Long
+    itemId: Long,
+    searchQuery: String? = null,
+    searchFilter: String? = null
 ): String? = when (mediaType) {
     "photos" -> "photos_grid_$itemId"
-    "album" -> if (albumId.isNotBlank() && albumId != "all" && !SmartAlbumGenerator.isSmartAlbum(albumId)) {
+    "album" -> if (albumId.isNotBlank() && albumId != "all") {
         "album_${albumId}_grid_$itemId"
     } else {
         null
     }
+    "smartalbum" -> if (albumId.isNotBlank()) {
+        "smartalbum_${albumId}_grid_$itemId"
+    } else {
+        null
+    }
+    "favorites" -> "favorites_grid_$itemId"
+    "search" -> "search_${searchQuery.orEmpty()}_${searchFilter.orEmpty()}_grid_$itemId"
     else -> null
 }
 
@@ -43,11 +52,14 @@ fun gridHeroSharedKey(
  * Returns true if the current overlay uses grid-to-overlay hero shared element transitions.
  */
 fun isGridHeroOverlay(overlayState: MediaViewModel.MediaOverlayState): Boolean =
-    overlayState.mediaType == "photos" ||
-        (overlayState.mediaType == "album" &&
-            overlayState.albumId.isNotBlank() &&
-            overlayState.albumId != "all" &&
-            !SmartAlbumGenerator.isSmartAlbum(overlayState.albumId))
+    when (overlayState.mediaType) {
+        "photos" -> true
+        "album" -> overlayState.albumId.isNotBlank() && overlayState.albumId != "all"
+        "smartalbum" -> overlayState.albumId.isNotBlank()
+        "favorites" -> true
+        "search" -> true
+        else -> false
+    }
 
 @Stable
 class GridHeroLaunchState(
@@ -176,8 +188,8 @@ fun GridOverlayScrollSyncEffect(
     overlayState: MediaViewModel.MediaOverlayState,
     pagedItems: LazyPagingItems<MediaGridItem>,
     gridState: LazyGridState,
-    dateGroupLookup: DateGroupIndexLookup,
-    hasDateHeaders: Boolean,
+    dateGroupLookup: DateGroupIndexLookup? = null,
+    hasDateHeaders: Boolean = false,
     headerItemCount: Int = 1,
     topClearancePx: Int,
     bottomClearancePx: Int
@@ -209,7 +221,7 @@ fun GridOverlayScrollSyncEffect(
             return -1
         }
 
-        val estimatedPagingIndex = if (hasDateHeaders && dateGroupLookup.groupCount > 0) {
+        val estimatedPagingIndex = if (hasDateHeaders && dateGroupLookup != null && dateGroupLookup.groupCount > 0) {
             dateGroupLookup.pagingIndexForMediaIndex(overlayTargetMediaIndex) ?: overlayTargetMediaIndex
         } else {
             overlayTargetMediaIndex
@@ -245,33 +257,92 @@ fun GridOverlayScrollSyncEffect(
 
         if (pagingIndex < 0) return@LaunchedEffect
 
-        val targetLayoutIndex = pagingIndex + headerItemCount
-        val layoutInfo = gridState.layoutInfo
-        val usableTop = layoutInfo.viewportStartOffset + topClearancePx
-        val usableBottom = (layoutInfo.viewportEndOffset - bottomClearancePx).coerceAtLeast(usableTop)
-        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetLayoutIndex }
-        val isOnscreen = if (visibleItem != null && visibleItem.size.height > 0) {
-            val visibleTop = maxOf(usableTop, visibleItem.offset.y)
-            val visibleBottom = minOf(usableBottom, visibleItem.offset.y + visibleItem.size.height)
-            val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0)
-            visibleHeight >= (visibleItem.size.height * 0.5f).toInt()
-        } else {
-            false
-        }
+        scrollGridItemIntoViewIfNeeded(
+            gridState = gridState,
+            targetLayoutIndex = pagingIndex + headerItemCount,
+            topClearancePx = topClearancePx,
+            bottomClearancePx = bottomClearancePx,
+            isMediaLayoutIndex = { layoutIndex ->
+                val pIdx = layoutIndex - headerItemCount
+                pIdx in 0 until pagedItems.itemCount && pagedItems.peek(pIdx) is MediaGridItem.Media
+            }
+        )
+    }
+}
 
-        if (!isOnscreen) {
-            val sampleTileHeight = layoutInfo.visibleItemsInfo
-                .firstOrNull { info ->
-                    val pIdx = info.index - headerItemCount
-                    pIdx in 0 until pagedItems.itemCount &&
-                        pagedItems.peek(pIdx) is MediaGridItem.Media &&
-                        info.size.height > 0
-                }?.size?.height ?: 0
-            val centeredOffset = (((usableBottom - usableTop) - sampleTileHeight) / 2).coerceAtLeast(0)
-            gridState.scrollToItem(
-                index = targetLayoutIndex,
-                scrollOffset = -centeredOffset
-            )
+/**
+ * Keeps a list-backed media grid scrolled to the overlay's currently viewed item ONLY when offscreen.
+ */
+@Composable
+fun ListGridOverlayScrollSyncEffect(
+    isMatchingOverlay: Boolean,
+    overlayState: MediaViewModel.MediaOverlayState,
+    items: List<MediaItem>,
+    gridState: LazyGridState,
+    headerItemCount: Int = 0,
+    topClearancePx: Int,
+    bottomClearancePx: Int
+) {
+    val overlayTargetId = if (isMatchingOverlay) overlayState.selectedItemId else null
+    val overlayTargetMediaIndex = if (isMatchingOverlay) overlayState.selectedIndex else -1
+
+    LaunchedEffect(
+        overlayTargetId,
+        overlayTargetMediaIndex,
+        items.size,
+        headerItemCount,
+        topClearancePx,
+        bottomClearancePx
+    ) {
+        val targetId = overlayTargetId ?: return@LaunchedEffect
+        if (items.isEmpty()) return@LaunchedEffect
+        val mediaIndex = if (overlayTargetMediaIndex in items.indices && items[overlayTargetMediaIndex].id == targetId) {
+            overlayTargetMediaIndex
+        } else {
+            items.indexOfFirst { it.id == targetId }
         }
+        if (mediaIndex < 0) return@LaunchedEffect
+
+        scrollGridItemIntoViewIfNeeded(
+            gridState = gridState,
+            targetLayoutIndex = headerItemCount + mediaIndex,
+            topClearancePx = topClearancePx,
+            bottomClearancePx = bottomClearancePx,
+            isMediaLayoutIndex = { layoutIndex ->
+                (layoutIndex - headerItemCount) in items.indices
+            }
+        )
+    }
+}
+
+private suspend fun scrollGridItemIntoViewIfNeeded(
+    gridState: LazyGridState,
+    targetLayoutIndex: Int,
+    topClearancePx: Int,
+    bottomClearancePx: Int,
+    isMediaLayoutIndex: (Int) -> Boolean
+) {
+    val layoutInfo = gridState.layoutInfo
+    val usableTop = layoutInfo.viewportStartOffset + topClearancePx
+    val usableBottom = (layoutInfo.viewportEndOffset - bottomClearancePx).coerceAtLeast(usableTop)
+    val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetLayoutIndex }
+    val isOnscreen = if (visibleItem != null && visibleItem.size.height > 0) {
+        val visibleTop = maxOf(usableTop, visibleItem.offset.y)
+        val visibleBottom = minOf(usableBottom, visibleItem.offset.y + visibleItem.size.height)
+        val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0)
+        visibleHeight >= (visibleItem.size.height * 0.5f).toInt()
+    } else {
+        false
+    }
+
+    if (!isOnscreen) {
+        val sampleTileHeight = layoutInfo.visibleItemsInfo
+            .firstOrNull { info -> isMediaLayoutIndex(info.index) && info.size.height > 0 }
+            ?.size?.height ?: 0
+        val centeredOffset = (((usableBottom - usableTop) - sampleTileHeight) / 2).coerceAtLeast(0)
+        gridState.scrollToItem(
+            index = targetLayoutIndex,
+            scrollOffset = -centeredOffset
+        )
     }
 }

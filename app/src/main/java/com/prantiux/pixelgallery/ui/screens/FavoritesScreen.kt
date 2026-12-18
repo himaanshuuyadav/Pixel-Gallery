@@ -31,16 +31,19 @@ import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import com.prantiux.pixelgallery.ui.components.MediaThumbnail
 import com.prantiux.pixelgallery.ui.components.SelectableMediaItem
 import com.prantiux.pixelgallery.ui.components.SelectionCountBar
+import com.prantiux.pixelgallery.ui.utils.ListGridOverlayScrollSyncEffect
 import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.calculateSubPageNavBarPadding
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.gestures.scrollBy
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FavoritesScreen(
     viewModel: MediaViewModel,
@@ -84,12 +87,31 @@ fun FavoritesScreen(
     
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val overlayState by viewModel.overlayState.collectAsState()
     val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
     val hasFavoriteAlbums = favoriteAlbums.isNotEmpty()
     val hasFavoriteMedia = favoriteItems.isNotEmpty()
     val albumsHeaderCount = if (hasFavoriteAlbums) 3 else 0
     val mediaHeaderCount = if (hasFavoriteAlbums && hasFavoriteMedia) 1 else 0
     val gridTopOffset = 1 + albumsHeaderCount + mediaHeaderCount
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
+    val statusBarsIgnoringTopPx = with(density) { statusBarsIgnoringTopDp.toPx() }.toInt()
+    val isMatchingFavoritesOverlay = overlayState.isVisible && overlayState.mediaType == "favorites"
+    val heroLaunchState = rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isMatchingFavoritesOverlay,
+        logTag = "FavoritesTransition"
+    )
+    ListGridOverlayScrollSyncEffect(
+        isMatchingOverlay = isMatchingFavoritesOverlay,
+        overlayState = overlayState,
+        items = favoriteItems,
+        gridState = gridState,
+        headerItemCount = gridTopOffset,
+        topClearancePx = with(density) { 72.dp.toPx() }.toInt() + statusBarsIgnoringTopPx,
+        bottomClearancePx = with(density) { subPageNavBarHeight.toPx() }.toInt()
+    )
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
@@ -247,7 +269,8 @@ fun FavoritesScreen(
                     thumbnailQuality = thumbnailQuality,
                     isPlaying = (autoPlayState.playingMediaId == item.id),
                     onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(item.id) },
-                    enableLongPress = false
+                    enableLongPress = false,
+                    heroLaunchState = heroLaunchState
                 )
             }
             }
@@ -259,7 +282,7 @@ fun FavoritesScreen(
             mode = com.prantiux.pixelgallery.ui.components.ScrollbarMode.SMOOTH_SCROLLING,
             contentOffsetIndex = gridTopOffset,
             columns = 3,
-            topPadding = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            topPadding = 72.dp + statusBarsIgnoringTopDp,
             totalItems = favoriteItems.size,
             dateGroups = emptyList(),
             coroutineScope = coroutineScope,

@@ -111,7 +111,7 @@ fun AlbumDetailScreen(
     
     val overlayState by viewModel.overlayState.collectAsState()
     LaunchedEffect(albumId) {
-        viewModel.setActiveAlbumForOverlay(albumId)
+        viewModel.setActiveAlbumForOverlay(albumId, context)
     }
     @Suppress("UNUSED_VARIABLE")
     val preloadedAlbumMediaForOverlay by viewModel.activeAlbumOverlayMedia.collectAsState()

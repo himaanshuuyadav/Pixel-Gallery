@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
  * @param verticalArrangement Vertical arrangement (default 2.dp spacing)
  * @param content The scrollable grid content using LazyVerticalGrid scope
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SubPageScaffoldGrid(
     title: String,
@@ -53,6 +53,9 @@ fun SubPageScaffoldGrid(
             .background(MaterialTheme.colorScheme.surface)
     ) {
         val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val navBarBottom = with(density) { WindowInsets.navigationBarsIgnoringVisibility.getBottom(density).toDp() }
+        val statusBarTop = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
         LazyVerticalGrid(
             flingBehavior = rememberExpressiveFlingBehavior(),
             columns = GridCells.Fixed(columns),
@@ -63,7 +66,6 @@ fun SubPageScaffoldGrid(
                 end = contentPadding.calculateEndPadding(layoutDirection),
                 top = 0.dp, // Moved to Spacer for dragToSelect consistency
                 bottom = run {
-                    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val callerBottom = contentPadding.calculateBottomPadding()
                     if (callerBottom >= navBarBottom) callerBottom else (callerBottom + navBarBottom)
                 }
@@ -72,7 +74,7 @@ fun SubPageScaffoldGrid(
             verticalArrangement = verticalArrangement
         ) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(columns) }) {
-                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + contentPadding.calculateTopPadding()))
+                Spacer(modifier = Modifier.height(72.dp + statusBarTop + contentPadding.calculateTopPadding()))
             }
             content()
         }

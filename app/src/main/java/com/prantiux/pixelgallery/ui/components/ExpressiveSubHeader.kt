@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExpressiveSubHeader(
     title: String,
@@ -32,6 +34,8 @@ fun ExpressiveSubHeader(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val headerHeight = 72.dp
+    val density = LocalDensity.current
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
     
     // Set status bar to match header background since we draw behind it
     SetStatusBarColor(MaterialTheme.colorScheme.surface)
@@ -51,7 +55,7 @@ fun ExpressiveSubHeader(
                     )
                 )
             )
-            .statusBarsPadding()
+            .padding(top = statusBarsIgnoringTopDp)
             .height(headerHeight),
         contentAlignment = Alignment.CenterStart
     ) {
