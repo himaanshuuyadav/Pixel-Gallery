@@ -241,11 +241,10 @@ internal class OverlaySessionState(initialIndex: Int) {
     val imageZIndex = Animatable(1f)
     var isNavigating by mutableStateOf(false)
 
-    var showControls by mutableStateOf(false)
+    var showControls by mutableStateOf(true)
     var showBars by mutableStateOf(true)
     var lastInteractionTime by mutableLongStateOf(System.currentTimeMillis())
 
-    var barsRevealUnlocked by mutableStateOf(false)
     var isDismissing by mutableStateOf(false)
     var openingProgress by mutableFloatStateOf(0f)
     val predictiveBackAnim = Animatable(0f)

@@ -121,20 +121,21 @@ fun MediaOverlay(
     onDismiss: () -> Unit,
     isFallbackList: Boolean = false,
     sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    isShareSheetVisible: Boolean = false
 ) {
     val isSecure = overlayState.mediaType == "secure"
     if (isSecure) {
         com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme(darkTheme = true, amoledMode = true) {
             MediaOverlayImpl(
                 viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
-                isFallbackList, sharedTransitionScope, animatedVisibilityScope
+                isFallbackList, sharedTransitionScope, animatedVisibilityScope, isShareSheetVisible
             )
         }
     } else {
         MediaOverlayImpl(
             viewModel, overlayState, mediaItems, settingsDataStore, videoPositionDataStore, onDismiss,
-            isFallbackList, sharedTransitionScope, animatedVisibilityScope
+            isFallbackList, sharedTransitionScope, animatedVisibilityScope, isShareSheetVisible
         )
     }
 }
@@ -150,7 +151,8 @@ private fun MediaOverlayImpl(
     onDismiss: () -> Unit,
     isFallbackList: Boolean = false,
     sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    isShareSheetVisible: Boolean = false
 ) {
     val state = remember { OverlaySessionState(overlayState.selectedIndex) }
     val isHeroLaunch = overlayState.isVisible && com.prantiux.pixelgallery.ui.utils.isGridHeroOverlay(overlayState)
@@ -168,7 +170,8 @@ private fun MediaOverlayImpl(
     remember(overlayState.launchId) {
         state.isOpeningTransitionSettled = !isHeroLaunch
         state.isVideoOpeningSettled = initialLaunchVideoId == null
-        state.barsRevealUnlocked = !isHeroLaunch
+        state.showBars = true
+        state.showControls = true
         state.startedWithSingleFallback = isFallbackList
         state.awaitingFullListResolution = isFallbackList
         if (isFallbackList) {
@@ -299,11 +302,33 @@ private fun MediaOverlayImpl(
             }
         }
     }
-    val controlsVisible = state.barsRevealUnlocked && state.showControls &&
+    val controlsVisible = state.showControls &&
         state.showBars &&
         state.gestureMode != GestureMode.VERTICAL_UP &&
         !isDetailsOpen &&
         closeProgress == 0f
+    // Drive open/close bar alpha directly from the outer overlay transition (no post-flight delay).
+    val transitionBarProgress by (animatedVisibilityScope?.transition?.animateFloat(
+        transitionSpec = {
+            when {
+                EnterExitState.PreEnter isTransitioningTo EnterExitState.Visible ->
+                    tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                EnterExitState.Visible isTransitioningTo EnterExitState.PostExit ->
+                    tween(durationMillis = 220, easing = FastOutLinearInEasing)
+                else -> tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            }
+        },
+        label = "overlayBarsTransitionProgress"
+    ) { enterExitState ->
+        when (enterExitState) {
+            EnterExitState.Visible -> 1f
+            EnterExitState.PreEnter, EnterExitState.PostExit -> 0f
+        }
+    } ?: animateFloatAsState(
+        targetValue = if (overlayState.isVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "overlayBarsFallbackProgress"
+    ))
 
     val morphProgress = remember { androidx.compose.animation.core.Animatable(0f) }
     val baseMorph = remember { Morph(MaterialShapes.Square, MaterialShapes.Arrow) }
@@ -474,7 +499,10 @@ private fun MediaOverlayImpl(
             isDetailsOpen = isDetailsOpen,
             controlsVisible = controlsVisible,
             closeProgress = closeProgress,
-            isNotSwipingDown = isNotSwipingDown,
+            transitionBarProgress = transitionBarProgress,
+            isHeroLaunch = isHeroLaunch,
+            isShareSheetVisible = isShareSheetVisible,
+            sharedTransitionScope = sharedTransitionScope,
             screenHeight = screenHeight,
             context = context,
             view = view,
@@ -650,7 +678,6 @@ private fun OverlaySessionSetupEffects(
             }
             state.isOpeningTransitionSettled = true
             state.isVideoOpeningSettled = true
-            state.barsRevealUnlocked = true
         }
     }
 
@@ -693,8 +720,8 @@ private fun OverlaySessionSetupEffects(
         if (overlayState.isVisible) {
             state.hasResolvedInitialIndex = false
             state.isDismissing = false
-            state.barsRevealUnlocked = false
-            state.showControls = false
+            state.showBars = true
+            state.showControls = true
             state.imageZIndex.snapTo(1f)
             state.openingProgress = 0f
             state.scale = OverlayConstants.MIN_ZOOM_SCALE
@@ -731,8 +758,6 @@ private fun OverlaySessionSetupEffects(
             }
 
             state.openingProgress = 1f
-            state.barsRevealUnlocked = !isHeroLaunch
-            state.showControls = true
             state.imageZIndex.snapTo(0f)
         }
     }
@@ -903,7 +928,10 @@ private fun BoxScope.OverlayChromeLayer(
     isDetailsOpen: Boolean,
     controlsVisible: Boolean,
     closeProgress: Float,
-    isNotSwipingDown: Boolean,
+    transitionBarProgress: Float,
+    isHeroLaunch: Boolean,
+    isShareSheetVisible: Boolean,
+    sharedTransitionScope: SharedTransitionScope?,
     screenHeight: Float,
     context: Context,
     view: android.view.View,
@@ -1120,13 +1148,72 @@ private fun BoxScope.OverlayChromeLayer(
         )
     }
 
+    val gestureBarFactor = (1f - maxOf(closeProgress, state.predictiveBackProgress)).coerceIn(0f, 1f)
+    val barsUserVisible = state.showControls &&
+        state.showBars &&
+        !state.isAnyVideoFullscreen &&
+        !isDetailsOpen &&
+        state.gestureMode != GestureMode.VERTICAL_UP
+    val userBarsAlpha by animateFloatAsState(
+        targetValue = if (barsUserVisible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (barsUserVisible) 200 else 150,
+            easing = if (barsUserVisible) FastOutSlowInEasing else FastOutLinearInEasing
+        ),
+        label = "userBarsAlpha"
+    )
+    val topBarAlpha = (transitionBarProgress * gestureBarFactor * userBarsAlpha).coerceIn(0f, 1f)
+    val confirmationProgress by animateFloatAsState(
+        targetValue = if (state.showDeleteConfirmation) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
+        label = "confirmationProgress"
+    )
+    val bottomBarAlpha = (transitionBarProgress * gestureBarFactor * maxOf(userBarsAlpha, confirmationProgress)).coerceIn(0f, 1f)
+    val videoControlsVisible = barsUserVisible &&
+        !state.isVideoFullscreen &&
+        !state.showDeleteConfirmation &&
+        confirmationProgress <= 0.001f &&
+        !state.menuExpanded
+    val videoControlsToggleAlpha by animateFloatAsState(
+        targetValue = if (videoControlsVisible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (videoControlsVisible) 200 else 140,
+            easing = if (videoControlsVisible) FastOutSlowInEasing else FastOutLinearInEasing
+        ),
+        label = "videoControlsToggleAlpha"
+    )
+    val videoControlsAlpha = (transitionBarProgress * gestureBarFactor * videoControlsToggleAlpha).coerceIn(0f, 1f)
+
+    val latestIsShareOpen by rememberUpdatedState(isShareSheetVisible)
+    val latestIsDetailsOpen by rememberUpdatedState(isDetailsOpen)
+    val latestMenuExpanded by rememberUpdatedState(state.menuExpanded)
+    val barsSharedOverlayModifier = if (sharedTransitionScope != null) {
+        val renderBarsInOverlay = remember(sharedTransitionScope, isHeroLaunch) {
+            {
+                isHeroLaunch &&
+                    sharedTransitionScope.isTransitionActive &&
+                    !latestIsShareOpen &&
+                    !latestIsDetailsOpen &&
+                    !latestMenuExpanded
+            }
+        }
+        with(sharedTransitionScope) {
+            Modifier.renderInSharedTransitionScopeOverlay(
+                zIndexInOverlay = 5f,
+                renderInOverlay = renderBarsInOverlay
+            )
+        }
+    } else {
+        Modifier
+    }
+
     val isCurrentItemFavorited = currentItem?.let { state.favoriteStates[it.id] ?: it.isFavorite } ?: false
     val resolvedCapabilities = state.resolveCapabilities(currentItem, isSecureMode)
     OverlayTopBar(
-        visible = state.barsRevealUnlocked && state.showControls && state.showBars && !state.isAnyVideoFullscreen &&
-            !isDetailsOpen && !state.isDismissing &&
-            state.gestureMode != GestureMode.VERTICAL_DOWN &&
-            isNotSwipingDown && state.predictiveBackProgress == 0f,
+        shouldCompose = topBarAlpha > 0.001f || barsUserVisible,
+        barAlpha = topBarAlpha,
+        barsInteractive = topBarAlpha > 0.05f && !state.isDismissing && barsUserVisible,
+        barsOverlayModifier = barsSharedOverlayModifier,
         closeProgress = closeProgress,
         isZoomed = state.isZoomed,
         barColor = barColor,
@@ -1147,11 +1234,6 @@ private fun BoxScope.OverlayChromeLayer(
         onTopBarBoundsChanged = { state.topBarBounds = it }
     )
 
-    val confirmationProgress by animateFloatAsState(
-        targetValue = if (state.showDeleteConfirmation) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
-        label = "confirmationProgress"
-    )
     val barTopCornerRadius by animateDpAsState(
         targetValue = if (state.showDeleteConfirmation) 28.dp else 0.dp,
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
@@ -1183,12 +1265,11 @@ private fun BoxScope.OverlayChromeLayer(
         isZoomed = state.isZoomed,
         isDetailsOpen = isDetailsOpen,
         isDismissing = state.isDismissing,
-        barsRevealUnlocked = state.barsRevealUnlocked,
+        bottomBarAlpha = bottomBarAlpha,
+        barsUserVisible = barsUserVisible,
+        barsOverlayModifier = barsSharedOverlayModifier,
         showControls = state.showControls,
         showBars = state.showBars,
-        isNotSwipingDown = isNotSwipingDown,
-        isVerticalDownGesture = state.gestureMode == GestureMode.VERTICAL_DOWN,
-        predictiveBackProgress = state.predictiveBackProgress,
         closeProgress = closeProgress,
         menuExpanded = state.menuExpanded,
         showDeleteConfirmation = state.showDeleteConfirmation,
@@ -1233,17 +1314,16 @@ private fun BoxScope.OverlayChromeLayer(
     )
 
     state.exoPlayer?.let { player ->
-        if (currentItem?.isVideo == true) {
-            AnimatedVisibility(
-                visible = controlsVisible && !state.isVideoFullscreen && !isDetailsOpen &&
-                    state.predictiveBackProgress == 0f && !state.isDismissing &&
-                    isNotSwipingDown && !state.showDeleteConfirmation &&
-                    confirmationProgress <= 0.001f && !state.menuExpanded,
-                enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing)),
+        if (currentItem?.isVideo == true && (videoControlsAlpha > 0.001f || videoControlsVisible)) {
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(86f)
+                    .then(barsSharedOverlayModifier)
+                    .graphicsLayer {
+                        alpha = videoControlsAlpha
+                        translationY = closeProgress * 100f
+                    }
             ) {
                 val bottomBarHeightDp = with(LocalDensity.current) {
                     state.bottomBarBounds?.height?.toDp() ?: 0.dp
@@ -1336,7 +1416,10 @@ private fun BoxScope.OverlayChromeLayer(
 
 @Composable
 private fun BoxScope.OverlayTopBar(
-    visible: Boolean,
+    shouldCompose: Boolean,
+    barAlpha: Float,
+    barsInteractive: Boolean,
+    barsOverlayModifier: Modifier,
     closeProgress: Float,
     isZoomed: Boolean,
     barColor: Color,
@@ -1352,26 +1435,15 @@ private fun BoxScope.OverlayTopBar(
     onBackClick: () -> Unit,
     onTopBarBoundsChanged: (Rect) -> Unit
 ) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(
-            animationSpec = tween(
-                durationMillis = 220,
-                delayMillis = 0,
-                easing = FastOutSlowInEasing
-            )
-        ),
-        exit = fadeOut(
-            animationSpec = tween(
-                durationMillis = 140,
-                delayMillis = 0,
-                easing = FastOutLinearInEasing
-            )
-        ),
+    if (!shouldCompose) return
+    Box(
         modifier = Modifier
             .align(Alignment.TopCenter)
+            .zIndex(85f)
+            .fillMaxWidth()
+            .then(barsOverlayModifier)
             .graphicsLayer {
-                alpha = 1f - closeProgress
+                alpha = barAlpha
                 translationY = -closeProgress * 100f
             }
     ) {
@@ -1414,7 +1486,7 @@ private fun BoxScope.OverlayTopBar(
                         .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = onBackClick, enabled = barsInteractive) {
                         FontIcon(
                             unicode = FontIcons.ArrowBack,
                             contentDescription = "Back",
@@ -1492,7 +1564,7 @@ private fun BoxScope.OverlayTopBar(
                         )
                         IconButton(
                             onClick = onToggleMotion,
-                            enabled = motionReady,
+                            enabled = barsInteractive && motionReady,
                             modifier = Modifier
                                 .bounceScale(scaleDown = 0.85f)
                                 .graphicsLayer { alpha = if (motionReady) 1f else 0.5f }
@@ -1518,6 +1590,7 @@ private fun BoxScope.OverlayTopBar(
                     if (!isTrashMode && !isSecureMode && !isExternalMode) {
                         IconButton(
                             onClick = onToggleFavorite,
+                            enabled = barsInteractive,
                             modifier = Modifier.bounceScale(scaleDown = 0.85f)
                         ) {
                             FontIcon(
@@ -1550,12 +1623,11 @@ private fun BoxScope.OverlayMoreAndBottomBar(
     isZoomed: Boolean,
     isDetailsOpen: Boolean,
     isDismissing: Boolean,
-    barsRevealUnlocked: Boolean,
+    bottomBarAlpha: Float,
+    barsUserVisible: Boolean,
+    barsOverlayModifier: Modifier,
     showControls: Boolean,
     showBars: Boolean,
-    isNotSwipingDown: Boolean,
-    isVerticalDownGesture: Boolean,
-    predictiveBackProgress: Float,
     closeProgress: Float,
     menuExpanded: Boolean,
     showDeleteConfirmation: Boolean,
@@ -1690,21 +1762,20 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         )
     }
 
-    AnimatedVisibility(
-        visible = (barsRevealUnlocked && showControls && showBars && !isDetailsOpen &&
-            !isDismissing && !isVerticalDownGesture &&
-            isNotSwipingDown && predictiveBackProgress == 0f) || showDeleteConfirmation || confirmationProgress > 0.001f,
-        enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing)),
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .zIndex(85f)
-            .graphicsLayer {
-                alpha = 1f - closeProgress
-                translationY = closeProgress * 100f
-            }
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+    val shouldComposeBottomBar = bottomBarAlpha > 0.001f || barsUserVisible || showDeleteConfirmation || confirmationProgress > 0.001f
+    if (shouldComposeBottomBar) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(85f)
+                .fillMaxWidth()
+                .then(barsOverlayModifier)
+                .graphicsLayer {
+                    alpha = bottomBarAlpha
+                    translationY = closeProgress * 100f
+                }
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2286,6 +2357,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                 }
             }
         }
+    }
     }
 }
 

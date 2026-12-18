@@ -2182,7 +2182,8 @@ fun AppNavigation(
                         },
                         isFallbackList = isOverlayUsingFallbackList,
                         sharedTransitionScope = rootSharedTransitionScope,
-                        animatedVisibilityScope = this
+                        animatedVisibilityScope = this,
+                        isShareSheetVisible = shareSheetState.isVisible
                     )
                 }
 
