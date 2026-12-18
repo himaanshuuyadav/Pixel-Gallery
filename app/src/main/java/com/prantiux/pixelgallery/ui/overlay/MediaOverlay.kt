@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalSharedTransitionApi::class)
+@file:OptIn(ExperimentalAnimationApi::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalSharedTransitionApi::class)
 
 package com.prantiux.pixelgallery.ui.overlay
 
@@ -168,6 +168,7 @@ private fun MediaOverlayImpl(
     remember(overlayState.launchId) {
         state.isOpeningTransitionSettled = !isHeroLaunch
         state.isVideoOpeningSettled = initialLaunchVideoId == null
+        state.barsRevealUnlocked = !isHeroLaunch
         state.startedWithSingleFallback = isFallbackList
         state.awaitingFullListResolution = isFallbackList
         if (isFallbackList) {
@@ -335,6 +336,7 @@ private fun MediaOverlayImpl(
         mediaItems = effectiveMediaItems,
         currentItem = currentItem,
         activeIndex = activeIndex,
+        isHeroLaunch = isHeroLaunch,
         initialLaunchVideoId = initialLaunchVideoId,
         isSecureMode = isSecureMode,
         isDarkTheme = isDarkTheme,
@@ -504,6 +506,7 @@ private fun OverlaySessionSetupEffects(
     mediaItems: List<MediaItem>,
     currentItem: MediaItem?,
     activeIndex: Int,
+    isHeroLaunch: Boolean,
     initialLaunchVideoId: Long?,
     isSecureMode: Boolean,
     isDarkTheme: Boolean,
@@ -647,6 +650,7 @@ private fun OverlaySessionSetupEffects(
             }
             state.isOpeningTransitionSettled = true
             state.isVideoOpeningSettled = true
+            state.barsRevealUnlocked = true
         }
     }
 
@@ -727,7 +731,7 @@ private fun OverlaySessionSetupEffects(
             }
 
             state.openingProgress = 1f
-            state.barsRevealUnlocked = true
+            state.barsRevealUnlocked = !isHeroLaunch
             state.showControls = true
             state.imageZIndex.snapTo(0f)
         }
@@ -1095,7 +1099,7 @@ private fun BoxScope.OverlayChromeLayer(
 
     val detailsTopBarLayerVisible = isDetailsOpen && !state.isAnyVideoFullscreen
     if (detailsTopBarLayerVisible) {
-        val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val topInset = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1211,7 +1215,7 @@ private fun BoxScope.OverlayChromeLayer(
         onDismiss = onDismiss
     )
 
-    val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopPadding = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val pillTopPadding = if (controlsVisible && !state.isVideoFullscreen && state.topBarBounds != null) {
         with(LocalDensity.current) { state.topBarBounds!!.height.toDp() + 16.dp }
     } else {
@@ -1235,8 +1239,8 @@ private fun BoxScope.OverlayChromeLayer(
                     state.predictiveBackProgress == 0f && !state.isDismissing &&
                     isNotSwipingDown && !state.showDeleteConfirmation &&
                     confirmationProgress <= 0.001f && !state.menuExpanded,
-                enter = fadeIn(animationSpec = tween(150)),
-                exit = fadeOut(animationSpec = tween(150)),
+                enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(86f)
@@ -1352,24 +1356,18 @@ private fun BoxScope.OverlayTopBar(
         visible = visible,
         enter = fadeIn(
             animationSpec = tween(
-                durationMillis = 200,
+                durationMillis = 220,
                 delayMillis = 0,
                 easing = FastOutSlowInEasing
             )
         ),
         exit = fadeOut(
             animationSpec = tween(
-                durationMillis = 120,
-                delayMillis = 30,
-                easing = FastOutLinearInEasing
-            )
-        ) + slideOutVertically(
-            animationSpec = tween(
                 durationMillis = 140,
-                delayMillis = 30,
+                delayMillis = 0,
                 easing = FastOutLinearInEasing
             )
-        ) { -it },
+        ),
         modifier = Modifier
             .align(Alignment.TopCenter)
             .graphicsLayer {
@@ -1407,7 +1405,7 @@ private fun BoxScope.OverlayTopBar(
                     .onGloballyPositioned { coordinates ->
                         onTopBarBoundsChanged(coordinates.boundsInRoot())
                     }
-                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
             ) {
                 Row(
                     modifier = Modifier
@@ -1657,7 +1655,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         }
     }
 
-    val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     val tilesContainerModifier = Modifier
         .align(Alignment.BottomCenter)
         .padding(bottom = navBarInset + 60.dp + 12.dp)
@@ -1696,9 +1694,8 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         visible = (barsRevealUnlocked && showControls && showBars && !isDetailsOpen &&
             !isDismissing && !isVerticalDownGesture &&
             isNotSwipingDown && predictiveBackProgress == 0f) || showDeleteConfirmation || confirmationProgress > 0.001f,
-        enter = fadeIn(animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing)) +
-            slideOutVertically(animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing)) { it },
+        enter = fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 140, easing = FastOutLinearInEasing)),
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .zIndex(85f)
@@ -1802,7 +1799,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                     .onGloballyPositioned { coordinates ->
                         onBottomBarBoundsChanged(coordinates.boundsInRoot())
                     }
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
             ) {
                 Column(
                     modifier = Modifier
