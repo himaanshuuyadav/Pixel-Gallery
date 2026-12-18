@@ -153,8 +153,8 @@ fun MediaThumbnail(
     sharedElementKey: String? = null,
     isSharedElementVisible: Boolean = true,
     isHiddenForOverlay: Boolean = false,
-    isDurationPillHidden: Boolean = false,
-    elevateDurationPillInOverlay: Boolean = false
+    areTileBadgesHidden: Boolean = false,
+    elevateTileBadgesInOverlay: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -357,11 +357,23 @@ fun MediaThumbnail(
         }
 
         val badgeInset = if (isSelected) overlayPadding + 6.dp else overlayPadding
+        val compactBadgeLabel = remember(item.id, item.mimeType, item.width, item.height, item.isVideo) {
+            val quickBadges = MediaCapabilitiesDetector.detectQuickBadges(item)
+            when {
+                quickBadges.isRaw -> "RAW"
+                quickBadges.isBurst -> "BURST"
+                quickBadges.is4k -> "4K"
+                else -> null
+            }
+        }
+        val showDurationBadge = item.isVideo && badgeEnabled
+        val showCompactBadge = compactBadgeLabel != null && badgeEnabled && !isSelectionMode && thumbnailWidth >= 68.dp
+        val showFavoriteBadge = item.isFavorite && showFavorite && !isSelectionMode
 
-        if (item.isVideo && badgeEnabled) {
-            val durationPillAlpha by animateFloatAsState(
-                targetValue = if (isDurationPillHidden) 0f else 1f,
-                animationSpec = if (isDurationPillHidden) {
+        if (showDurationBadge || showCompactBadge || showFavoriteBadge) {
+            val tileBadgesAlpha by animateFloatAsState(
+                targetValue = if (areTileBadgesHidden) 0f else 1f,
+                animationSpec = if (areTileBadgesHidden) {
                     tween(
                         durationMillis = 150,
                         delayMillis = 0,
@@ -374,13 +386,13 @@ fun MediaThumbnail(
                         easing = FastOutSlowInEasing
                     )
                 },
-                label = "videoDurationPillAlpha"
+                label = "tileBadgesAlpha"
             )
-            val latestElevatePill by rememberUpdatedState(elevateDurationPillInOverlay)
-            val latestPillAlpha by rememberUpdatedState(durationPillAlpha)
-            val pillOverlayModifier = if (sharedScope != null) {
+            val latestElevateBadges by rememberUpdatedState(elevateTileBadgesInOverlay)
+            val latestBadgesAlpha by rememberUpdatedState(tileBadgesAlpha)
+            val badgesOverlayModifier = if (sharedScope != null) {
                 val renderInOverlay = remember(sharedScope) {
-                    { latestElevatePill && (latestPillAlpha > 0.001f || sharedScope.isTransitionActive) }
+                    { latestElevateBadges && (latestBadgesAlpha > 0.001f || sharedScope.isTransitionActive) }
                 }
                 with(sharedScope) {
                     Modifier.renderInSharedTransitionScopeOverlay(
@@ -391,58 +403,57 @@ fun MediaThumbnail(
             } else {
                 Modifier
             }
-            VideoDurationPill(
-                duration = item.duration,
-                badgeType = badgeType,
-                thumbnailWidth = thumbnailWidth,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(badgeInset)
-                    .then(pillOverlayModifier)
-                    .graphicsLayer { alpha = durationPillAlpha }
-            )
-        }
 
-        val compactBadgeLabel = remember(item.id, item.mimeType, item.width, item.height, item.isVideo) {
-            val quickBadges = MediaCapabilitiesDetector.detectQuickBadges(item)
-            when {
-                quickBadges.isRaw -> "RAW"
-                quickBadges.isBurst -> "BURST"
-                quickBadges.is4k -> "4K"
-                else -> null
-            }
-        }
-        if (compactBadgeLabel != null && badgeEnabled && !isSelectionMode && thumbnailWidth >= 68.dp) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(badgeInset)
-                    .background(
-                        color = PillBackgroundColor,
-                        shape = PillShape50
-                    )
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .then(badgesOverlayModifier)
+                    .graphicsLayer { alpha = tileBadgesAlpha }
             ) {
-                Text(
-                    text = compactBadgeLabel,
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = if (thumbnailWidth >= 100.dp) 9.sp else 8.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
+                if (showDurationBadge) {
+                    VideoDurationPill(
+                        duration = item.duration,
+                        badgeType = badgeType,
+                        thumbnailWidth = thumbnailWidth,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(badgeInset)
+                    )
+                }
 
-        if (item.isFavorite && showFavorite && !isSelectionMode) {
-            FavoriteStarBadge(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(badgeInset)
-            )
+                if (showCompactBadge && compactBadgeLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(badgeInset)
+                            .background(
+                                color = PillBackgroundColor,
+                                shape = PillShape50
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = compactBadgeLabel,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (thumbnailWidth >= 100.dp) 9.sp else 8.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                if (showFavoriteBadge) {
+                    FavoriteStarBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(badgeInset)
+                    )
+                }
+            }
         }
 
         if (isSelectionMode) {

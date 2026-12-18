@@ -198,8 +198,8 @@ fun SelectableMediaItem(
         sharedElementKey = sharedElementKey,
         isSharedElementVisible = heroLaunchState?.isSharedElementVisible(item.id) ?: true,
         isHiddenForOverlay = heroLaunchState?.isHiddenForOverlay(item.id) ?: false,
-        isDurationPillHidden = heroLaunchState?.isHeroPillHidden(item.id) ?: false,
-        elevateDurationPillInOverlay = heroLaunchState?.elevateHeroPillInOverlay(item.id) ?: false,
+        areTileBadgesHidden = heroLaunchState?.isHeroBadgesHidden(item.id) ?: false,
+        elevateTileBadgesInOverlay = heroLaunchState?.elevateHeroBadgesInOverlay(item.id) ?: false,
         isPlaying = isPlaying,
         onVideoPlaybackComplete = onVideoPlaybackComplete,
         onClick = {

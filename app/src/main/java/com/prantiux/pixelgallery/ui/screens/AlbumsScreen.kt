@@ -1045,8 +1045,8 @@ fun AlbumPreviewCard(
                                     sharedElementKey = heroKey,
                                     isSharedElementVisible = heroLaunchState?.isSharedElementVisible(mediaItem.id) ?: true,
                                     isHiddenForOverlay = heroLaunchState?.isHiddenForOverlay(mediaItem.id) ?: false,
-                                    isDurationPillHidden = heroLaunchState?.isHeroPillHidden(mediaItem.id) ?: false,
-                                    elevateDurationPillInOverlay = heroLaunchState?.elevateHeroPillInOverlay(mediaItem.id) ?: false,
+                                    areTileBadgesHidden = heroLaunchState?.isHeroBadgesHidden(mediaItem.id) ?: false,
+                                    elevateTileBadgesInOverlay = heroLaunchState?.elevateHeroBadgesInOverlay(mediaItem.id) ?: false,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1117,8 +1117,8 @@ fun AlbumPreviewCard(
                                     sharedElementKey = heroKey,
                                     isSharedElementVisible = if (isMaskedMoreTile) true else (heroLaunchState?.isSharedElementVisible(mediaItem.id) ?: true),
                                     isHiddenForOverlay = if (isMaskedMoreTile) false else (heroLaunchState?.isHiddenForOverlay(mediaItem.id) ?: false),
-                                    isDurationPillHidden = if (isMaskedMoreTile) false else (heroLaunchState?.isHeroPillHidden(mediaItem.id) ?: false),
-                                    elevateDurationPillInOverlay = if (isMaskedMoreTile) false else (heroLaunchState?.elevateHeroPillInOverlay(mediaItem.id) ?: false),
+                                    areTileBadgesHidden = if (isMaskedMoreTile) false else (heroLaunchState?.isHeroBadgesHidden(mediaItem.id) ?: false),
+                                    elevateTileBadgesInOverlay = if (isMaskedMoreTile) false else (heroLaunchState?.elevateHeroBadgesInOverlay(mediaItem.id) ?: false),
                                     modifier = Modifier.fillMaxSize()
                                 )
 

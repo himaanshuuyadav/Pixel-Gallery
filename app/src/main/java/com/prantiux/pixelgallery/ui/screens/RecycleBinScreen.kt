@@ -617,8 +617,8 @@ fun RecycleBinContent(
                                     sharedElementKey = heroKey,
                                     isSharedElementVisible = heroLaunchState.isSharedElementVisible(item.id),
                                     isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(item.id),
-                                    isDurationPillHidden = heroLaunchState.isHeroPillHidden(item.id),
-                                    elevateDurationPillInOverlay = heroLaunchState.elevateHeroPillInOverlay(item.id),
+                                    areTileBadgesHidden = heroLaunchState.isHeroBadgesHidden(item.id),
+                                    elevateTileBadgesInOverlay = heroLaunchState.elevateHeroBadgesInOverlay(item.id),
                                     onClick = {
                                         if (isSelectionMode) {
                                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
