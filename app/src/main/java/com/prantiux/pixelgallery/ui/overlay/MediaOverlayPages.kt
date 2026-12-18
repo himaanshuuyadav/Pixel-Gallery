@@ -313,7 +313,7 @@ private fun OverlayVideoPageContent(
             SecureThumbnailMemoryKeyRegistry.get(pageItem.id)
         } else {
             ThumbnailMemoryKeyRegistry.get(pageItem.id)
-                ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
+                ?: "${pageItem.uri}_${pageItem.size}_thumb_v4"
         }
         val bmp = thumbKey?.let { key ->
             Coil.imageLoader(context).memoryCache
@@ -837,7 +837,7 @@ private fun OverlayImagePageContent(
                 SecureThumbnailMemoryKeyRegistry.get(pageItem.id)
             } else {
                 ThumbnailMemoryKeyRegistry.get(pageItem.id)
-                    ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
+                    ?: "${pageItem.uri}_${pageItem.size}_thumb_v4"
             }
             val bmp = thumbKey?.let { key ->
                 Coil.imageLoader(context).memoryCache

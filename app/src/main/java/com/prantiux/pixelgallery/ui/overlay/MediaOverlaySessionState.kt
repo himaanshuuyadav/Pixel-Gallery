@@ -168,7 +168,7 @@ internal fun buildOverlayImageRequest(
                 }
                 if (useThumbPlaceholder) {
                     val thumbKey = ThumbnailMemoryKeyRegistry.get(item.id)
-                        ?: "${item.uri}_${item.size}_thumb_v3"
+                        ?: "${item.uri}_${item.size}_thumb_v4"
                     placeholderMemoryCacheKey(thumbKey)
                 }
             }

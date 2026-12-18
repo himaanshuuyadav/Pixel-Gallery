@@ -227,7 +227,7 @@ fun MediaThumbnail(
         if (isSecure) {
             "secure_${com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionEpoch()}_${item.uri}_${item.size}_${bucketPx}"
         } else {
-            "${item.uri}_${item.size}_${bucketPx}_thumb_v3"
+            "${item.uri}_${item.size}_${bucketPx}_thumb_v4"
         }
     }
 

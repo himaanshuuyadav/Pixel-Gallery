@@ -1367,7 +1367,7 @@ fun OtherAlbumPillButton(
                 model = ImageRequest.Builder(context)
                     .data(coverData)
                     .size(360, 510)
-                    .memoryCacheKey("${album.coverUri}_album_cover")
+                    .memoryCacheKey("${album.coverUri}_album_cover_v2")
                     .crossfade(false)
                     .apply {
                         if (isVideo && coverData !is com.prantiux.pixelgallery.image.MediaThumbnailRequest) {

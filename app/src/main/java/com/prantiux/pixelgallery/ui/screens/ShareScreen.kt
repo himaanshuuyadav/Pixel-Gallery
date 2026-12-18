@@ -798,7 +798,7 @@ private fun ShareMediaPreviewCard(
                 }
                 if (modelUri == item.uri) {
                     val thumbKey = com.prantiux.pixelgallery.ui.components.ThumbnailMemoryKeyRegistry.get(item.id)
-                        ?: "${item.uri}_${item.size}_thumb_v3"
+                        ?: "${item.uri}_${item.size}_thumb_v4"
                     placeholderMemoryCacheKey(thumbKey)
                 }
             }

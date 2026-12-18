@@ -1245,12 +1245,12 @@ class EditViewModel : ViewModel() {
                 imageLoader.diskCache?.remove(uri.toString())
                 imageLoader.diskCache?.remove("${uri}_${oldSize}_full")
                 thumbBuckets.forEach { b ->
-                    imageLoader.diskCache?.remove("${uri}_${oldSize}_${b}_thumb_v3")
+                    imageLoader.diskCache?.remove("${uri}_${oldSize}_${b}_thumb_v4")
                 }
             }
             imageLoader.diskCache?.remove("${uri}_${newSize}_full")
             thumbBuckets.forEach { b ->
-                imageLoader.diskCache?.remove("${uri}_${newSize}_${b}_thumb_v3")
+                imageLoader.diskCache?.remove("${uri}_${newSize}_${b}_thumb_v4")
             }
 
             val thumbBitmap = resizeBitmap(fullBitmap, 512, 512)
@@ -1262,7 +1262,7 @@ class EditViewModel : ViewModel() {
                 )
                 thumbBuckets.forEach { b ->
                     imageLoader.memoryCache?.set(
-                        MemoryCache.Key("${uri}_${oldSize}_${b}_thumb_v3"),
+                        MemoryCache.Key("${uri}_${oldSize}_${b}_thumb_v4"),
                         MemoryCache.Value(thumbBitmap)
                     )
                 }
@@ -1274,7 +1274,7 @@ class EditViewModel : ViewModel() {
                 )
                 thumbBuckets.forEach { b ->
                     imageLoader.memoryCache?.set(
-                        MemoryCache.Key("${uri}_${newSize}_${b}_thumb_v3"),
+                        MemoryCache.Key("${uri}_${newSize}_${b}_thumb_v4"),
                         MemoryCache.Value(thumbBitmap)
                     )
                 }
