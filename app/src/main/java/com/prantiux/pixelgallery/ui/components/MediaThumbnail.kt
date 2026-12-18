@@ -1,9 +1,10 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
 
 package com.prantiux.pixelgallery.ui.components
 
 import android.util.LruCache
 import android.view.TextureView
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -60,6 +61,8 @@ import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
 import com.prantiux.pixelgallery.ui.utils.GridVideoPlayerPool
+import com.prantiux.pixelgallery.ui.utils.LocalSharedTransitionScope
+import com.prantiux.pixelgallery.ui.utils.PhotoGridBoundsTransform
 
 object ThumbnailMemoryKeyRegistry {
     private val keys = LruCache<Long, String>(1024)
@@ -121,7 +124,10 @@ fun MediaThumbnail(
     thumbnailQuality: String = "Automatic",
     isPlaying: Boolean = false,
     onVideoPlaybackComplete: (() -> Unit)? = null,
-    thumbnailSizeDp: Dp? = null
+    thumbnailSizeDp: Dp? = null,
+    sharedElementKey: String? = null,
+    isSharedElementVisible: Boolean = true,
+    isHiddenForOverlay: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -227,10 +233,26 @@ fun MediaThumbnail(
 
     val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
     val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
+    val sharedScope = LocalSharedTransitionScope.current
+    val sharedElementModifier = if (sharedElementKey != null && sharedScope != null) {
+        with(sharedScope) {
+            Modifier.sharedElementWithCallerManagedVisibility(
+                sharedContentState = rememberSharedContentState(key = sharedElementKey),
+                visible = isSharedElementVisible,
+                boundsTransform = PhotoGridBoundsTransform,
+                clipInOverlayDuringTransition = OverlayClip(shape)
+            )
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .then(
+                if (isHiddenForOverlay) Modifier.graphicsLayer { alpha = 0f } else Modifier
+            )
             .then(
                 if (isSelected) {
                     Modifier.background(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), shape = shape)
@@ -260,6 +282,7 @@ fun MediaThumbnail(
                 contentDescription = item.displayName,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(sharedElementModifier)
                     .graphicsLayer { alpha = if (isVideoRendered) 0f else 1f },
                 contentScale = ContentScale.Crop,
                 placeholder = placeholderPainter,

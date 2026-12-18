@@ -3,8 +3,9 @@ package com.prantiux.pixelgallery.ui.utils
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -59,6 +60,7 @@ fun SetStatusBarColor(color: Color, enabled: Boolean = true) {
  * Calculate the total bottom padding required to place UI elements exactly 16dp
  * above the active navigation bar, ensuring a consistent gap across all 3 styles.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun calculateNavBarPadding(): Dp {
     val context = LocalContext.current
@@ -67,7 +69,7 @@ fun calculateNavBarPadding(): Dp {
     
     val density = LocalDensity.current
     val navBarInsetPadding = with(density) {
-        WindowInsets.navigationBars.getBottom(density).toDp()
+        WindowInsets.navigationBarsIgnoringVisibility.getBottom(density).toDp()
     }
     
     val bottomMargin = if (navBarInsetPadding > 0.dp) 8.dp else 24.dp
@@ -97,11 +99,12 @@ fun calculateNavBarPadding(): Dp {
  * Calculate bottom padding for selection bars on sub-pages where the main navigation bar is hidden.
  * Ensures the selection bar floats neatly above the system navigation bar with 16dp spacing.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun calculateSubPageNavBarPadding(): Dp {
     val density = LocalDensity.current
     val navBarInsetPadding = with(density) {
-        WindowInsets.navigationBars.getBottom(density).toDp()
+        WindowInsets.navigationBarsIgnoringVisibility.getBottom(density).toDp()
     }
     return navBarInsetPadding + 16.dp
 }

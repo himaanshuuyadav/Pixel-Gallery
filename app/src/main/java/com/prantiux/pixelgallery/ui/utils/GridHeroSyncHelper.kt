@@ -1,0 +1,228 @@
+package com.prantiux.pixelgallery.ui.utils
+
+import android.util.Log
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
+import com.prantiux.pixelgallery.model.MediaGridItem
+import com.prantiux.pixelgallery.smartalbum.SmartAlbumGenerator
+import com.prantiux.pixelgallery.viewmodel.MediaViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Returns the shared-element key for a grid tile and its matching overlay page,
+ * scoped by screen/album so hidden screens on the backstack cannot collide.
+ */
+fun gridHeroSharedKey(
+    mediaType: String,
+    albumId: String,
+    itemId: Long
+): String? = when (mediaType) {
+    "photos" -> "photos_grid_$itemId"
+    "album" -> if (albumId.isNotBlank() && albumId != "all" && !SmartAlbumGenerator.isSmartAlbum(albumId)) {
+        "album_${albumId}_grid_$itemId"
+    } else {
+        null
+    }
+    else -> null
+}
+
+/**
+ * Returns true if the current overlay uses grid-to-overlay hero shared element transitions.
+ */
+fun isGridHeroOverlay(overlayState: MediaViewModel.MediaOverlayState): Boolean =
+    overlayState.mediaType == "photos" ||
+        (overlayState.mediaType == "album" &&
+            overlayState.albumId.isNotBlank() &&
+            overlayState.albumId != "all" &&
+            !SmartAlbumGenerator.isSmartAlbum(overlayState.albumId))
+
+@Stable
+class GridHeroLaunchState(
+    private val isMatchingOverlay: Boolean,
+    private val selectedItemId: Long?,
+    private val launchItemId: Long?,
+    private val isLaunchSettled: Boolean
+) {
+    fun isCurrentOverlayItem(itemId: Long): Boolean =
+        isMatchingOverlay && selectedItemId == itemId
+
+    fun keepGridHeroForOpen(itemId: Long): Boolean =
+        isCurrentOverlayItem(itemId) && !isLaunchSettled && itemId == launchItemId
+
+    fun attachSharedHero(itemId: Long): Boolean =
+        !isCurrentOverlayItem(itemId) || keepGridHeroForOpen(itemId)
+
+    fun isSharedElementVisible(itemId: Long): Boolean =
+        !isCurrentOverlayItem(itemId)
+
+    fun isHiddenForOverlay(itemId: Long): Boolean =
+        isCurrentOverlayItem(itemId) && !keepGridHeroForOpen(itemId)
+}
+
+/**
+ * Synchronously tracks per-launch shared-element state so the opening hero stays attached
+ * on frame 0 and only detaches once the opening transition has become active and finished.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun rememberGridHeroLaunchState(
+    overlayState: MediaViewModel.MediaOverlayState,
+    isMatchingOverlay: Boolean,
+    logTag: String = "PhotosTransition"
+): GridHeroLaunchState {
+    val sharedScope = LocalSharedTransitionScope.current
+    var settledLaunchId by remember { mutableLongStateOf(0L) }
+    val launchItemId = remember(overlayState.launchId, isMatchingOverlay) {
+        if (isMatchingOverlay) overlayState.selectedItemId else null
+    }
+    val isLaunchSettled = overlayState.launchId != 0L && settledLaunchId == overlayState.launchId
+
+    LaunchedEffect(isMatchingOverlay, overlayState.launchId, sharedScope) {
+        val launchId = overlayState.launchId
+        if (isMatchingOverlay && launchId != 0L && sharedScope != null) {
+            val becameActive = withTimeoutOrNull(1000L) {
+                snapshotFlow { sharedScope.isTransitionActive }.first { it }
+                true
+            } ?: false
+            if (becameActive) {
+                Log.d(logTag, "Opening transition started for launchId=$launchId itemId=$launchItemId")
+                snapshotFlow { !sharedScope.isTransitionActive }.first { it }
+                settledLaunchId = launchId
+                Log.d(logTag, "Opening transition settled for launchId=$launchId itemId=$launchItemId")
+            } else {
+                Log.d(logTag, "Opening transition never became active for launchId=$launchId; keeping unsettled")
+            }
+        }
+    }
+
+    return remember(isMatchingOverlay, overlayState.selectedItemId, launchItemId, isLaunchSettled) {
+        GridHeroLaunchState(
+            isMatchingOverlay = isMatchingOverlay,
+            selectedItemId = overlayState.selectedItemId,
+            launchItemId = launchItemId,
+            isLaunchSettled = isLaunchSettled
+        )
+    }
+}
+
+/**
+ * Keeps a paged media grid scrolled to the overlay's currently viewed item ONLY when offscreen,
+ * accounting for date headers and unloaded Paging 3 pages.
+ */
+@Composable
+fun GridOverlayScrollSyncEffect(
+    isMatchingOverlay: Boolean,
+    overlayState: MediaViewModel.MediaOverlayState,
+    pagedItems: LazyPagingItems<MediaGridItem>,
+    gridState: LazyGridState,
+    dateGroupLookup: DateGroupIndexLookup,
+    hasDateHeaders: Boolean,
+    headerItemCount: Int = 1,
+    topClearancePx: Int,
+    bottomClearancePx: Int
+) {
+    val overlayTargetId = if (isMatchingOverlay) overlayState.selectedItemId else null
+    val overlayTargetMediaIndex = if (isMatchingOverlay) overlayState.selectedIndex else -1
+
+    LaunchedEffect(
+        overlayTargetId,
+        overlayTargetMediaIndex,
+        dateGroupLookup,
+        hasDateHeaders,
+        headerItemCount,
+        topClearancePx,
+        bottomClearancePx
+    ) {
+        val targetId = overlayTargetId ?: return@LaunchedEffect
+        if (pagedItems.itemCount == 0) return@LaunchedEffect
+
+        fun findInRange(start: Int, endInclusive: Int): Int {
+            val clampedStart = start.coerceAtLeast(0)
+            val clampedEnd = endInclusive.coerceAtMost(pagedItems.itemCount - 1)
+            for (i in clampedStart..clampedEnd) {
+                val entry = pagedItems.peek(i)
+                if (entry is MediaGridItem.Media && entry.mediaItem.id == targetId) {
+                    return i
+                }
+            }
+            return -1
+        }
+
+        val estimatedPagingIndex = if (hasDateHeaders && dateGroupLookup.groupCount > 0) {
+            dateGroupLookup.pagingIndexForMediaIndex(overlayTargetMediaIndex) ?: overlayTargetMediaIndex
+        } else {
+            overlayTargetMediaIndex
+        }.coerceAtLeast(0)
+
+        var pagingIndex = findInRange(estimatedPagingIndex - 24, estimatedPagingIndex + 24)
+        if (pagingIndex < 0) {
+            pagingIndex = findInRange(0, pagedItems.itemCount - 1)
+        }
+
+        // Trigger forward Paging 3 loads if the user swiped past currently loaded pages.
+        var loadSteps = 0
+        while (pagingIndex < 0 && isActive && loadSteps < 60) {
+            val appendState = pagedItems.loadState.append
+            if (appendState.endOfPaginationReached || appendState is LoadState.Error) break
+            val prevCount = pagedItems.itemCount
+            if (prevCount == 0) break
+            // Reading the last loaded item via get() notifies Paging 3 prefetchDistance to append next page.
+            pagedItems[prevCount - 1]
+            val changed = withTimeoutOrNull(1500L) {
+                snapshotFlow {
+                    pagedItems.itemCount > prevCount || pagedItems.loadState.append !is LoadState.Loading
+                }.first { it }
+            } ?: false
+            if (!changed) break
+            if (pagedItems.itemCount > prevCount) {
+                pagingIndex = findInRange(prevCount, pagedItems.itemCount - 1)
+            } else {
+                break
+            }
+            loadSteps++
+        }
+
+        if (pagingIndex < 0) return@LaunchedEffect
+
+        val targetLayoutIndex = pagingIndex + headerItemCount
+        val layoutInfo = gridState.layoutInfo
+        val usableTop = layoutInfo.viewportStartOffset + topClearancePx
+        val usableBottom = (layoutInfo.viewportEndOffset - bottomClearancePx).coerceAtLeast(usableTop)
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetLayoutIndex }
+        val isOnscreen = if (visibleItem != null && visibleItem.size.height > 0) {
+            val visibleTop = maxOf(usableTop, visibleItem.offset.y)
+            val visibleBottom = minOf(usableBottom, visibleItem.offset.y + visibleItem.size.height)
+            val visibleHeight = (visibleBottom - visibleTop).coerceAtLeast(0)
+            visibleHeight >= (visibleItem.size.height * 0.5f).toInt()
+        } else {
+            false
+        }
+
+        if (!isOnscreen) {
+            val sampleTileHeight = layoutInfo.visibleItemsInfo
+                .firstOrNull { info ->
+                    val pIdx = info.index - headerItemCount
+                    pIdx in 0 until pagedItems.itemCount &&
+                        pagedItems.peek(pIdx) is MediaGridItem.Media &&
+                        info.size.height > 0
+                }?.size?.height ?: 0
+            val centeredOffset = (((usableBottom - usableTop) - sampleTileHeight) / 2).coerceAtLeast(0)
+            gridState.scrollToItem(
+                index = targetLayoutIndex,
+                scrollOffset = -centeredOffset
+            )
+        }
+    }
+}

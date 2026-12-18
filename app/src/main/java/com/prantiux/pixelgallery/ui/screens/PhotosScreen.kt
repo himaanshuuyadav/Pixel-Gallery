@@ -77,13 +77,19 @@ import com.prantiux.pixelgallery.ui.utils.calculateNavBarPadding
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
+import com.prantiux.pixelgallery.ui.utils.GridOverlayScrollSyncEffect
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey
 import com.prantiux.pixelgallery.ui.utils.pinchToResizeGrid
+import com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState
 
-@OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PhotosScreen(
     viewModel: MediaViewModel,
@@ -139,7 +145,7 @@ fun PhotosScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun PhotosContent(
     pagedMedia: androidx.paging.compose.LazyPagingItems<MediaGridItem>,
@@ -153,6 +159,8 @@ fun PhotosContent(
 ) {
     val context = LocalContext.current
     val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(context) }
+    val overlayState by viewModel.overlayState.collectAsState()
+    val sortMode by viewModel.sortMode.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
     val isDeleteConfirmationActive by viewModel.isDeleteConfirmationActive.collectAsState()
@@ -321,7 +329,7 @@ fun PhotosContent(
     }
 
     // Calculate Sticky Header State using O(log G) dateGroupLookup
-    val topInsetPx = with(density) { WindowInsets.statusBars.getTop(density).toFloat() }.toInt()
+    val topInsetPx = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toFloat() }.toInt()
     val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
 
     val stickyHeaderInfo by remember(
@@ -387,6 +395,27 @@ fun PhotosContent(
         derivedStateOf { stickyHeaderInfo?.first?.dateGroupKey }
     }
     val navBarHeight = calculateNavBarPadding()
+
+    // Reuse shared grid hero launch & offscreen scroll sync helpers
+    val isPhotosOverlayVisible = overlayState.isVisible && overlayState.mediaType == "photos"
+    val heroLaunchState = rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isPhotosOverlayVisible,
+        logTag = "PhotosTransition"
+    )
+    val navBarPx = with(density) { navBarHeight.toPx() }.toInt()
+    val hasDateHeaders = sortMode == SortMode.DATE_DESC || sortMode == SortMode.DATE_ASC
+    GridOverlayScrollSyncEffect(
+        isMatchingOverlay = isPhotosOverlayVisible,
+        overlayState = overlayState,
+        pagedItems = pagedMedia,
+        gridState = gridState,
+        dateGroupLookup = dateGroupLookup,
+        hasDateHeaders = hasDateHeaders,
+        headerItemCount = 1,
+        topClearancePx = topInsetPx,
+        bottomClearancePx = navBarPx
+    )
     
     // Add BackHandler to exit selection mode on back press
     BackHandler(enabled = isSelectionMode) {
@@ -677,6 +706,7 @@ fun PhotosContent(
                                                 cornerType = cornerType
                                             )
                                         }
+                                        val attachSharedHero = heroLaunchState.attachSharedHero(mediaItem.id)
                                         MediaThumbnail(
                                             item = if ((mediaItem.id in favoriteIds) != mediaItem.isFavorite) {
                                                 mediaItem.copy(isFavorite = mediaItem.id in favoriteIds)
@@ -690,6 +720,9 @@ fun PhotosContent(
                                             badgeEnabled = badgeEnabled,
                                             thumbnailQuality = thumbnailQuality,
                                             thumbnailSizeDp = tileWidthDp,
+                                            sharedElementKey = if (attachSharedHero) gridHeroSharedKey("photos", "all", mediaItem.id) else null,
+                                            isSharedElementVisible = heroLaunchState.isSharedElementVisible(mediaItem.id),
+                                            isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(mediaItem.id),
                                             isPlaying = (playingMediaId == mediaItem.id),
                                             onVideoPlaybackComplete = {
                                                 autoPlayState.onPlaybackComplete(mediaItem.id)
@@ -807,7 +840,7 @@ fun PhotosContent(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                     .padding(top = 12.dp, end = 20.dp)
                     .size(48.dp)
                     .onGloballyPositioned { coords ->

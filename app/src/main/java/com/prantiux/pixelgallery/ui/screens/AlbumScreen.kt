@@ -76,10 +76,13 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.prantiux.pixelgallery.model.MediaGridItem
 import com.prantiux.pixelgallery.ui.utils.shimmerEffect
+import com.prantiux.pixelgallery.ui.utils.GridOverlayScrollSyncEffect
 import com.prantiux.pixelgallery.ui.utils.dragToSelect
+import com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey
 import com.prantiux.pixelgallery.ui.utils.pinchToResizeGrid
+import com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlbumDetailScreen(
     viewModel: MediaViewModel,
@@ -106,6 +109,7 @@ fun AlbumDetailScreen(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
     
+    val overlayState by viewModel.overlayState.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedItems by viewModel.selectedItems.collectAsState()
     val fullySelectedDateGroups by viewModel.fullySelectedDateGroups.collectAsState()
@@ -193,6 +197,29 @@ fun AlbumDetailScreen(
     val navBarHeight = calculateNavBarPadding()
     val subPageNavBarHeight = calculateSubPageNavBarPadding()
     val effectiveSelectionPadding = if (isSelectionMode || deleteSuccessMessage != null) navBarHeight else subPageNavBarHeight
+
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
+    val statusBarsIgnoringTopPx = with(density) { statusBarsIgnoringTopDp.toPx() }.toInt()
+    val headerScrollOffsetPx = with(density) { 72.dp.toPx() }.toInt() + statusBarsIgnoringTopPx
+    val isMatchingAlbumOverlay = overlayState.isVisible &&
+        overlayState.mediaType == "album" &&
+        overlayState.albumId == albumId
+    val heroLaunchState = rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isMatchingAlbumOverlay,
+        logTag = "AlbumTransition"
+    )
+    GridOverlayScrollSyncEffect(
+        isMatchingOverlay = isMatchingAlbumOverlay,
+        overlayState = overlayState,
+        pagedItems = pagedAlbumMedia,
+        gridState = gridState,
+        dateGroupLookup = dateGroupLookup,
+        hasDateHeaders = dateGroupLookup.groupCount > 0,
+        headerItemCount = 1,
+        topClearancePx = headerScrollOffsetPx,
+        bottomClearancePx = with(density) { subPageNavBarHeight.toPx() }.toInt()
+    )
     
     Box(modifier = Modifier.fillMaxSize()) {
         // Content Box
@@ -223,7 +250,7 @@ fun AlbumDetailScreen(
                             contentPadding = PaddingValues(
                                 start = 2.dp,
                                 end = 2.dp,
-                                top = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp,
+                                top = 72.dp + statusBarsIgnoringTopDp + 16.dp,
                                 bottom = subPageNavBarHeight
                             ),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -315,7 +342,7 @@ fun AlbumDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(columnCount) }) {
-                        Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 16.dp))
+                        Spacer(modifier = Modifier.height(72.dp + statusBarsIgnoringTopDp + 16.dp))
                     }
                     
                     items(
@@ -424,6 +451,7 @@ fun AlbumDetailScreen(
                                         )
                                     }
                                     
+                                    val attachSharedHero = heroLaunchState.attachSharedHero(mediaItem.id)
                                     com.prantiux.pixelgallery.ui.components.MediaThumbnail(
                                         item = resolvedItem,
                                         isSelected = isSelected,
@@ -432,6 +460,9 @@ fun AlbumDetailScreen(
                                         badgeType = badgeType,
                                         badgeEnabled = badgeEnabled,
                                         thumbnailQuality = thumbnailQuality,
+                                        sharedElementKey = if (attachSharedHero) gridHeroSharedKey("album", albumId, mediaItem.id) else null,
+                                        isSharedElementVisible = heroLaunchState.isSharedElementVisible(mediaItem.id),
+                                        isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(mediaItem.id),
                                         isPlaying = (autoPlayState.playingMediaId == mediaItem.id),
                                         onVideoPlaybackComplete = {
                                             autoPlayState.onPlaybackComplete(mediaItem.id)
@@ -452,7 +483,8 @@ fun AlbumDetailScreen(
                                                     mediaType = "album",
                                                     albumId = albumId,
                                                     selectedIndex = mediaIndex,
-                                                    selectedItemId = mediaItem.id
+                                                    selectedItemId = mediaItem.id,
+                                                    selectedItem = resolvedItem
                                                 )
                                             }
                                         },
@@ -468,9 +500,6 @@ fun AlbumDetailScreen(
         }
         
         // Unified Scrollbar Component with date-based snapping
-        val headerScrollOffsetPx = with(density) {
-            (72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding()).toPx().toInt()
-        }
         com.prantiux.pixelgallery.ui.components.UnifiedScrollbar(
             modifier = Modifier.align(Alignment.TopEnd),
             gridState = gridState,

@@ -129,6 +129,19 @@ class DateGroupIndexLookup(
     fun itemCountAt(groupIndex: Int): Int = counts[groupIndex]
     fun displayDateAt(groupIndex: Int): String = titles[groupIndex]
     fun dateKeyAt(groupIndex: Int): String = keys[groupIndex]
+
+    fun pagingIndexForMediaIndex(mediaIndex: Int): Int? {
+        if (mediaIndex < 0) return null
+        var remaining = mediaIndex
+        for (i in counts.indices) {
+            val count = counts[i]
+            if (remaining < count) {
+                return starts[i] + remaining
+            }
+            remaining -= count
+        }
+        return null
+    }
 }
 
 fun cornerRadiiForGridType(gridType: com.prantiux.pixelgallery.viewmodel.GridType): Pair<Dp, Dp> {

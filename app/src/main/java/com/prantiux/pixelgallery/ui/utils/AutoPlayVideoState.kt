@@ -141,6 +141,7 @@ object GridVideoPlayerPool {
             player.prepare()
         } else {
             updateMatrix()
+            player.seekTo(player.currentPosition)
         }
         player.playWhenReady = true
         return player

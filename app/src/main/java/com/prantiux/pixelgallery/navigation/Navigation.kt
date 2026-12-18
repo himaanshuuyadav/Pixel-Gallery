@@ -2,7 +2,8 @@
     ExperimentalMaterial3Api::class,
     ExperimentalAnimationApi::class,
     ExperimentalMaterial3ExpressiveApi::class,
-    ExperimentalSharedTransitionApi::class
+    ExperimentalSharedTransitionApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class
 )
 
 package com.prantiux.pixelgallery.navigation
@@ -55,6 +56,7 @@ import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.NavigationItemIconPosition
 import com.prantiux.pixelgallery.ui.shapes.SmoothCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -287,12 +289,13 @@ private object HierarchicalNavMotion {
  * - Uses MaterialTheme.colorScheme.surface for background
  * - Logs dimensions for debugging
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NavigationBarBackground(backgroundColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.surface) {
     Spacer(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsBottomHeight(WindowInsets.navigationBars)
+            .windowInsetsBottomHeight(WindowInsets.navigationBarsIgnoringVisibility)
             .background(backgroundColor)
     )
 }
@@ -1468,7 +1471,12 @@ fun AppNavigation(
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { _ ->
         AnimatedRootContent(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+                val rootSharedTransitionScope = this
+                CompositionLocalProvider(
+                    com.prantiux.pixelgallery.ui.utils.LocalSharedTransitionScope provides rootSharedTransitionScope
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
             // Global navigation bar background - MUST be first to render behind all content
             Box(
                 modifier = Modifier
@@ -1674,6 +1682,10 @@ fun AppNavigation(
 
                 finalOverlayMediaItems = if (isSmartAlbumOverlay) {
                     smartAlbumOverlayMedia ?: emptyList()
+                } else if (overlayMediaItems.isEmpty() &&
+                    (overlayState.mediaType == "photos" || overlayState.mediaType == "album")
+                ) {
+                    listOfNotNull(overlayState.selectedItem)
                 } else {
                     overlayMediaItems
                 }
@@ -2084,33 +2096,43 @@ fun AppNavigation(
                 )
             }
 
-            SharedTransitionLayout(modifier = Modifier.fillMaxSize().zIndex(100f)) {
+            val usePhotosHeroTransition = com.prantiux.pixelgallery.ui.utils.isGridHeroOverlay(overlayState)
+
+            Box(modifier = Modifier.fillMaxSize().zIndex(100f)) {
                 AnimatedVisibility(
                     visible = isOverlayVisible,
-                    enter = fadeIn(
-                        animationSpec = tween(
-                            durationMillis = 240,
-                            easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                    enter = if (usePhotosHeroTransition) {
+                        fadeIn(animationSpec = tween(durationMillis = 240))
+                    } else {
+                        fadeIn(
+                            animationSpec = tween(
+                                durationMillis = 240,
+                                easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                            )
+                        ) + scaleIn(
+                            initialScale = 0.92f,
+                            animationSpec = tween(
+                                durationMillis = 260,
+                                easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                            )
                         )
-                    ) + scaleIn(
-                        initialScale = 0.92f,
-                        animationSpec = tween(
-                            durationMillis = 260,
-                            easing = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+                    },
+                    exit = if (usePhotosHeroTransition) {
+                        fadeOut(animationSpec = tween(durationMillis = 300))
+                    } else {
+                        fadeOut(
+                            animationSpec = tween(
+                                durationMillis = 180,
+                                easing = FastOutLinearInEasing
+                            )
+                        ) + scaleOut(
+                            targetScale = 0.94f,
+                            animationSpec = tween(
+                                durationMillis = 180,
+                                easing = FastOutLinearInEasing
+                            )
                         )
-                    ),
-                    exit = fadeOut(
-                        animationSpec = tween(
-                            durationMillis = 180,
-                            easing = FastOutLinearInEasing
-                        )
-                    ) + scaleOut(
-                        targetScale = 0.94f,
-                        animationSpec = tween(
-                            durationMillis = 180,
-                            easing = FastOutLinearInEasing
-                        )
-                    ),
+                    },
                     modifier = Modifier.fillMaxSize()
                 ) {
                     com.prantiux.pixelgallery.ui.overlay.MediaOverlay(
@@ -2126,7 +2148,7 @@ fun AppNavigation(
                                 onExternalViewDismissed()
                             }
                         },
-                        sharedTransitionScope = this@SharedTransitionLayout,
+                        sharedTransitionScope = rootSharedTransitionScope,
                         animatedVisibilityScope = this
                     )
                 }
@@ -2170,7 +2192,7 @@ fun AppNavigation(
                             context.startActivity(intent, options.toBundle())
                             viewModel.dismissShareSheet()
                         },
-                        sharedTransitionScope = this@SharedTransitionLayout,
+                        sharedTransitionScope = rootSharedTransitionScope,
                         animatedVisibilityScope = this
                     )
                 }
@@ -2256,8 +2278,8 @@ fun AppNavigation(
             
             // ALWAYS in composition to prevent jank, hidden via navBarAnimProgress (translationY)
             themeWrapper {
-                // Get system navigation bar inset to properly position the floating bar
-                val navBarInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                // Get system navigation bar inset ignoring visibility so overlay bars toggling never shifts layout
+                val navBarInset = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
                 val bottomPadding = if (navBarInset > 0.dp) 8.dp else 24.dp
                 
                 val selectedItems by viewModel.selectedItems.collectAsState()
@@ -2825,6 +2847,8 @@ fun AppNavigation(
                     .align(Alignment.BottomCenter)
                     .zIndex(62f)
             )
+                }
+            }
         }
     }
 }

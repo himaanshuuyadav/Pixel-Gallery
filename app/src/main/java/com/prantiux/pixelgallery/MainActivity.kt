@@ -1,5 +1,7 @@
 package com.prantiux.pixelgallery
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.Activity
 import android.content.Intent
 import android.os.Build
@@ -21,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.withFrameNanos
 import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
@@ -40,12 +41,14 @@ import com.prantiux.pixelgallery.ui.screens.MediaPickerScreen
 import com.prantiux.pixelgallery.ui.theme.PixelGalleryTheme
 import com.prantiux.pixelgallery.viewmodel.MediaViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "MainActivity"
 
@@ -82,6 +85,7 @@ sealed interface LaunchMode {
 class MainActivity : FragmentActivity() {
     private val viewModel: MediaViewModel by viewModels()
     private var uiReady by mutableStateOf(false)
+    private var isAppUnlocked by mutableStateOf(false)
     private var deferredStartupScheduled = false
     private var launchMode by mutableStateOf<LaunchMode>(LaunchMode.Normal)
     
@@ -136,12 +140,20 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         // Ensure gallery stays up-to-date with any changes (e.g. photos taken) that happened while the app was in the background.
-        if (uiReady &&
+        if (isAppUnlocked &&
             com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(this) &&
             viewModel.mediaPermissionsGranted.value
         ) {
             viewModel.refresh(this, showLoader = false)
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(false)
+            com.prantiux.pixelgallery.ui.utils.GridVideoPlayerPool.release()
+        }
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,9 +164,22 @@ class MainActivity : FragmentActivity() {
                 .animate()
                 .alpha(0f)
                 .setDuration(120L)
-                .withEndAction {
-                    splashScreenViewProvider.remove()
-                }
+                .setListener(object : AnimatorListenerAdapter() {
+                    private var removed = false
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!removed) {
+                            removed = true
+                            try {
+                                splashScreenViewProvider.remove()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        onAnimationEnd(animation)
+                    }
+                })
                 .start()
         }
         super.onCreate(savedInstanceState)
@@ -169,9 +194,6 @@ class MainActivity : FragmentActivity() {
             setTaskDescription(android.app.ActivityManager.TaskDescription(getString(R.string.app_name)))
         }
         launchMode = parseLaunchMode(intent)
-        lifecycleScope.launch(Dispatchers.IO) {
-            viewModel.initialize(applicationContext)
-        }
         
         // We need edge-to-edge for proper content padding with statusBarsPadding()
         // BUT we want solid bar colors, not transparent
@@ -214,28 +236,22 @@ class MainActivity : FragmentActivity() {
         insetsController.isAppearanceLightNavigationBars = false // Light icons for dark nav bar
         
         setContent {
-            var startupReady by remember { mutableStateOf(false) }
             var showAppContent by rememberSaveable { mutableStateOf(false) }
 
-            LaunchedEffect(Unit) {
-                withFrameNanos { }
-                if (showAppContent) {
-                    uiReady = true
-                }
-                startupReady = true
-            }
-
             val settingsDataStore = remember { com.prantiux.pixelgallery.data.SettingsDataStore(this@MainActivity) }
-            val appLockEnabledState = settingsDataStore.appLockEnabledFlow.collectAsState(initial = null)
-            val appLockEnabled = appLockEnabledState.value
+            val appLockEnabled by settingsDataStore.appLockEnabledFlow.collectAsState(initial = false)
             val appLockTimeout by settingsDataStore.appLockTimeoutFlow.collectAsState(initial = "Immediate")
-            val defaultTabState = settingsDataStore.defaultTabFlow.collectAsState(initial = null)
-            val lastUsedTabState = settingsDataStore.lastUsedTabFlow.collectAsState(initial = null)
 
+            var resolvedDefaultTab by rememberSaveable { mutableStateOf<String?>(null) }
+            var resolvedLastUsedTab by rememberSaveable { mutableStateOf<String?>(null) }
             var initialAppLockChecked by rememberSaveable { mutableStateOf(false) }
             var authSuccessful by rememberSaveable { mutableStateOf(false) }
             var authAttempted by rememberSaveable { mutableStateOf(false) }
             var backgroundedAtElapsedMs by rememberSaveable { mutableLongStateOf(0L) }
+
+            LaunchedEffect(showAppContent) {
+                isAppUnlocked = showAppContent
+            }
 
             val triggerBiometricAppLock: () -> Unit = remember {
                 {
@@ -246,31 +262,39 @@ class MainActivity : FragmentActivity() {
                         showAppContent = true
                     } else if (!authAttempted) {
                         authAttempted = true
-                        val executor = ContextCompat.getMainExecutor(this@MainActivity)
-                        val biometricPrompt = BiometricPrompt(
-                            this@MainActivity,
-                            executor,
-                            object : BiometricPrompt.AuthenticationCallback() {
-                                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                                    super.onAuthenticationError(errorCode, errString)
-                                    authAttempted = false
-                                    finish()
-                                }
+                        try {
+                            val executor = ContextCompat.getMainExecutor(this@MainActivity)
+                            val biometricPrompt = BiometricPrompt(
+                                this@MainActivity,
+                                executor,
+                                object : BiometricPrompt.AuthenticationCallback() {
+                                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                        super.onAuthenticationError(errorCode, errString)
+                                        authAttempted = false
+                                        finish()
+                                    }
 
-                                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                    super.onAuthenticationSucceeded(result)
-                                    authSuccessful = true
-                                    authAttempted = false
-                                    uiReady = true
-                                    showAppContent = true
+                                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                        super.onAuthenticationSucceeded(result)
+                                        authSuccessful = true
+                                        authAttempted = false
+                                        uiReady = true
+                                        showAppContent = true
+                                    }
                                 }
-                            }
-                        )
-                        val promptInfo = com.prantiux.pixelgallery.data.DeviceAuthHelper.buildPromptInfo(
-                            title = "App Lock",
-                            subtitle = "Authenticate to access Pixel Gallery"
-                        )
-                        biometricPrompt.authenticate(promptInfo)
+                            )
+                            val promptInfo = com.prantiux.pixelgallery.data.DeviceAuthHelper.buildPromptInfo(
+                                title = "App Lock",
+                                subtitle = "Authenticate to access Pixel Gallery"
+                            )
+                            biometricPrompt.authenticate(promptInfo)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Error launching BiometricPrompt", e)
+                            authAttempted = false
+                            authSuccessful = true
+                            uiReady = true
+                            showAppContent = true
+                        }
                     }
                 }
             }
@@ -278,7 +302,7 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(appLockEnabled) {
                 com.prantiux.pixelgallery.data.AppLockCoordinator.setAppLockEnabled(
                     this@MainActivity,
-                    appLockEnabled == true
+                    appLockEnabled
                 )
             }
 
@@ -301,7 +325,7 @@ class MainActivity : FragmentActivity() {
                                 backgroundedAtElapsedMs = 0L
                                 return@LifecycleEventObserver
                             }
-                            if (appLockEnabled == true && initialAppLockChecked && authSuccessful && backgroundedAtElapsedMs > 0L) {
+                            if (appLockEnabled && initialAppLockChecked && authSuccessful && backgroundedAtElapsedMs > 0L) {
                                 val elapsed = SystemClock.elapsedRealtime() - backgroundedAtElapsedMs
                                 val timeoutMs = when (appLockTimeout) {
                                     "1 min" -> 60_000L
@@ -309,11 +333,11 @@ class MainActivity : FragmentActivity() {
                                     else -> 0L
                                 }
                                 if (elapsed >= timeoutMs) {
-                                    uiReady = false
                                     authSuccessful = false
                                     authAttempted = false
                                     showAppContent = false
                                     backgroundedAtElapsedMs = 0L
+                                    uiReady = true
                                     triggerBiometricAppLock()
                                 } else {
                                     backgroundedAtElapsedMs = 0L
@@ -329,20 +353,45 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            LaunchedEffect(startupReady, appLockEnabled, defaultTabState.value, lastUsedTabState.value) {
-                if (!startupReady || appLockEnabled == null || defaultTabState.value == null || lastUsedTabState.value == null || initialAppLockChecked) {
-                    return@LaunchedEffect
-                }
-                initialAppLockChecked = true
+            LaunchedEffect(Unit) {
+                if (!initialAppLockChecked) {
+                    val (locked, defTab, lastTab) = withContext(Dispatchers.IO) {
+                        coroutineScope {
+                            val lockDeferred = async {
+                                withTimeoutOrNull(1000L) {
+                                    settingsDataStore.appLockEnabledFlow.first()
+                                } ?: false
+                            }
+                            val defDeferred = async {
+                                withTimeoutOrNull(1000L) {
+                                    settingsDataStore.defaultTabFlow.first()
+                                } ?: "Photos"
+                            }
+                            val lastDeferred = async {
+                                withTimeoutOrNull(1000L) {
+                                    settingsDataStore.lastUsedTabFlow.first()
+                                } ?: "Photos"
+                            }
+                            Triple(lockDeferred.await(), defDeferred.await(), lastDeferred.await())
+                        }
+                    }
 
-                if (appLockEnabled == true && !authSuccessful && !authAttempted) {
-                    triggerBiometricAppLock()
-                } else {
-                    // Mark session unlocked so enabling App Lock in Settings mid-session arms ON_START lock immediately
-                    authSuccessful = true
-                    withFrameNanos { }
+                    resolvedDefaultTab = defTab
+                    resolvedLastUsedTab = lastTab
+                    initialAppLockChecked = true
+
+                    // Always dismiss the system splash screen before prompting or mounting content
+                    // so BiometricPrompt never stalls behind an undrawn splash surface.
                     uiReady = true
-                    showAppContent = true
+
+                    if (locked && !authSuccessful && !authAttempted) {
+                        triggerBiometricAppLock()
+                    } else {
+                        authSuccessful = true
+                        showAppContent = true
+                    }
+                } else {
+                    uiReady = true
                 }
             }
 
@@ -358,8 +407,8 @@ class MainActivity : FragmentActivity() {
                 com.prantiux.pixelgallery.ui.theme.AppColorPalette.fromId(colorPaletteId)
             }
             val amoledMode by settingsDataStore.amoledModeFlow.collectAsState(initial = false)
-            val defaultTab = defaultTabState.value ?: "Photos"
-            val lastUsedTab = lastUsedTabState.value ?: "Photos"
+            val defaultTab = resolvedDefaultTab ?: "Photos"
+            val lastUsedTab = resolvedLastUsedTab ?: "Photos"
             
             // Determine dark theme based on settings
             val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()

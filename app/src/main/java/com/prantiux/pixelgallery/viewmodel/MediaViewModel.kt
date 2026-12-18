@@ -790,8 +790,10 @@ class MediaViewModel : ViewModel() {
         val selectedIndex: Int = 0,
         val searchQuery: String? = null,
         val selectedItemId: Long? = null,
+        val selectedItem: MediaItem? = null,
         val isEditing: Boolean = false,
-        val searchFilter: String? = null
+        val searchFilter: String? = null,
+        val launchId: Long = 0L
     )
 
     private val _overlayState = MutableStateFlow(MediaOverlayState())
@@ -2101,7 +2103,8 @@ class MediaViewModel : ViewModel() {
         selectedIndex: Int,
         searchQuery: String? = null,
         selectedItemId: Long? = null,
-        searchFilter: String? = null
+        searchFilter: String? = null,
+        selectedItem: MediaItem? = null
     ) {
         _overlayState.value = MediaOverlayState(
             isVisible = true,
@@ -2110,7 +2113,9 @@ class MediaViewModel : ViewModel() {
             selectedIndex = selectedIndex,
             searchQuery = searchQuery,
             selectedItemId = selectedItemId,
-            searchFilter = searchFilter
+            selectedItem = selectedItem,
+            searchFilter = searchFilter,
+            launchId = System.nanoTime()
         )
     }
 
@@ -2132,7 +2137,7 @@ class MediaViewModel : ViewModel() {
             "secure" -> _secureMediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
             else -> mediaFlow.value.indexOf(item).takeIf { it >= 0 } ?: 0
         }
-        showMediaOverlay(mediaType, albumId, index, searchQuery, item.id)
+        showMediaOverlay(mediaType, albumId, index, searchQuery, item.id, selectedItem = item)
     }
 
     fun openExternalMedia(context: Context, uri: Uri, mimeType: String? = null) {
@@ -2145,7 +2150,9 @@ class MediaViewModel : ViewModel() {
                     mediaType = "external",
                     albumId = "all",
                     selectedIndex = 0,
-                    selectedItemId = item.id
+                    selectedItemId = item.id,
+                    selectedItem = item,
+                    launchId = System.nanoTime()
                 )
             }
         }
@@ -2222,10 +2229,11 @@ class MediaViewModel : ViewModel() {
         )
     }
 
-    fun updateOverlaySelectedIndex(index: Int, itemId: Long?) {
+    fun updateOverlaySelectedIndex(index: Int, itemId: Long?, item: MediaItem? = null) {
         _overlayState.value = _overlayState.value.copy(
             selectedIndex = index.coerceAtLeast(0),
-            selectedItemId = itemId ?: _overlayState.value.selectedItemId
+            selectedItemId = itemId ?: _overlayState.value.selectedItemId,
+            selectedItem = item ?: _overlayState.value.selectedItem
         )
     }
 
@@ -3689,7 +3697,8 @@ class MediaViewModel : ViewModel() {
             albumId = "",
             selectedIndex = selectedIndex,
             searchQuery = null,
-            selectedItemId = selectedItemId
+            selectedItemId = selectedItemId,
+            launchId = System.nanoTime()
         )
     }
     

@@ -1,6 +1,7 @@
 package com.prantiux.pixelgallery.ui.components
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import com.prantiux.pixelgallery.ui.utils.SetStatusBarColor
  * Normal header for the Photos tab.
  * Keeps the extended look but does not collapse on scroll.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhotosTabHeader(
     title: String,
@@ -47,7 +49,7 @@ fun PhotosTabHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(height)
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
         ) {
             // Content container - always anchored to bottom of app bar
             Row(
