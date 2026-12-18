@@ -793,7 +793,9 @@ class MediaViewModel : ViewModel() {
         val selectedItem: MediaItem? = null,
         val isEditing: Boolean = false,
         val searchFilter: String? = null,
-        val launchId: Long = 0L
+        val launchId: Long = 0L,
+        val suppressHeroClose: Boolean = false,
+        val heroItemIds: Set<Long>? = null
     )
 
     private val _overlayState = MutableStateFlow(MediaOverlayState())
@@ -2154,7 +2156,8 @@ class MediaViewModel : ViewModel() {
         searchQuery: String? = null,
         selectedItemId: Long? = null,
         searchFilter: String? = null,
-        selectedItem: MediaItem? = null
+        selectedItem: MediaItem? = null,
+        heroItemIds: Set<Long>? = null
     ) {
         _overlayState.value = MediaOverlayState(
             isVisible = true,
@@ -2165,7 +2168,9 @@ class MediaViewModel : ViewModel() {
             selectedItemId = selectedItemId,
             selectedItem = selectedItem,
             searchFilter = searchFilter,
-            launchId = System.nanoTime()
+            launchId = System.nanoTime(),
+            suppressHeroClose = false,
+            heroItemIds = heroItemIds
         )
     }
 
@@ -2179,8 +2184,8 @@ class MediaViewModel : ViewModel() {
         // within the album-specific list. Using a global mediaFlow index causes wrong items to open.
         // For photos/search/favorites, use the correct list index.
         val index = when (mediaType) {
-            "album", "smartalbum" -> {
-                if (mediaType == "album" && _activeAlbumOverlayId.value == albumId) {
+            "album", "albums_preview", "smartalbum" -> {
+                if ((mediaType == "album" || mediaType == "albums_preview") && _activeAlbumOverlayId.value == albumId) {
                     activeAlbumOverlayMedia.value.indexOfFirst { it.id == item.id }.takeIf { it >= 0 } ?: 0
                 } else {
                     // Use 0 as placeholder; overlay will resolve correct position by selectedItemId
@@ -2206,7 +2211,8 @@ class MediaViewModel : ViewModel() {
                     selectedIndex = 0,
                     selectedItemId = item.id,
                     selectedItem = item,
-                    launchId = System.nanoTime()
+                    launchId = System.nanoTime(),
+                    suppressHeroClose = false
                 )
             }
         }
@@ -2276,10 +2282,11 @@ class MediaViewModel : ViewModel() {
         )
     }
 
-    fun hideMediaOverlay() {
+    fun hideMediaOverlay(suppressHeroClose: Boolean = false) {
         _overlayState.value = _overlayState.value.copy(
             isVisible = false,
-            isEditing = false
+            isEditing = false,
+            suppressHeroClose = suppressHeroClose
         )
     }
 
@@ -3743,7 +3750,8 @@ class MediaViewModel : ViewModel() {
     // Trash overlay functions
     fun showTrashMediaOverlay(
         selectedIndex: Int,
-        selectedItemId: Long? = null
+        selectedItemId: Long? = null,
+        selectedItem: MediaItem? = null
     ) {
         _overlayState.value = MediaOverlayState(
             isVisible = true,
@@ -3752,7 +3760,9 @@ class MediaViewModel : ViewModel() {
             selectedIndex = selectedIndex,
             searchQuery = null,
             selectedItemId = selectedItemId,
-            launchId = System.nanoTime()
+            selectedItem = selectedItem,
+            launchId = System.nanoTime(),
+            suppressHeroClose = false
         )
     }
     

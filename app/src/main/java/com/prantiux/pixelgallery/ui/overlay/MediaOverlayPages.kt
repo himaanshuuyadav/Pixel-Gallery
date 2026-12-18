@@ -94,6 +94,7 @@ import coil.memory.MemoryCache
 import coil.size.Size
 import com.prantiux.pixelgallery.R
 import com.prantiux.pixelgallery.model.MediaItem
+import com.prantiux.pixelgallery.ui.components.SecureThumbnailMemoryKeyRegistry
 import com.prantiux.pixelgallery.ui.components.ThumbnailMemoryKeyRegistry
 import com.prantiux.pixelgallery.ui.components.util.swipe
 import com.prantiux.pixelgallery.ui.icons.FontIcon
@@ -308,11 +309,17 @@ private fun OverlayVideoPageContent(
     val videoZoomState = rememberZoomState()
     var thumbIntrinsicSize by remember(pageItem.id) { mutableStateOf(ComposeSize.Zero) }
     val cachedThumbSize = remember(pageItem.id, pageItem.uri, pageItem.size) {
-        val thumbKey = ThumbnailMemoryKeyRegistry.get(pageItem.id)
-            ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
-        val bmp = Coil.imageLoader(context).memoryCache
-            ?.get(MemoryCache.Key(thumbKey))
-            ?.bitmap
+        val thumbKey = if (pageItem.uri.scheme == "secure") {
+            SecureThumbnailMemoryKeyRegistry.get(pageItem.id)
+        } else {
+            ThumbnailMemoryKeyRegistry.get(pageItem.id)
+                ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
+        }
+        val bmp = thumbKey?.let { key ->
+            Coil.imageLoader(context).memoryCache
+                ?.get(MemoryCache.Key(key))
+                ?.bitmap
+        }
         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
             ComposeSize(bmp.width.toFloat(), bmp.height.toFloat())
         } else {
@@ -420,13 +427,17 @@ private fun OverlayVideoPageContent(
         } else 0.dp
         val gestureClipShape = remember(gestureCornerDp) { RoundedCornerShape(gestureCornerDp) }
 
-        val videoHeroKey = gridHeroSharedKey(
-            mediaType = overlayState.mediaType,
-            albumId = overlayState.albumId,
-            itemId = pageItem.id,
-            searchQuery = overlayState.searchQuery,
-            searchFilter = overlayState.searchFilter
-        )
+        val videoHeroEligible = !overlayState.suppressHeroClose &&
+            (overlayState.heroItemIds == null || pageItem.id in overlayState.heroItemIds)
+        val videoHeroKey = if (videoHeroEligible) {
+            gridHeroSharedKey(
+                mediaType = overlayState.mediaType,
+                albumId = overlayState.albumId,
+                itemId = pageItem.id,
+                searchQuery = overlayState.searchQuery,
+                searchFilter = overlayState.searchFilter
+            )
+        } else null
         val videoGridHeroSharedMod = if (videoHeroKey != null && sharedTransitionScope != null) {
             with(sharedTransitionScope) {
                 Modifier.sharedElementWithCallerManagedVisibility(
@@ -822,11 +833,17 @@ private fun OverlayImagePageContent(
         val initialSize = if (pageItem.width > 0 && pageItem.height > 0) {
             ComposeSize(pageItem.width.toFloat(), pageItem.height.toFloat())
         } else {
-            val thumbKey = ThumbnailMemoryKeyRegistry.get(pageItem.id)
-                ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
-            val bmp = Coil.imageLoader(context).memoryCache
-                ?.get(MemoryCache.Key(thumbKey))
-                ?.bitmap
+            val thumbKey = if (pageItem.uri.scheme == "secure") {
+                SecureThumbnailMemoryKeyRegistry.get(pageItem.id)
+            } else {
+                ThumbnailMemoryKeyRegistry.get(pageItem.id)
+                    ?: "${pageItem.uri}_${pageItem.size}_thumb_v3"
+            }
+            val bmp = thumbKey?.let { key ->
+                Coil.imageLoader(context).memoryCache
+                    ?.get(MemoryCache.Key(key))
+                    ?.bitmap
+            }
             if (bmp != null && bmp.width > 0 && bmp.height > 0) {
                 ComposeSize(bmp.width.toFloat(), bmp.height.toFloat())
             } else {
@@ -907,7 +924,10 @@ private fun OverlayImagePageContent(
             state.currentCapabilities?.motionVideoFile
         } else null
 
-        val photoHeroKey = if (!pageItem.isVideo) {
+        val photoHeroEligible = !pageItem.isVideo &&
+            !overlayState.suppressHeroClose &&
+            (overlayState.heroItemIds == null || pageItem.id in overlayState.heroItemIds)
+        val photoHeroKey = if (photoHeroEligible) {
             gridHeroSharedKey(
                 mediaType = overlayState.mediaType,
                 albumId = overlayState.albumId,

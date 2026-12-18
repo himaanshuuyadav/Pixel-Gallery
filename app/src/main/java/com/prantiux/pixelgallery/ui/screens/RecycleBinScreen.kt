@@ -186,6 +186,7 @@ fun RecycleBinScreen(
 
 @OptIn(
     ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class
 )
@@ -232,6 +233,13 @@ fun RecycleBinContent(
     // Remember grid state for scrollbar
     val gridState = rememberLazyGridState()
     val haptic = LocalHapticFeedback.current
+    val overlayState by viewModel.overlayState.collectAsState()
+    val isMatchingTrashOverlay = overlayState.isVisible && overlayState.mediaType == "trash"
+    val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isMatchingTrashOverlay,
+        logTag = "TrashTransition"
+    )
     
     // Group items by days left
     val groupedItems = remember(trashedItems) {
@@ -254,6 +262,20 @@ fun RecycleBinContent(
         }
         list
     }
+
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
+    val scrollTopClearancePx = with(density) { (statusBarsIgnoringTopDp + 84.dp).toPx().toInt() }
+    val scrollBottomClearancePx = with(density) { effectiveSelectionPadding.toPx().toInt() }
+    com.prantiux.pixelgallery.ui.utils.ListGridOverlayScrollSyncEffect(
+        isMatchingOverlay = isMatchingTrashOverlay,
+        overlayState = overlayState,
+        items = trashedItems,
+        gridState = gridState,
+        headerItemCount = 1,
+        topClearancePx = scrollTopClearancePx,
+        bottomClearancePx = scrollBottomClearancePx,
+        getLayoutIndexForItemId = { id -> flatLayoutItems.indexOf(id).takeIf { it >= 0 } }
+    )
     
     val flatLayoutItemsVideoMap = remember(groupedItems) {
         val list = mutableListOf<Boolean>()
@@ -420,7 +442,7 @@ fun RecycleBinContent(
                             }
 
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                Spacer(modifier = Modifier.height(72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp))
+                                Spacer(modifier = Modifier.height(72.dp + statusBarsIgnoringTopDp + 12.dp))
                                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                                     AnimatedVisibility(
                                         visible = !isNoticeDismissed,
@@ -571,6 +593,15 @@ fun RecycleBinContent(
                                     cornerType = capturedCornerType
                                 )
                                 
+                                val heroKey = if (heroLaunchState.attachSharedHero(item.id)) {
+                                    com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey(
+                                        mediaType = "trash",
+                                        albumId = "",
+                                        itemId = item.id
+                                    )
+                                } else {
+                                    null
+                                }
                                 MediaThumbnail(
                                     item = item,
                                     isSelected = isSelected,
@@ -583,6 +614,11 @@ fun RecycleBinContent(
                                     onVideoPlaybackComplete = {
                                         autoPlayState.onPlaybackComplete(item.id)
                                     },
+                                    sharedElementKey = heroKey,
+                                    isSharedElementVisible = heroLaunchState.isSharedElementVisible(item.id),
+                                    isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(item.id),
+                                    isDurationPillHidden = heroLaunchState.isHeroPillHidden(item.id),
+                                    elevateDurationPillInOverlay = heroLaunchState.elevateHeroPillInOverlay(item.id),
                                     onClick = {
                                         if (isSelectionMode) {
                                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
@@ -590,7 +626,8 @@ fun RecycleBinContent(
                                         } else {
                                             viewModel.showTrashMediaOverlay(
                                                 selectedIndex = trashedItems.indexOf(item),
-                                                selectedItemId = item.id
+                                                selectedItemId = item.id,
+                                                selectedItem = item
                                             )
                                         }
                                     },

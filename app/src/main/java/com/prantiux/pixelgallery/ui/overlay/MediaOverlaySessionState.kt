@@ -141,9 +141,21 @@ internal fun buildOverlayImageRequest(
         .size(size)
         .apply {
             if (isSecure) {
-                memoryCachePolicy(CachePolicy.DISABLED)
+                val epoch = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionEpoch()
+                val securePreviewKey = if (item.isVideo) {
+                    "secure_${epoch}_video_thumb_${item.uri}_${item.size}_${size.width}_${size.height}"
+                } else {
+                    "secure_${epoch}_full_${item.uri}_${item.size}_${size.width}_${size.height}"
+                }
+                memoryCachePolicy(CachePolicy.ENABLED)
+                memoryCacheKey(securePreviewKey)
                 diskCachePolicy(CachePolicy.DISABLED)
                 networkCachePolicy(CachePolicy.DISABLED)
+                if (useThumbPlaceholder) {
+                    com.prantiux.pixelgallery.ui.components.SecureThumbnailMemoryKeyRegistry.get(item.id)
+                        ?.takeIf { it.startsWith("secure_${epoch}_") }
+                        ?.let { placeholderMemoryCacheKey(it) }
+                }
             } else {
                 if (item.isVideo) {
                     val videoKey = "${item.uri}_${item.size}_video_thumb_${size.width}_${size.height}"

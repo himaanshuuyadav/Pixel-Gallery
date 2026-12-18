@@ -621,6 +621,17 @@ private fun OverlaySessionSetupEffects(
         state.isRestoreConfirmation = false
     }
 
+    LaunchedEffect(overlayState.isVisible, state.hasResolvedInitialIndex, state.awaitingFullListResolution, mediaItems.size) {
+        if (overlayState.isVisible &&
+            state.hasResolvedInitialIndex &&
+            !state.awaitingFullListResolution &&
+            !state.isDeleting &&
+            mediaItems.isEmpty()
+        ) {
+            viewModel.hideMediaOverlay(suppressHeroClose = true)
+        }
+    }
+
     LaunchedEffect(overlayState.isVisible, overlayState.launchId, sharedTransitionScope) {
         if (!overlayState.isVisible) {
             state.exoPlayer?.pause()
@@ -924,25 +935,31 @@ private fun BoxScope.OverlayChromeLayer(
                 state.isRestoreConfirmation = false
                 kotlinx.coroutines.delay(350)
 
+                val preActionSnapshot = mediaItems.toList()
+                val hadSingleItem = preActionSnapshot.size <= 1
                 state.frozenMediaItems.clear()
-                state.frozenMediaItems.addAll(mediaItems)
+                state.frozenMediaItems.addAll(preActionSnapshot)
                 state.isDeleting = true
-                state.deletingItemId = item.id
-                kotlinx.coroutines.delay(320)
-
-                if (mediaItems.size > 1) {
-                    state.onAnimateToNextPage?.invoke()
-                    kotlinx.coroutines.delay(100)
-                }
 
                 viewModel.restoreFromTrash(context, item, skipConfirmation = true) { success ->
                     try {
                         scope.launch {
-                            val hadSingleItem = mediaItems.size <= 1
-                            state.isDeleting = false
-                            state.deletingItemId = null
-                            if (success && hadSingleItem) {
-                                onDismiss()
+                            if (success) {
+                                state.deletingItemId = item.id
+                                kotlinx.coroutines.delay(300)
+                                if (!hadSingleItem) {
+                                    state.onAnimateToNextPage?.invoke()
+                                    kotlinx.coroutines.delay(100)
+                                    state.isDeleting = false
+                                    state.deletingItemId = null
+                                } else {
+                                    // Keep deleted page hidden and hero suppressed so closing does not fly to a missing tile.
+                                    viewModel.hideMediaOverlay(suppressHeroClose = true)
+                                    onDismiss()
+                                }
+                            } else {
+                                state.isDeleting = false
+                                state.deletingItemId = null
                             }
                             viewModel.exitTrashSelectionMode()
                         }
@@ -963,6 +980,7 @@ private fun BoxScope.OverlayChromeLayer(
                 kotlinx.coroutines.delay(250)
 
                 val preActionSnapshot = mediaItems.toList()
+                val hadSingleItem = preActionSnapshot.size <= 1
                 state.frozenMediaItems.clear()
                 state.frozenMediaItems.addAll(preActionSnapshot)
                 state.isDeleting = true
@@ -973,14 +991,14 @@ private fun BoxScope.OverlayChromeLayer(
                             if (success) {
                                 state.deletingItemId = item.id
                                 kotlinx.coroutines.delay(300)
-                                if (mediaItems.size > 1) {
+                                if (!hadSingleItem) {
                                     state.onAnimateToNextPage?.invoke()
                                     kotlinx.coroutines.delay(100)
-                                }
-                                val hadSingleItem = mediaItems.size <= 1
-                                state.isDeleting = false
-                                state.deletingItemId = null
-                                if (hadSingleItem) {
+                                    state.isDeleting = false
+                                    state.deletingItemId = null
+                                } else {
+                                    // Keep deleted page hidden and hero suppressed so closing does not fly to a missing tile.
+                                    viewModel.hideMediaOverlay(suppressHeroClose = true)
                                     onDismiss()
                                 }
                             } else {
@@ -1529,7 +1547,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         tileBadgeColor, tileBadgeContentColor, wallpaperTitle
     ) {
         buildList {
-            if (!isSecureMode && !isExternalMode) {
+            if (!isSecureMode && !isExternalMode && !isTrashMode) {
                 add(
                     QuickActionTileItem(
                         id = "copy_to_album",
@@ -1958,6 +1976,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                                             ) {
                                                 mediaItems.getOrNull(currentIndex)?.let { item ->
                                                     val preActionSnapshot = mediaItems.toList()
+                                                    val hadSingleItem = preActionSnapshot.size <= 1
                                                     viewModel.removeSingleFromSecureFolder(context, item) { success ->
                                                         if (success) {
                                                             scope.launch {
@@ -1966,14 +1985,13 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                                                                 onIsDeletingChange(true)
                                                                 onDeletingItemIdChange(item.id)
                                                                 delay(300)
-                                                                if (mediaItems.size > 1) {
+                                                                if (!hadSingleItem) {
                                                                     onAnimateToNextPage?.invoke()
                                                                     delay(100)
-                                                                }
-                                                                val hadSingleItem = mediaItems.size <= 1
-                                                                onIsDeletingChange(false)
-                                                                onDeletingItemIdChange(null)
-                                                                if (hadSingleItem) {
+                                                                    onIsDeletingChange(false)
+                                                                    onDeletingItemIdChange(null)
+                                                                } else {
+                                                                    viewModel.hideMediaOverlay(suppressHeroClose = true)
                                                                     onDismiss()
                                                                 }
                                                             }

@@ -48,10 +48,12 @@ import coil.request.ImageRequest
 import androidx.compose.ui.res.stringResource
 import com.prantiux.pixelgallery.R
 import coil.request.videoFrameMicros
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInput
@@ -389,6 +391,7 @@ fun AlbumsScreen(
  * - Font size matched with Photos collapsed heading (26sp)
  * - Background handled by parent composable
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlbumsHeaderWithTabs(
     albums: List<Album>,
@@ -408,12 +411,12 @@ fun AlbumsHeaderWithTabs(
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
-        // Title with Settings icon - same style as Photos screen
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-                .statusBarsPadding(),
+            val statusBarColor = MaterialTheme.colorScheme.onSurface
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -466,6 +469,7 @@ fun AlbumsHeaderWithTabs(
 /**
  * Header with "Albums" title - respects system status bar
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlbumsHeader(setStatusBarEnabled: Boolean = true) {
     val headerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
@@ -480,7 +484,7 @@ fun AlbumsHeader(setStatusBarEnabled: Boolean = true) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
         ) {
             Text(
                 text = "Albums",
@@ -819,6 +823,15 @@ fun HighlightAlbumSection(
     ) {
         // Render cards in layers: previous (if exists), current, next (if exists)
         val currentAlbum = albums[currentTabIndex]
+        val overlayState by viewModel.overlayState.collectAsState()
+        val isMatchingPreviewOverlay = overlayState.isVisible &&
+            overlayState.mediaType == "albums_preview" &&
+            overlayState.albumId == currentAlbum.id
+        val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
+            overlayState = overlayState,
+            isMatchingOverlay = isMatchingPreviewOverlay,
+            logTag = "AlbumsPreviewTransition"
+        )
         val resolvedTransitionTarget = transitionTargetIndex?.takeIf {
             it in albums.indices && it != currentTabIndex
         }
@@ -930,7 +943,7 @@ fun HighlightAlbumSection(
                 animationSpec = tween(durationMillis = 210),
                 label = "highlight_exit_alpha"
             )
-            AlbumPreviewCard(
+                AlbumPreviewCard(
                 album = targetAlbum,
                 viewModel = viewModel,
                 onViewAllClick = onViewAllClick,
@@ -939,6 +952,7 @@ fun HighlightAlbumSection(
                 badgeType = badgeType,
                 badgeEnabled = badgeEnabled,
                 thumbnailQuality = thumbnailQuality,
+                heroLaunchState = if (targetAlbum.id == currentAlbum.id) heroLaunchState else null,
                 modifier = Modifier.graphicsLayer {
                     scaleX = exitScale
                     scaleY = exitScale
@@ -962,6 +976,7 @@ fun AlbumPreviewCard(
     badgeType: String = "Duration with icon",
     badgeEnabled: Boolean = true,
     thumbnailQuality: String = "Automatic",
+    heroLaunchState: com.prantiux.pixelgallery.ui.utils.GridHeroLaunchState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -979,6 +994,12 @@ fun AlbumPreviewCard(
             // 6-photo grid (2 rows x 3 columns) with clickable items
             if (album.topMediaItems.isNotEmpty()) {
                 val itemsToShow = album.topMediaItems.take(6)
+                val previewHeroIds = remember(itemsToShow, album.itemCount) {
+                    val remaining = album.itemCount - 5
+                    itemsToShow.mapIndexedNotNull { idx, item ->
+                        if (idx == 5 && remaining > 0) null else item.id
+                    }.toSet()
+                }
                 Column(
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -988,6 +1009,15 @@ fun AlbumPreviewCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         itemsToShow.take(3).forEachIndexed { index, mediaItem ->
+                            val heroKey = if (heroLaunchState?.attachSharedHero(mediaItem.id) == true) {
+                                com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey(
+                                    mediaType = "albums_preview",
+                                    albumId = album.id,
+                                    itemId = mediaItem.id
+                                )
+                            } else {
+                                null
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -999,16 +1029,24 @@ fun AlbumPreviewCard(
                                     isSelectionMode = false,
                                     shape = com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(index),
                                     onClick = {
+                                        viewModel.setActiveAlbumForOverlay(album.id, context)
                                         viewModel.showMediaOverlay(
-                                            mediaType = "album",
+                                            mediaType = "albums_preview",
                                             albumId = album.id,
                                             selectedIndex = index,
-                                            selectedItemId = mediaItem.id
+                                            selectedItemId = mediaItem.id,
+                                            selectedItem = mediaItem,
+                                            heroItemIds = previewHeroIds
                                         )
                                     },
                                     badgeType = badgeType,
                                     badgeEnabled = badgeEnabled,
                                     thumbnailQuality = thumbnailQuality,
+                                    sharedElementKey = heroKey,
+                                    isSharedElementVisible = heroLaunchState?.isSharedElementVisible(mediaItem.id) ?: true,
+                                    isHiddenForOverlay = heroLaunchState?.isHiddenForOverlay(mediaItem.id) ?: false,
+                                    isDurationPillHidden = heroLaunchState?.isHeroPillHidden(mediaItem.id) ?: false,
+                                    elevateDurationPillInOverlay = heroLaunchState?.elevateHeroPillInOverlay(mediaItem.id) ?: false,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1037,7 +1075,17 @@ fun AlbumPreviewCard(
                             val index = relIndex + 3
                             val isSixthImage = index == 5
                             val remainingCount = album.itemCount - 5
-                            
+                            val isMaskedMoreTile = isSixthImage && remainingCount > 0
+                            val heroKey = if (!isMaskedMoreTile && heroLaunchState?.attachSharedHero(mediaItem.id) == true) {
+                                com.prantiux.pixelgallery.ui.utils.gridHeroSharedKey(
+                                    mediaType = "albums_preview",
+                                    albumId = album.id,
+                                    itemId = mediaItem.id
+                                )
+                            } else {
+                                null
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1049,20 +1097,28 @@ fun AlbumPreviewCard(
                                     isSelectionMode = false,
                                     shape = com.prantiux.pixelgallery.ui.utils.getAlbumPreviewCornerShape(index),
                                     onClick = {
-                                        if (isSixthImage && remainingCount > 0) {
+                                        if (isMaskedMoreTile) {
                                             onViewAllClick()
                                         } else {
+                                            viewModel.setActiveAlbumForOverlay(album.id, context)
                                             viewModel.showMediaOverlay(
-                                                mediaType = "album",
+                                                mediaType = "albums_preview",
                                                 albumId = album.id,
                                                 selectedIndex = index,
-                                                selectedItemId = mediaItem.id
+                                                selectedItemId = mediaItem.id,
+                                                selectedItem = mediaItem,
+                                                heroItemIds = previewHeroIds
                                             )
                                         }
                                     },
-                                    badgeType = if (isSixthImage && remainingCount > 0) "None" else badgeType,
-                                    badgeEnabled = if (isSixthImage && remainingCount > 0) true else badgeEnabled,
+                                    badgeType = if (isMaskedMoreTile) "None" else badgeType,
+                                    badgeEnabled = if (isMaskedMoreTile) true else badgeEnabled,
                                     thumbnailQuality = thumbnailQuality,
+                                    sharedElementKey = heroKey,
+                                    isSharedElementVisible = if (isMaskedMoreTile) true else (heroLaunchState?.isSharedElementVisible(mediaItem.id) ?: true),
+                                    isHiddenForOverlay = if (isMaskedMoreTile) false else (heroLaunchState?.isHiddenForOverlay(mediaItem.id) ?: false),
+                                    isDurationPillHidden = if (isMaskedMoreTile) false else (heroLaunchState?.isHeroPillHidden(mediaItem.id) ?: false),
+                                    elevateDurationPillInOverlay = if (isMaskedMoreTile) false else (heroLaunchState?.elevateHeroPillInOverlay(mediaItem.id) ?: false),
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -2219,6 +2275,7 @@ private fun buildDisplayAlbums(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AlbumsSkeletalLoader(navBarHeight: androidx.compose.ui.unit.Dp) {
     LazyColumn(
@@ -2231,8 +2288,8 @@ private fun AlbumsSkeletalLoader(navBarHeight: androidx.compose.ui.unit.Dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 24.dp)
-                    .statusBarsPadding(),
+                    .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {

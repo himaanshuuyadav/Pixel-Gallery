@@ -38,6 +38,11 @@ fun gridHeroSharedKey(
     } else {
         null
     }
+    "albums_preview" -> if (albumId.isNotBlank()) {
+        "albums_preview_${albumId}_grid_$itemId"
+    } else {
+        null
+    }
     "smartalbum" -> if (albumId.isNotBlank()) {
         "smartalbum_${albumId}_grid_$itemId"
     } else {
@@ -45,21 +50,35 @@ fun gridHeroSharedKey(
     }
     "favorites" -> "favorites_grid_$itemId"
     "search" -> "search_${searchQuery.orEmpty()}_${searchFilter.orEmpty()}_grid_$itemId"
+    "trash" -> "trash_grid_$itemId"
+    "secure" -> "secure_grid_$itemId"
     else -> null
 }
 
 /**
  * Returns true if the current overlay uses grid-to-overlay hero shared element transitions.
  */
-fun isGridHeroOverlay(overlayState: MediaViewModel.MediaOverlayState): Boolean =
-    when (overlayState.mediaType) {
+fun isGridHeroOverlay(overlayState: MediaViewModel.MediaOverlayState): Boolean {
+    if (overlayState.suppressHeroClose) return false
+    val allowedHeroIds = overlayState.heroItemIds
+    if (allowedHeroIds != null &&
+        overlayState.selectedItemId != null &&
+        overlayState.selectedItemId !in allowedHeroIds
+    ) {
+        return false
+    }
+    return when (overlayState.mediaType) {
         "photos" -> true
         "album" -> overlayState.albumId.isNotBlank() && overlayState.albumId != "all"
+        "albums_preview" -> overlayState.albumId.isNotBlank()
         "smartalbum" -> overlayState.albumId.isNotBlank()
         "favorites" -> true
         "search" -> true
+        "trash" -> true
+        "secure" -> true
         else -> false
     }
+}
 
 @Stable
 class GridHeroLaunchState(
@@ -281,7 +300,8 @@ fun ListGridOverlayScrollSyncEffect(
     gridState: LazyGridState,
     headerItemCount: Int = 0,
     topClearancePx: Int,
-    bottomClearancePx: Int
+    bottomClearancePx: Int,
+    getLayoutIndexForItemId: ((Long) -> Int?)? = null
 ) {
     val overlayTargetId = if (isMatchingOverlay) overlayState.selectedItemId else null
     val overlayTargetMediaIndex = if (isMatchingOverlay) overlayState.selectedIndex else -1
@@ -296,20 +316,28 @@ fun ListGridOverlayScrollSyncEffect(
     ) {
         val targetId = overlayTargetId ?: return@LaunchedEffect
         if (items.isEmpty()) return@LaunchedEffect
-        val mediaIndex = if (overlayTargetMediaIndex in items.indices && items[overlayTargetMediaIndex].id == targetId) {
-            overlayTargetMediaIndex
+        val targetLayoutIndex = if (getLayoutIndexForItemId != null) {
+            getLayoutIndexForItemId(targetId)
         } else {
-            items.indexOfFirst { it.id == targetId }
-        }
-        if (mediaIndex < 0) return@LaunchedEffect
+            val mediaIndex = if (overlayTargetMediaIndex in items.indices && items[overlayTargetMediaIndex].id == targetId) {
+                overlayTargetMediaIndex
+            } else {
+                items.indexOfFirst { it.id == targetId }
+            }
+            if (mediaIndex >= 0) headerItemCount + mediaIndex else null
+        } ?: return@LaunchedEffect
 
         scrollGridItemIntoViewIfNeeded(
             gridState = gridState,
-            targetLayoutIndex = headerItemCount + mediaIndex,
+            targetLayoutIndex = targetLayoutIndex,
             topClearancePx = topClearancePx,
             bottomClearancePx = bottomClearancePx,
             isMediaLayoutIndex = { layoutIndex ->
-                (layoutIndex - headerItemCount) in items.indices
+                if (getLayoutIndexForItemId != null) {
+                    layoutIndex >= headerItemCount
+                } else {
+                    (layoutIndex - headerItemCount) in items.indices
+                }
             }
         )
     }

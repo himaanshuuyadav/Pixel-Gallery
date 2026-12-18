@@ -67,7 +67,7 @@ fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SecureFolderScreen(
     viewModel: MediaViewModel,
@@ -115,6 +115,7 @@ fun SecureFolderScreen(
             context.imageLoader.memoryCache?.let { memCache ->
                 memCache.keys.filter { it.key.startsWith("secure_") }.forEach { memCache.remove(it) }
             }
+            com.prantiux.pixelgallery.ui.components.SecureThumbnailMemoryKeyRegistry.clear()
             viewModel.exitSelectionMode()
             if (viewModel.overlayState.value.mediaType == "secure") {
                 viewModel.hideMediaOverlay()
@@ -202,7 +203,7 @@ fun SecureFolderScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 72.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
+                    .padding(top = 72.dp + WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()),
                 contentAlignment = Alignment.Center
             ) {
                 if (useCustomPin == null) {
@@ -414,6 +415,7 @@ fun SecureFolderScreen(
 }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SecureFolderGrid(
     viewModel: MediaViewModel,
@@ -442,8 +444,28 @@ private fun SecureFolderGrid(
     val badgeEnabled by settingsDataStore.showBadgeFlow.collectAsState(initial = true)
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val autoPlayGridVideos by settingsDataStore.autoPlayGridVideosFlow.collectAsState(initial = false)
-    
+    val overlayState by viewModel.overlayState.collectAsState()
+    val isMatchingSecureOverlay = overlayState.isVisible && overlayState.mediaType == "secure"
+    val heroLaunchState = com.prantiux.pixelgallery.ui.utils.rememberGridHeroLaunchState(
+        overlayState = overlayState,
+        isMatchingOverlay = isMatchingSecureOverlay,
+        logTag = "SecureTransition"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val statusBarsIgnoringTopDp = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toDp() }
+    val scrollTopClearancePx = with(density) { (statusBarsIgnoringTopDp + 88.dp).toPx().toInt() }
+    val scrollBottomClearancePx = with(density) { effectiveSelectionPadding.toPx().toInt() }
+
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    com.prantiux.pixelgallery.ui.utils.ListGridOverlayScrollSyncEffect(
+        isMatchingOverlay = isMatchingSecureOverlay,
+        overlayState = overlayState,
+        items = secureItems,
+        gridState = gridState,
+        headerItemCount = 1,
+        topClearancePx = scrollTopClearancePx,
+        bottomClearancePx = scrollBottomClearancePx
+    )
     
     val autoPlayState = com.prantiux.pixelgallery.ui.utils.rememberAutoPlayVideoState(
         gridState = gridState,
@@ -534,7 +556,8 @@ private fun SecureFolderGrid(
                         badgeEnabled = badgeEnabled,
                         thumbnailQuality = thumbnailQuality,
                         isPlaying = (autoPlayState.playingMediaId == item.id),
-                        onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(item.id) }
+                        onVideoPlaybackComplete = { autoPlayState.onPlaybackComplete(item.id) },
+                        heroLaunchState = heroLaunchState
                     )
                 }
             }

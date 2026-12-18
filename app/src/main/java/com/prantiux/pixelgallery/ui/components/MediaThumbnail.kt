@@ -78,6 +78,29 @@ object ThumbnailMemoryKeyRegistry {
     fun get(itemId: Long): String? = synchronized(keys) { keys.get(itemId) }
 }
 
+/**
+ * Isolated in-session memory-cache key registry strictly for unlocked Secure Folder items.
+ * Cleared on vault lock/exit and never mixed with normal media cache keys or disk cache.
+ */
+object SecureThumbnailMemoryKeyRegistry {
+    private val keys = LruCache<Long, String>(256)
+
+    fun put(itemId: Long, cacheKey: String) {
+        if (!cacheKey.startsWith("secure_")) return
+        synchronized(keys) {
+            keys.put(itemId, cacheKey)
+        }
+    }
+
+    fun get(itemId: Long): String? = synchronized(keys) { keys.get(itemId) }
+
+    fun clear() {
+        synchronized(keys) {
+            keys.evictAll()
+        }
+    }
+}
+
 private val PillShape50 = RoundedCornerShape(50)
 private val DurationIconPillShape = RoundedCornerShape(
     topStartPercent = 50,
@@ -222,6 +245,7 @@ fun MediaThumbnail(
             .size(Size(bucketPx, bucketPx))
             .apply {
                 if (isSecure) {
+                    SecureThumbnailMemoryKeyRegistry.put(item.id, cacheKey)
                     memoryCachePolicy(CachePolicy.ENABLED)
                     memoryCacheKey(cacheKey)
                     diskCachePolicy(CachePolicy.DISABLED)

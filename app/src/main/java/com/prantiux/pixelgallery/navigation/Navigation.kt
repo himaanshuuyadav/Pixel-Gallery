@@ -1602,7 +1602,9 @@ fun AppNavigation(
             }
             if (isOverlayVisible) {
                 val overlayContext = androidx.compose.ui.platform.LocalContext.current
-                val isAlbumOverlay = overlayState.mediaType == "album" || overlayState.mediaType == "smartalbum"
+                val isAlbumOverlay = overlayState.mediaType == "album" ||
+                    overlayState.mediaType == "albums_preview" ||
+                    overlayState.mediaType == "smartalbum"
                 val activePreloadedAlbumId by viewModel.activeAlbumOverlayId.collectAsState()
                 val hasPreloadedAlbum = isAlbumOverlay && activePreloadedAlbumId == overlayState.albumId
                 val isSmartAlbumOverlay = isAlbumOverlay && SmartAlbumGenerator.isSmartAlbum(overlayState.albumId)
@@ -1708,6 +1710,7 @@ fun AppNavigation(
                 val usingFallback = resolvedList.isEmpty() &&
                     (overlayState.mediaType == "photos" ||
                         overlayState.mediaType == "album" ||
+                        overlayState.mediaType == "albums_preview" ||
                         overlayState.mediaType == "smartalbum" ||
                         overlayState.mediaType == "search" ||
                         overlayState.mediaType == "favorites") &&
@@ -2172,7 +2175,7 @@ fun AppNavigation(
                         videoPositionDataStore = videoPositionDataStore,
                         onDismiss = {
                             val wasExternal = overlayState.mediaType == "external"
-                            viewModel.hideMediaOverlay()
+                            viewModel.hideMediaOverlay(suppressHeroClose = viewModel.overlayState.value.suppressHeroClose)
                             if (wasExternal) {
                                 onExternalViewDismissed()
                             }
