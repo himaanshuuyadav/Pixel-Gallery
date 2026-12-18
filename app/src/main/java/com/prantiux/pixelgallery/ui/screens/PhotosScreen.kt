@@ -723,6 +723,8 @@ fun PhotosContent(
                                             sharedElementKey = if (attachSharedHero) gridHeroSharedKey("photos", "all", mediaItem.id) else null,
                                             isSharedElementVisible = heroLaunchState.isSharedElementVisible(mediaItem.id),
                                             isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(mediaItem.id),
+                                            isDurationPillHidden = heroLaunchState.isHeroPillHidden(mediaItem.id),
+                                            elevateDurationPillInOverlay = heroLaunchState.elevateHeroPillInOverlay(mediaItem.id),
                                             isPlaying = (playingMediaId == mediaItem.id),
                                             onVideoPlaybackComplete = {
                                                 autoPlayState.onPlaybackComplete(mediaItem.id)

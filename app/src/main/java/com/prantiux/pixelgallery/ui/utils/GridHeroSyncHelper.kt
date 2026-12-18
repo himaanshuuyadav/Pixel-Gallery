@@ -77,6 +77,12 @@ class GridHeroLaunchState(
 
     fun isHiddenForOverlay(itemId: Long): Boolean =
         isCurrentOverlayItem(itemId) && !keepGridHeroForOpen(itemId)
+
+    fun isHeroPillHidden(itemId: Long): Boolean =
+        isCurrentOverlayItem(itemId)
+
+    fun elevateHeroPillInOverlay(itemId: Long): Boolean =
+        keepGridHeroForOpen(itemId) || (!isMatchingOverlay && closingItemId == itemId)
 }
 
 /**

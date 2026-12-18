@@ -468,6 +468,8 @@ fun AlbumDetailScreen(
                                         sharedElementKey = if (attachSharedHero) gridHeroSharedKey("album", albumId, mediaItem.id) else null,
                                         isSharedElementVisible = heroLaunchState.isSharedElementVisible(mediaItem.id),
                                         isHiddenForOverlay = heroLaunchState.isHiddenForOverlay(mediaItem.id),
+                                        isDurationPillHidden = heroLaunchState.isHeroPillHidden(mediaItem.id),
+                                        elevateDurationPillInOverlay = heroLaunchState.elevateHeroPillInOverlay(mediaItem.id),
                                         isPlaying = (autoPlayState.playingMediaId == mediaItem.id),
                                         onVideoPlaybackComplete = {
                                             autoPlayState.onPlaybackComplete(mediaItem.id)

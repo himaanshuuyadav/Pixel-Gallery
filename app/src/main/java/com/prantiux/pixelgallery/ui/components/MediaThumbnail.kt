@@ -5,6 +5,7 @@ package com.prantiux.pixelgallery.ui.components
 import android.util.LruCache
 import android.view.TextureView
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -33,6 +34,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,7 +129,9 @@ fun MediaThumbnail(
     thumbnailSizeDp: Dp? = null,
     sharedElementKey: String? = null,
     isSharedElementVisible: Boolean = true,
-    isHiddenForOverlay: Boolean = false
+    isHiddenForOverlay: Boolean = false,
+    isDurationPillHidden: Boolean = false,
+    elevateDurationPillInOverlay: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -331,6 +335,38 @@ fun MediaThumbnail(
         val badgeInset = if (isSelected) overlayPadding + 6.dp else overlayPadding
 
         if (item.isVideo && badgeEnabled) {
+            val durationPillAlpha by animateFloatAsState(
+                targetValue = if (isDurationPillHidden) 0f else 1f,
+                animationSpec = if (isDurationPillHidden) {
+                    tween(
+                        durationMillis = 150,
+                        delayMillis = 0,
+                        easing = FastOutLinearInEasing
+                    )
+                } else {
+                    tween(
+                        durationMillis = 130,
+                        delayMillis = 150,
+                        easing = FastOutSlowInEasing
+                    )
+                },
+                label = "videoDurationPillAlpha"
+            )
+            val latestElevatePill by rememberUpdatedState(elevateDurationPillInOverlay)
+            val latestPillAlpha by rememberUpdatedState(durationPillAlpha)
+            val pillOverlayModifier = if (sharedScope != null) {
+                val renderInOverlay = remember(sharedScope) {
+                    { latestElevatePill && (latestPillAlpha > 0.001f || sharedScope.isTransitionActive) }
+                }
+                with(sharedScope) {
+                    Modifier.renderInSharedTransitionScopeOverlay(
+                        zIndexInOverlay = 2f,
+                        renderInOverlay = renderInOverlay
+                    )
+                }
+            } else {
+                Modifier
+            }
             VideoDurationPill(
                 duration = item.duration,
                 badgeType = badgeType,
@@ -338,6 +374,8 @@ fun MediaThumbnail(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(badgeInset)
+                    .then(pillOverlayModifier)
+                    .graphicsLayer { alpha = durationPillAlpha }
             )
         }
 
