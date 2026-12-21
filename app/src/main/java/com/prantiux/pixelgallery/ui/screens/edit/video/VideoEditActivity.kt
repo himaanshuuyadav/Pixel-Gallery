@@ -91,7 +91,9 @@ class VideoEditActivity : ComponentActivity() {
                                 completeAndFinish("save_copy", savedUri, savedId)
                             },
                             onError = { error ->
-                                Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                                runOnUiThread {
+                                    Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                                }
                             }
                         )
                     },
@@ -100,7 +102,9 @@ class VideoEditActivity : ComponentActivity() {
                             completeAndFinish("replace", savedUri, savedId)
                         }
                         val onError: (String) -> Unit = { error ->
-                            Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                            runOnUiThread {
+                                Toast.makeText(this, error, Toast.LENGTH_LONG).show()
+                            }
                         }
                         pendingReplaceSuccess = onSuccess
                         pendingReplaceError = onError

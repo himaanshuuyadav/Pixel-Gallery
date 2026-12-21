@@ -167,7 +167,6 @@ fun PhotosContent(
     val scrollbarVisible by viewModel.scrollbarVisible.collectAsState()
     val scrollbarMonth by viewModel.scrollbarMonth.collectAsState()
     val gridType by viewModel.gridType.collectAsState()
-    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
     val pinchGestureEnabled by viewModel.pinchGestureEnabled.collectAsState()
     val cornerType by settingsDataStore.cornerTypeFlow.collectAsState(initial = "Rounded")
     val badgeType by settingsDataStore.badgeTypeFlow.collectAsState(initial = "Duration with icon")
@@ -211,9 +210,8 @@ fun PhotosContent(
         previousIsLoading = isLoading
     }
     
-    // Show loading when refreshing/syncing/initializing selection AND grid is empty
-    val awaitingInitialSelection = selectedAlbums == null && pagedMedia.itemCount == 0
-    val showLoading = (isLoading || awaitingInitialSelection || pagedMedia.loadState.refresh is androidx.paging.LoadState.Loading) && pagedMedia.itemCount == 0
+    // Show loading when refreshing/syncing AND grid is empty
+    val showLoading = (isLoading || pagedMedia.loadState.refresh is androidx.paging.LoadState.Loading) && pagedMedia.itemCount == 0
     
     // Create index map for O(1) lookups instead of O(n) indexOf()
     // Note: With paging, a simple map is not sufficient without full list observation,

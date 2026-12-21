@@ -469,6 +469,28 @@ private class VideoGradeShaderProgram(
                 GlUtil.getNormalizedCoordinateBounds(),
                 GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE
             )
+            val isIdentity = abs(params.brightness) <= 0.004f &&
+                abs(params.exposure) <= 0.004f &&
+                abs(params.contrast) <= 0.004f &&
+                abs(params.saturation) <= 0.004f &&
+                abs(params.warmth) <= 0.004f &&
+                abs(params.tint) <= 0.004f &&
+                abs(params.highlights) <= 0.004f &&
+                abs(params.shadows) <= 0.004f &&
+                params.sharpness <= 0.005f &&
+                params.vignette <= 0.005f &&
+                params.blur <= 0.005f &&
+                params.grain <= 0.005f &&
+                params.glitch <= 0.005f &&
+                params.grayscale <= 0.004f &&
+                !params.fadeInOut
+            glProgram.setFloatUniform("uIsIdentity", if (isIdentity) 1f else 0f)
+            if (isIdentity) {
+                glProgram.bindAttributesAndUniforms()
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                return
+            }
+
             glProgram.setFloatUniform("uBrightness", params.brightness)
             glProgram.setFloatUniform("uExposure", params.exposure)
             glProgram.setFloatUniform("uContrast", 1f + params.contrast)
@@ -547,6 +569,7 @@ private class VideoGradeShaderProgram(
             uniform float uFadeFactor;
             uniform float uTimeSec;
             uniform vec2 uTexelSize;
+            uniform float uIsIdentity;
 
             float randNoise(vec2 co) {
                 return fract(sin(dot(co.xy, vec2(12.9898, 78.233))) * 43758.5453);
@@ -554,6 +577,10 @@ private class VideoGradeShaderProgram(
 
             void main() {
                 vec2 uv = vTexSamplingCoord;
+                if (uIsIdentity > 0.5) {
+                    gl_FragColor = texture2D(uTexSampler, uv);
+                    return;
+                }
 
                 vec4 baseSample;
                 if (uGlitch > 0.005) {

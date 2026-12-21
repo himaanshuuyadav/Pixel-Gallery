@@ -149,7 +149,7 @@ internal fun BoxScope.OverlayMediaPager(
                 enabled = !state.isZoomed && !state.showDeleteConfirmation && (!isDetailsOpen || isDraggingSheetFromPager) && !state.isVideoFullscreen,
                 onDragStart = {
                     val activeEpoch = ++state.sheetDragEpoch
-                    isDraggingSheetFromPager = !isDetailsOpen
+                    isDraggingSheetFromPager = isDetailsOpen
                     scope.launch {
                         if (activeEpoch == state.sheetDragEpoch) {
                             state.detailsPanelProgress.stop()

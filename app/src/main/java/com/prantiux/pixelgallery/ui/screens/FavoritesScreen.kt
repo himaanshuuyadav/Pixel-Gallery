@@ -57,7 +57,7 @@ fun FavoritesScreen(
     val allAlbums by viewModel.allAlbumsFlow.collectAsState()
     val favoriteAlbumIds by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbumIds by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
-    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val excludedFromPhotos by viewModel.excludedFromPhotos.collectAsState()
     val favoriteAlbums = remember(allAlbums, favoriteAlbumIds, hiddenAlbumIds) {
         allAlbums.filter { it.id in favoriteAlbumIds && it.id !in hiddenAlbumIds }
     }
@@ -298,7 +298,7 @@ fun FavoritesScreen(
                 onDismiss = { albumActionsSheet = null },
                 isFavorite = album.id in favoriteAlbumIds,
                 isHidden = album.id in hiddenAlbumIds,
-                isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                isShownInPhotosTab = album.id !in excludedFromPhotos,
                 onAddToFavourite = {
                     viewModel.toggleFavoriteAlbum(album.id)
                 },

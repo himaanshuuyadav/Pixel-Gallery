@@ -29,6 +29,8 @@ class SettingsDataStore(private val context: Context) {
         private val GRID_TYPE_KEY = stringPreferencesKey("grid_type")
         private val SELECTED_ALBUMS_KEY = stringSetPreferencesKey("selected_albums")
         private val SELECTED_ALBUMS_INITIALIZED_KEY = booleanPreferencesKey("selected_albums_initialized")
+        private val EXCLUDED_FROM_PHOTOS_KEY = stringSetPreferencesKey("excluded_from_photos_albums")
+        private val EXCLUDED_FROM_PHOTOS_MIGRATED_KEY = booleanPreferencesKey("excluded_from_photos_migrated")
         private val PINCH_GESTURE_ENABLED_KEY = booleanPreferencesKey("pinch_gesture_enabled")
         private val STICKY_DATE_HEADERS_KEY = booleanPreferencesKey("sticky_date_headers")
         private val AUTO_PLAY_GRID_VIDEOS_KEY = booleanPreferencesKey("auto_play_grid_videos")
@@ -123,6 +125,24 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { preferences ->
             preferences[SELECTED_ALBUMS_KEY] = albumIds
             preferences[SELECTED_ALBUMS_INITIALIZED_KEY] = true
+        }
+    }
+
+    /**
+     * Albums explicitly excluded from the main Photos tab (exclude-list so new folders default ON)
+     */
+    val excludedFromPhotosFlow: Flow<Set<String>> = preferenceFlow { preferences ->
+        preferences[EXCLUDED_FROM_PHOTOS_KEY] ?: emptySet()
+    }
+
+    val excludedFromPhotosMigratedFlow: Flow<Boolean> = preferenceFlow { preferences ->
+        preferences[EXCLUDED_FROM_PHOTOS_MIGRATED_KEY] ?: false
+    }
+
+    suspend fun saveExcludedFromPhotos(excludedIds: Set<String>) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[EXCLUDED_FROM_PHOTOS_KEY] = excludedIds
+            preferences[EXCLUDED_FROM_PHOTOS_MIGRATED_KEY] = true
         }
     }
     

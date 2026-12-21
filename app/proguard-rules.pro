@@ -53,8 +53,12 @@
 # Coil
 -dontwarn coil.**
 
-# Media3 / ExoPlayer
+# Media3 / ExoPlayer / Transformer / Video Effects
 -dontwarn androidx.media3.**
+-keep class androidx.media3.transformer.** { *; }
+-keep class androidx.media3.effect.** { *; }
+-keep class com.prantiux.pixelgallery.ui.screens.edit.video.GainAndFadeAudioProcessor { *; }
+-keep class com.prantiux.pixelgallery.ui.screens.edit.video.VideoEffectsPipeline { *; }
 
 # ML Kit
 -dontwarn com.google.mlkit.**

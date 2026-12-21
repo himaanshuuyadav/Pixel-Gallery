@@ -143,7 +143,7 @@ fun SearchScreen(
     val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
     val allAlbums by viewModel.allAlbumsFlow.collectAsState()
-    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val excludedFromPhotos by viewModel.excludedFromPhotos.collectAsState()
     val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
     
     // SearchBar active state
@@ -1184,7 +1184,7 @@ fun SearchScreen(
                     onDismiss = { albumActionsSheet = null },
                     isFavorite = album.id in favoriteAlbums,
                     isHidden = album.id in hiddenAlbums,
-                    isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                    isShownInPhotosTab = album.id !in excludedFromPhotos,
                     onAddToFavourite = {
                         viewModel.toggleFavoriteAlbum(album.id)
                     },

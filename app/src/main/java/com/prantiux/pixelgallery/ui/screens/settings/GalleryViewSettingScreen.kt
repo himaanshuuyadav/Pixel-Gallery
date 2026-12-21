@@ -44,8 +44,7 @@ fun GalleryViewSettingScreen(
             .filterNot { it.id in hiddenAlbumIds }
     }
     
-    var selectedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var isInitialized by remember { mutableStateOf(false) }
+    val excludedFromPhotos by settingsDataStore.excludedFromPhotosFlow.collectAsState(initial = emptySet())
     val scope = rememberCoroutineScope()
     
     // Categorize albums into system and user-created
@@ -72,26 +71,7 @@ fun GalleryViewSettingScreen(
         }
     }
     
-    // Load saved selections and initialize defaults only if never configured
-    LaunchedEffect(albums) {
-        if (albums.isNotEmpty()) {
-            combine(
-                settingsDataStore.selectedAlbumsFlow,
-                settingsDataStore.selectedAlbumsInitializedFlow
-            ) { saved, initialized ->
-                saved to initialized
-            }.collect { (saved, initialized) ->
-                if (!initialized && saved.isEmpty() && !isInitialized) {
-                    val allIds = albums.map { it.id }.toSet()
-                    selectedAlbums = allIds
-                    settingsDataStore.saveSelectedAlbums(allIds)
-                } else {
-                    selectedAlbums = saved
-                }
-                isInitialized = true
-            }
-        }
-    }
+    // New folders are automatically ON because we store an exclude-list (not an allowlist)
     
     SubPageScaffold(
         title = "Photos view",
@@ -143,17 +123,16 @@ fun GalleryViewSettingScreen(
                     
                     AlbumCheckboxCard(
                         album = album,
-                        isChecked = selectedAlbums.contains(album.id),
+                        isChecked = album.id !in excludedFromPhotos,
                         position = position,
                         onCheckedChange = { checked ->
-                            selectedAlbums = if (checked) {
-                                selectedAlbums + album.id
+                            val updated = if (checked) {
+                                excludedFromPhotos - album.id
                             } else {
-                                selectedAlbums - album.id
+                                excludedFromPhotos + album.id
                             }
-                            // Save immediately on change
                             scope.launch {
-                                settingsDataStore.saveSelectedAlbums(selectedAlbums)
+                                settingsDataStore.saveExcludedFromPhotos(updated)
                             }
                         }
                     )
@@ -184,17 +163,16 @@ fun GalleryViewSettingScreen(
                     
                     AlbumCheckboxCard(
                         album = album,
-                        isChecked = selectedAlbums.contains(album.id),
+                        isChecked = album.id !in excludedFromPhotos,
                         position = position,
                         onCheckedChange = { checked ->
-                            selectedAlbums = if (checked) {
-                                selectedAlbums + album.id
+                            val updated = if (checked) {
+                                excludedFromPhotos - album.id
                             } else {
-                                selectedAlbums - album.id
+                                excludedFromPhotos + album.id
                             }
-                            // Save immediately on change
                             scope.launch {
-                                settingsDataStore.saveSelectedAlbums(selectedAlbums)
+                                settingsDataStore.saveExcludedFromPhotos(updated)
                             }
                         }
                     )

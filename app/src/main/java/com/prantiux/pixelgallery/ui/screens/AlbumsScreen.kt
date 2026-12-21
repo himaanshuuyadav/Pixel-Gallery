@@ -136,7 +136,7 @@ fun AlbumsScreen(
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
-    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val excludedFromPhotos by viewModel.excludedFromPhotos.collectAsState()
     val exitingIds by viewModel.pendingVisibilityExitIds.collectAsState()
     var localAlbumOrderMode by remember { mutableStateOf<String?>(null) }
     var localMainAlbumOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -343,7 +343,7 @@ fun AlbumsScreen(
                     onDismiss = { albumActionsSheet = null },
                     isFavorite = album.id in favoriteAlbums,
                     isHidden = album.id in hiddenAlbums,
-                    isShownInPhotosTab = selectedAlbums?.let { album.id in it } ?: true,
+                    isShownInPhotosTab = album.id !in excludedFromPhotos,
                     onAddToFavourite = {
                         viewModel.toggleFavoriteAlbum(album.id)
                     },

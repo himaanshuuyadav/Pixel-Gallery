@@ -104,7 +104,7 @@ fun AlbumDetailScreen(
     val thumbnailQuality by settingsDataStore.thumbnailQualityFlow.collectAsState(initial = "Automatic")
     val favoriteAlbums by settingsDataStore.favoriteAlbumsFlow.collectAsState(initial = emptySet())
     val hiddenAlbums by settingsDataStore.hiddenAlbumsFlow.collectAsState(initial = emptySet())
-    val selectedAlbums by viewModel.selectedAlbums.collectAsState()
+    val excludedFromPhotos by viewModel.excludedFromPhotos.collectAsState()
     val navBarStyle by settingsDataStore.navBarStyleFlow.collectAsState(
         initial = com.prantiux.pixelgallery.data.NavBarStyle.EXPRESSIVE_FLOATING
     )
@@ -572,7 +572,7 @@ fun AlbumDetailScreen(
             onDismiss = { albumActionsSheet = null },
             isFavorite = selectedAlbum.id in favoriteAlbums,
             isHidden = selectedAlbum.id in hiddenAlbums,
-            isShownInPhotosTab = selectedAlbums?.let { selectedAlbum.id in it } ?: true,
+            isShownInPhotosTab = selectedAlbum.id !in excludedFromPhotos,
             onAddToFavourite = { viewModel.toggleFavoriteAlbum(selectedAlbum.id) },
             onHideAlbum = {
                 viewModel.hideAlbum(selectedAlbum.id, selectedAlbum.name, animateCardExit = false)

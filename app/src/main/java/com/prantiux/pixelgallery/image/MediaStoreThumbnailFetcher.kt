@@ -41,20 +41,35 @@ class MediaStoreThumbnailFetcher(
                 }
                 try {
                     val bmp = if (!data.isVideo) {
-                        // Decode the primary image stream via ImageDecoder rather than
-                        // ContentResolver.loadThumbnail(), because MediaProvider frequently returns
-                        // the embedded EXIF IFD1 thumbnail (which Pixel Camera writes mirrored for
-                        // selfies with Orientation=1) and omits flip transforms (orientations 2/4/5/7).
-                        try {
-                            if (cancellationSignal.isCanceled) throw java.util.concurrent.CancellationException()
-                            decodePrimaryImageThumbnail(width, height)
-                        } catch (decodeErr: Exception) {
-                            if (cancellationSignal.isCanceled) throw decodeErr
-                            context.contentResolver.loadThumbnail(
-                                data.uri,
-                                Size(width, height),
-                                cancellationSignal
-                            )
+                        val needsPrimaryDecode = runCatching {
+                            needsPrimaryDecodeForOrientation(data.uri)
+                        }.getOrDefault(false)
+                        if (needsPrimaryDecode) {
+                            // Front-camera selfies / flipped EXIF orientations (2/4/5/7):
+                            // MediaProvider often serves mirrored embedded IFD1 thumbs.
+                            try {
+                                if (cancellationSignal.isCanceled) throw java.util.concurrent.CancellationException()
+                                decodePrimaryImageThumbnail(width, height)
+                            } catch (decodeErr: Exception) {
+                                if (cancellationSignal.isCanceled) throw decodeErr
+                                context.contentResolver.loadThumbnail(
+                                    data.uri,
+                                    Size(width, height),
+                                    cancellationSignal
+                                )
+                            }
+                        } else {
+                            // Fast path: MediaProvider pre-cached micro-thumbnail (10x faster on cold load)
+                            try {
+                                context.contentResolver.loadThumbnail(
+                                    data.uri,
+                                    Size(width, height),
+                                    cancellationSignal
+                                )
+                            } catch (loadErr: Exception) {
+                                if (cancellationSignal.isCanceled) throw loadErr
+                                decodePrimaryImageThumbnail(width, height)
+                            }
                         }
                     } else {
                         context.contentResolver.loadThumbnail(
@@ -81,6 +96,27 @@ class MediaStoreThumbnailFetcher(
                 dataSource = DataSource.DISK
             )
         }
+    }
+
+    private fun needsPrimaryDecodeForOrientation(uri: Uri): Boolean {
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            val exif = androidx.exifinterface.media.ExifInterface(stream)
+            val orientation = exif.getAttributeInt(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL
+            )
+            if (orientation == androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL ||
+                orientation == androidx.exifinterface.media.ExifInterface.ORIENTATION_FLIP_VERTICAL ||
+                orientation == androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSVERSE
+            ) {
+                return@use true
+            }
+            // Pixel Camera writes front-camera selfies with Orientation=1 and a mirrored IFD1 thumbnail
+            val make = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE).orEmpty()
+            val lensModel = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_LENS_MODEL).orEmpty()
+            make.contains("Google", ignoreCase = true) && lensModel.contains("front", ignoreCase = true)
+        } ?: false
     }
 
     private fun decodePrimaryImageThumbnail(width: Int, height: Int): android.graphics.Bitmap {

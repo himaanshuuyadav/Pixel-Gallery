@@ -320,9 +320,13 @@ class MediaViewModel : ViewModel() {
     private val _gridType = MutableStateFlow(GridType.DAY_4)
     val gridType: StateFlow<GridType> = _gridType.asStateFlow()
     
-    // Selected albums for gallery view
+    // Selected albums for gallery view (legacy allowlist — kept null when exclude-list mode is active)
     private val _selectedAlbums = MutableStateFlow<Set<String>?>(null)
     val selectedAlbums: StateFlow<Set<String>?> = _selectedAlbums.asStateFlow()
+
+    // Albums explicitly excluded from the main Photos tab (exclude-list so new folders default ON)
+    private val _excludedFromPhotos = MutableStateFlow<Set<String>>(emptySet())
+    val excludedFromPhotos: StateFlow<Set<String>> = _excludedFromPhotos.asStateFlow()
 
     // Hidden albums excluded from search and album views
     private val _hiddenAlbums = MutableStateFlow<Set<String>>(emptySet())
@@ -958,27 +962,27 @@ class MediaViewModel : ViewModel() {
                             }
                         }
                     }
-                .combine(_selectedAlbums) { mediaItems, selectedAlbums ->
-                    mediaItems to selectedAlbums
+                .combine(_excludedFromPhotos) { mediaItems, excludedFromPhotos ->
+                    mediaItems to excludedFromPhotos
                 }
-                .combine(_hiddenAlbums) { (mediaItems, selectedAlbums), hiddenAlbums ->
+                .combine(_hiddenAlbums) { (mediaItems, excludedFromPhotos), hiddenAlbums ->
                         withContext(Dispatchers.Default) {
                             if (BuildConfig.DEBUG) {
-                                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count before filter: ${mediaItems.size}")
-                                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Selected albums: ${selectedAlbums?.size ?: "null"} album(s)")
+                                android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count before filter: ${mediaItems.size}")
+                                android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Excluded albums: ${excludedFromPhotos.size} album(s)")
                             }
 
                             logPerfIfLarge("mediaFlow.albumFilter", mediaItems.size)
 
-                            val visibleSelected = if (selectedAlbums == null) null else selectedAlbums - hiddenAlbums
-                            val filtered = if (visibleSelected == null) {
-                                if (hiddenAlbums.isEmpty()) mediaItems else mediaItems.filter { it.bucketId !in hiddenAlbums }
+                            val excludedAll = excludedFromPhotos + hiddenAlbums
+                            val filtered = if (excludedAll.isEmpty()) {
+                                mediaItems
                             } else {
-                                mediaItems.filter { it.bucketId in visibleSelected }
+                                mediaItems.filter { it.bucketId !in excludedAll }
                             }
 
                             if (BuildConfig.DEBUG) {
-                                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count after filter: ${filtered.size}")
+                                android.util.Log.d("PHOTOS_FILTER", "mediaFlow: Media count after filter: ${filtered.size}")
                             }
 
                             filtered.toList()
@@ -1050,12 +1054,12 @@ class MediaViewModel : ViewModel() {
                 flowOf(PagingData.empty())
             } else {
                 kotlinx.coroutines.flow.combine(
-                    _selectedAlbums,
+                    _excludedFromPhotos,
                     _hiddenAlbums,
                     _sortMode,
                     _gridType
-                ) { selected, hidden, sortMode, gridType ->
-                    PagedMediaState(true, selected, hidden, sortMode, gridType.isDay)
+                ) { excluded, hidden, sortMode, gridType ->
+                    PagedMediaState(true, null, excluded + hidden, sortMode, gridType.isDay)
                 }
                 .distinctUntilChanged()
                 .flatMapLatest { state ->
@@ -1201,14 +1205,8 @@ class MediaViewModel : ViewModel() {
      * Derives from allAlbumsFlow and filters by selectedAlbums.
      */
     val albumsFlow: StateFlow<List<Album>> = allAlbumsFlow
-        .combine(_selectedAlbums) { albums, selected ->
-            if (selected == null) {
-                albums
-            } else if (selected.isEmpty()) {
-                emptyList()
-            } else {
-                albums.filter { it.id in selected }
-            }
+        .combine(_excludedFromPhotos) { albums, excluded ->
+            if (excluded.isEmpty()) albums else albums.filterNot { it.id in excluded }
         }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
@@ -1905,16 +1903,14 @@ class MediaViewModel : ViewModel() {
 
                     val fullySelected = mutableSetOf<String>()
 
-                    val selectedAlbumsFilter = _selectedAlbums.value
-                    val hidden = _hiddenAlbums.value
+                    val excludedAll = _hiddenAlbums.value + _excludedFromPhotos.value
                     val selectedBucketSet = entities.mapNotNull { it.bucketId }.toSet()
 
                     for ((dayKey, items) in dayGroups) {
                         if (dayKey.isEmpty()) continue
                         val visibleInDay = database.mediaDao().getMediaByDateGroupDay(dayKey).count { row ->
-                            val isHidden = row.bucketId != null && row.bucketId in hidden
-                            val isSelectedAlbum = selectedAlbumsFilter == null || row.bucketId in selectedAlbumsFilter
-                            !isHidden && (isSelectedAlbum || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet))
+                            val isExcluded = row.bucketId != null && row.bucketId in excludedAll
+                            !isExcluded || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet)
                         }
                         if (visibleInDay > 0 && items.size >= visibleInDay) fullySelected.add(dayKey)
                     }
@@ -1922,9 +1918,8 @@ class MediaViewModel : ViewModel() {
                     for ((monthKey, items) in monthGroups) {
                         if (monthKey.isEmpty()) continue
                         val visibleInMonth = database.mediaDao().getMediaByDateGroupMonth(monthKey).count { row ->
-                            val isHidden = row.bucketId != null && row.bucketId in hidden
-                            val isSelectedAlbum = selectedAlbumsFilter == null || row.bucketId in selectedAlbumsFilter
-                            !isHidden && (isSelectedAlbum || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet))
+                            val isExcluded = row.bucketId != null && row.bucketId in excludedAll
+                            !isExcluded || (selectedBucketSet.size == 1 && row.bucketId in selectedBucketSet)
                         }
                         if (visibleInMonth > 0 && items.size >= visibleInMonth) fullySelected.add(monthKey)
                     }
@@ -1956,27 +1951,36 @@ class MediaViewModel : ViewModel() {
             }
         }
 
-        // Load selected albums from DataStore with first-run default selection
+        // Load excluded-from-Photos albums (exclude-list so any new folder is ON by default)
         viewModelScope.launch {
             try {
                 combine(
-                    settingsDataStore.selectedAlbumsFlow,
-                    settingsDataStore.selectedAlbumsInitializedFlow
-                ) { albums, initialized ->
-                    albums to initialized
-                }.collect { (albums, initialized) ->
-                    if (!initialized && albums.isEmpty()) {
-                        if (com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasMediaPermission(appContext)) {
-                            if (BuildConfig.DEBUG) {
-                                android.util.Log.d("PHOTOS_FILTER", "First run detected: No albums in DataStore")
+                    settingsDataStore.excludedFromPhotosFlow,
+                    settingsDataStore.excludedFromPhotosMigratedFlow
+                ) { excluded, migrated ->
+                    excluded to migrated
+                }.collect { (excluded, migrated) ->
+                    if (!migrated) {
+                        val legacyInitialized = settingsDataStore.selectedAlbumsInitializedFlow.first()
+                        if (legacyInitialized) {
+                            val allBuckets = withContext(Dispatchers.IO) {
+                                database.mediaDao().getAllBuckets().map { it.bucketId }.toSet()
                             }
-                            ensureDefaultSelectedAlbums()
+                            if (allBuckets.isNotEmpty()) {
+                                val legacySelected = settingsDataStore.selectedAlbumsFlow.first()
+                                val migratedExcluded = allBuckets - legacySelected
+                                _excludedFromPhotos.value = migratedExcluded
+                                _selectedAlbums.value = null
+                                settingsDataStore.saveExcludedFromPhotos(migratedExcluded)
+                            }
+                        } else {
+                            _excludedFromPhotos.value = emptySet()
+                            _selectedAlbums.value = null
+                            settingsDataStore.saveExcludedFromPhotos(emptySet())
                         }
                     } else {
-                        if (BuildConfig.DEBUG) {
-                            android.util.Log.d("PHOTOS_FILTER", "Selected albums changed: ${albums.size} album(s) (initialized=$initialized)")
-                        }
-                        _selectedAlbums.value = albums
+                        _excludedFromPhotos.value = excluded
+                        _selectedAlbums.value = null
                     }
                 }
             } catch (e: Exception) {
@@ -2363,13 +2367,9 @@ class MediaViewModel : ViewModel() {
     
     fun selectAllMedia() {
         viewModelScope.launch(Dispatchers.IO) {
-            val selected = _selectedAlbums.value
-            val hidden = _hiddenAlbums.value
-            val allIds = if (selected != null) {
-                val visibleSelected = (selected - hidden).toList()
-                if (visibleSelected.isEmpty()) emptyList() else database.mediaDao().getMediaIdsByBucketIds(visibleSelected)
-            } else if (hidden.isNotEmpty()) {
-                database.mediaDao().getMediaIdsExcludingBuckets(hidden.toList())
+            val excludedAll = _hiddenAlbums.value + _excludedFromPhotos.value
+            val allIds = if (excludedAll.isNotEmpty()) {
+                database.mediaDao().getMediaIdsExcludingBuckets(excludedAll.toList())
             } else {
                 database.mediaDao().getAllMediaIds()
             }
@@ -2445,7 +2445,7 @@ class MediaViewModel : ViewModel() {
             } else {
                 database.mediaDao().getMediaByDateGroupMonth(dateGroupKey)
             }
-            val selectedAlbumsFilter = _selectedAlbums.value
+            val excludedFromPhotos = _excludedFromPhotos.value
             val hidden = _hiddenAlbums.value
             val items = if (bucketId != null && bucketId != "all") {
                 rawItems.filter { item ->
@@ -2453,8 +2453,7 @@ class MediaViewModel : ViewModel() {
                 }
             } else {
                 rawItems.filter { item ->
-                    (selectedAlbumsFilter == null || item.bucketId in selectedAlbumsFilter) &&
-                        (item.bucketId == null || item.bucketId !in hidden)
+                    (item.bucketId == null || (item.bucketId !in excludedFromPhotos && item.bucketId !in hidden))
                 }
             }
             val ids = items.map { it.id }.toSet()
@@ -3351,8 +3350,8 @@ class MediaViewModel : ViewModel() {
             if (!ready) {
                 flowOf(emptyList())
             } else {
-                combine(_selectedAlbums, _hiddenAlbums, _gridType, _sortMode) { selected, hidden, type, sortMode ->
-                    arrayOf<Any?>(selected, hidden, type, sortMode)
+                combine(_excludedFromPhotos, _hiddenAlbums, _gridType, _sortMode) { excluded, hidden, type, sortMode ->
+                    arrayOf<Any?>(null, excluded + hidden, type, sortMode)
                 }.flatMapLatest { tuple ->
                     @Suppress("UNCHECKED_CAST")
                     val selected = tuple[0] as Set<String>?
@@ -3878,13 +3877,11 @@ class MediaViewModel : ViewModel() {
     // Toggle whether an album is included in the main Photos tab
     fun toggleShowInPhotosTab(albumId: String) {
         viewModelScope.launch {
-            if (!::settingsDataStore.isInitialized || !::database.isInitialized) return@launch
-            val current = _selectedAlbums.value ?: withContext(Dispatchers.IO) {
-                database.mediaDao().getAllBuckets().map { it.bucketId }.toSet()
-            }
+            if (!::settingsDataStore.isInitialized) return@launch
+            val current = _excludedFromPhotos.value
             val updated = if (albumId in current) current - albumId else current + albumId
-            _selectedAlbums.value = updated
-            settingsDataStore.saveSelectedAlbums(updated)
+            _excludedFromPhotos.value = updated
+            settingsDataStore.saveExcludedFromPhotos(updated)
         }
     }
 

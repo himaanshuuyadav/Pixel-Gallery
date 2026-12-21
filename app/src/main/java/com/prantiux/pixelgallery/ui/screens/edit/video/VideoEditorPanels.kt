@@ -2053,13 +2053,15 @@ fun VideoExportProgressOverlay(
     onCancel: () -> Unit
 ) {
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { false }
+        skipPartiallyExpanded = true
     )
     ModalBottomSheet(
         onDismissRequest = {},
         sheetState = sheetState,
-        dragHandle = null
+        dragHandle = null,
+        properties = androidx.compose.material3.ModalBottomSheetProperties(
+            shouldDismissOnBackPress = false
+        )
     ) {
         Column(
             modifier = Modifier

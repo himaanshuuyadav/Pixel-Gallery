@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -147,6 +148,11 @@ fun VideoEditorScreen(
     val canUndo by viewModel.canUndo.collectAsState()
     val canRedo by viewModel.canRedo.collectAsState()
     val canOverride by viewModel.canOverride.collectAsState()
+    val isWaitingForBake by viewModel.isWaitingForBake.collectAsState()
+    val bakeProgress by viewModel.bakeProgress.collectAsState()
+    val bakedPreviewUri by viewModel.bakedPreviewUri.collectAsState()
+    val bakedPreviewKey by viewModel.bakedPreviewKey.collectAsState()
+    val committedVisualVersion by viewModel.committedVisualVersion.collectAsState()
 
     var activeTab by remember { mutableStateOf(VideoEditorTab.TRIM) }
     var activeScrubber by remember { mutableStateOf<VideoScrubberTarget?>(null) }
@@ -170,17 +176,18 @@ fun VideoEditorScreen(
     var editingTextTarget by remember { mutableStateOf<VideoTextOverlayItem?>(null) }
     var showAddTextDialog by remember { mutableStateOf(false) }
 
-    // Persistent live GPU grade parameter holder so sliders apply instantaneously without recreating GL graph
+    // Persistent live GPU grade parameter holder for instant 120fps paused AGSL preview
     val liveGradeParams = remember(sourceUri) { LiveVideoGradeParams() }
-    val liveGradeEffect = remember(liveGradeParams) { VideoEffectsPipeline.createLiveGradeEffect(liveGradeParams) }
 
     // Still-frame GPU overlay state: while paused, dragging Adjust/Filter/Effect sliders updates a
     // frozen ungraded frame at 120fps via AGSL RuntimeShader with ZERO ExoPlayer seeks or jitter!
     var pausedRawFrame by remember(sourceUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pausedRawFramePosMs by remember(sourceUri) { mutableLongStateOf(-1L) }
     var pausedGradeActive by remember(sourceUri) { mutableStateOf(false) }
+    var playerViewRef by remember(sourceUri) { mutableStateOf<PlayerView?>(null) }
     var pausedGradeVersion by remember(sourceUri) { mutableIntStateOf(0) }
     var isScrubbingTimeline by remember(sourceUri) { mutableStateOf(false) }
+    var loadedPlayerUri by remember(sourceUri) { mutableStateOf(sourceUri) }
 
     val cancelCropMode: () -> Unit = {
         cropBeforeSnapshot?.let { prev -> viewModel.updatePreviewOnly { prev } }
@@ -220,6 +227,7 @@ fun VideoEditorScreen(
     val handleBack: () -> Unit = {
         when {
             isExporting -> viewModel.cancelExport()
+            isWaitingForBake -> viewModel.cancelWaitingForBake()
             isCropMode -> cancelCropMode()
             activeScrubber != null -> cancelScrubber()
             viewModel.hasUnsavedChanges -> showDiscardDialog = true
@@ -245,7 +253,8 @@ fun VideoEditorScreen(
         }
     }
 
-    // Primary video preview ExoPlayer — attach liveGradeEffect BEFORE prepare() so Media3 creates VideoSink!
+    // Primary video preview ExoPlayer — pure native hardware playback (ZERO live GlEffect lag!).
+    // Visual edits run via AGSL PausedFrameGradeOverlay while paused, and bake into a fast cached 720p MP4 on Play.
     val exoPlayer = remember(sourceUri) {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_ONE
@@ -267,7 +276,6 @@ fun VideoEditorScreen(
                 }
             })
             setSeekParameters(SeekParameters.EXACT)
-            setVideoEffects(listOf(liveGradeEffect))
             setMediaItem(MediaItem.fromUri(sourceUri))
             prepare()
             playWhenReady = false
@@ -290,18 +298,14 @@ fun VideoEditorScreen(
     }
     dispatchNextSeekRef.value = requestExactSeek
 
-    // Secondary synced music track preview player
-    val musicPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-        }
-    }
+    // Lazy secondary music preview player (allocated only when user attaches a music track)
+    var musicPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
 
     DisposableEffect(Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 exoPlayer.pause()
-                musicPlayer.pause()
+                musicPlayer?.pause()
                 isPlaying = false
             }
         }
@@ -310,7 +314,7 @@ fun VideoEditorScreen(
             mainHandler.removeCallbacks(seekFallbackReset)
             lifecycleOwner.lifecycle.removeObserver(observer)
             exoPlayer.release()
-            musicPlayer.release()
+            musicPlayer?.release()
         }
     }
 
@@ -318,7 +322,7 @@ fun VideoEditorScreen(
     LaunchedEffect(isExporting) {
         if (isExporting) {
             exoPlayer.pause()
-            musicPlayer.pause()
+            musicPlayer?.pause()
             isPlaying = false
         }
     }
@@ -367,19 +371,32 @@ fun VideoEditorScreen(
     val latestCurrentPosMs by rememberUpdatedState(currentPosMs)
     val latestDurationMs by rememberUpdatedState(safeSourceMeta.durationMs)
 
-    // Decode exact raw frame ONLY when needed while paused (cached per timestamp, lightly debounced)
-    LaunchedEffect(sourceUri, isPlaying, isScrubbingTimeline, pausedGradeActive, currentPosMs) {
+    // Lock exact paused ungraded frame so tab switches, tool opens & ticks NEVER jump or double-grade frames
+    LaunchedEffect(sourceUri, isPlaying, isScrubbingTimeline, pausedGradeActive, currentPosMs, loadedPlayerUri) {
         if (isPlaying || isScrubbingTimeline) {
             pausedGradeActive = false
             return@LaunchedEffect
         }
         if (pausedGradeActive && (pausedRawFrame == null || kotlin.math.abs(pausedRawFramePosMs - currentPosMs) > 20L)) {
-            delay(45)
             val targetPos = currentPosMs.coerceIn(0L, safeSourceMeta.durationMs)
-            val decoded = decodeRawFrameAtPosition(context, sourceUri, targetPos, maxDimensionPx = 1080)
-            if (decoded != null) {
-                pausedRawFrame = decoded
+            // When playing the ungraded sourceUri, grab the instant pixel-identical TextureView bitmap.
+            // When playing a baked preview, decode from sourceUri so AGSL never double-grades the frame.
+            val tvBitmap = if (loadedPlayerUri == sourceUri) {
+                (playerViewRef?.videoSurfaceView as? android.view.TextureView)
+                    ?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 }
+                    ?.let { runCatching { it.bitmap }.getOrNull() }
+            } else {
+                null
+            }
+            if (tvBitmap != null) {
+                pausedRawFrame = tvBitmap
                 pausedRawFramePosMs = targetPos
+            } else {
+                val decoded = decodeRawFrameAtPosition(context, sourceUri, targetPos, maxDimensionPx = 1080)
+                if (decoded != null) {
+                    pausedRawFrame = decoded
+                    pausedRawFramePosMs = targetPos
+                }
             }
         }
     }
@@ -421,30 +438,16 @@ fun VideoEditorScreen(
         }
     }
 
-    // Reconfigure structural effects (Motion only) — Crop/Rotate/Straighten/Flip run via graphicsLayer and all 4 Effects (incl. Blur!) run via liveGradeEffect shader!
-    val structuralKey = remember(
-        previewEffectSnapshot.motion,
-        previewEffectSnapshot.motionIntensity,
-        isComparing
-    ) {
-        if (isComparing) "compare"
-        else "${previewEffectSnapshot.motion}|${previewEffectSnapshot.motionIntensity}"
-    }
-    var lastStructuralKey by remember(sourceUri) { mutableStateOf("") }
-    LaunchedEffect(structuralKey, sourceMeta) {
-        val loadedMeta = sourceMeta ?: return@LaunchedEffect
-        if (structuralKey == lastStructuralKey) return@LaunchedEffect
-        val motionOnly = previewEffectSnapshot.copy(
-            crop = VideoCropSpec(),
-            effects = VideoEffectsValues()
-        )
-        val structuralEffects = if (isComparing) {
-            emptyList()
-        } else {
-            VideoEffectsPipeline.buildStructuralEffects(motionOnly, loadedMeta)
+    // Live GlEffect removed from ExoPlayer — baked 720p preview gives 100% lag-free native playback.
+    LaunchedEffect(isComparing) {
+        if (isComparing && loadedPlayerUri != sourceUri) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            exoPlayer.pause()
+            isPlaying = false
+            exoPlayer.setMediaItem(MediaItem.fromUri(sourceUri), pos)
+            exoPlayer.prepare()
+            loadedPlayerUri = sourceUri
         }
-        lastStructuralKey = structuralKey
-        exoPlayer.setVideoEffects(structuralEffects + liveGradeEffect)
     }
 
     // Instant live speed, pitch preservation & volume (Trim mute is preview-only!)
@@ -459,15 +462,18 @@ fun VideoEditorScreen(
         }
     }
 
-    // Prepare music track when attached/removed
+    // Prepare music track lazily when attached/removed
     LaunchedEffect(snapshot.audio.musicUri) {
         val uri = snapshot.audio.musicUri
         if (uri == null) {
-            musicPlayer.stop()
-            musicPlayer.clearMediaItems()
+            musicPlayer?.stop()
+            musicPlayer?.clearMediaItems()
         } else {
-            musicPlayer.setMediaItem(MediaItem.fromUri(uri))
-            musicPlayer.prepare()
+            val mp = musicPlayer ?: ExoPlayer.Builder(context).build().apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+            }.also { musicPlayer = it }
+            mp.setMediaItem(MediaItem.fromUri(uri))
+            mp.prepare()
         }
     }
 
@@ -479,21 +485,29 @@ fun VideoEditorScreen(
         isComparing
     ) {
         val duckFactor = if (snapshot.audio.autoDuckMusic && snapshot.audio.videoVolume > 0.1f) 0.45f else 1f
-        musicPlayer.volume = if (isComparing) 0f else (snapshot.audio.musicVolume * duckFactor).coerceIn(0f, 1f)
-        musicPlayer.setPlaybackSpeed(if (isComparing) 1f else snapshot.speed)
+        musicPlayer?.volume = if (isComparing) 0f else (snapshot.audio.musicVolume * duckFactor).coerceIn(0f, 1f)
+        musicPlayer?.setPlaybackSpeed(if (isComparing) 1f else snapshot.speed)
     }
 
     // Playhead polling & trim-window looping
     val latestSnapshot by rememberUpdatedState(snapshot)
+
+    // Silently pre-bake visual edits in the background whenever the user commits (tick/filter/undo/redo/reset)
+    LaunchedEffect(committedVisualVersion) {
+        if (committedVisualVersion <= 0) return@LaunchedEffect
+        delay(120)
+        viewModel.bakePreviewInBackground(context, latestSnapshot)
+    }
+
     LaunchedEffect(isPlaying, latestSnapshot.trimStartMs, latestSnapshot.trimEndMs) {
         while (isPlaying) {
             val pos = exoPlayer.currentPosition
             val start = latestSnapshot.trimStartMs
             val end = latestSnapshot.trimEndMs
-            if (pos < start || pos >= end) {
+            if (pos < start - 80L || pos >= end) {
                 exoPlayer.seekTo(start)
                 if (latestSnapshot.audio.musicUri != null) {
-                    musicPlayer.seekTo(latestSnapshot.audio.musicOffsetMs)
+                    musicPlayer?.seekTo(latestSnapshot.audio.musicOffsetMs)
                 }
                 currentPosMs = start
             } else {
@@ -503,24 +517,75 @@ fun VideoEditorScreen(
         }
     }
 
+    val pauseAndFreeze: () -> Unit = {
+        val wasPlaying = isPlaying || exoPlayer.isPlaying || exoPlayer.playWhenReady
+        exoPlayer.pause()
+        musicPlayer?.pause()
+        isPlaying = false
+        if (wasPlaying && isFirstFrameReady) {
+            val frozenPos = exoPlayer.currentPosition.coerceIn(snapshot.trimStartMs, snapshot.trimEndMs)
+            currentPosMs = frozenPos
+            if (loadedPlayerUri == sourceUri) {
+                val tvBitmap = (playerViewRef?.videoSurfaceView as? android.view.TextureView)
+                    ?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 }
+                    ?.let { runCatching { it.bitmap }.getOrNull() }
+                if (tvBitmap != null) {
+                    pausedRawFrame = tvBitmap
+                    pausedRawFramePosMs = frozenPos
+                }
+            }
+            pausedGradeActive = true
+            pausedGradeVersion++
+        }
+    }
+
+    val startNativePlayback: (Uri) -> Unit = { targetUri ->
+        val start = snapshot.trimStartMs
+        val end = snapshot.trimEndMs
+        val resumePos = exoPlayer.currentPosition.let { if (it in start until end) it else start }
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+        if (loadedPlayerUri != targetUri) {
+            exoPlayer.setMediaItem(MediaItem.fromUri(targetUri), resumePos)
+            exoPlayer.prepare()
+            loadedPlayerUri = targetUri
+        } else if (exoPlayer.currentPosition !in start until end) {
+            exoPlayer.seekTo(start)
+        }
+        val relPos = (resumePos - start).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs
+        if (snapshot.audio.musicUri != null) {
+            musicPlayer?.seekTo(relPos)
+            musicPlayer?.play()
+        }
+        pausedGradeActive = false
+        exoPlayer.play()
+        isPlaying = true
+    }
+
     val togglePlay: () -> Unit = {
-        if (isPlaying) {
-            exoPlayer.pause()
-            musicPlayer.pause()
-            isPlaying = false
+        if (isWaitingForBake) {
+            viewModel.cancelWaitingForBake()
+        } else if (isPlaying) {
+            pauseAndFreeze()
+        } else if (isComparing || !viewModel.hasVisualGradeOrMotion(snapshot)) {
+            startNativePlayback(sourceUri)
         } else {
-            val start = snapshot.trimStartMs
-            val end = snapshot.trimEndMs
-            if (exoPlayer.currentPosition !in start until end) {
-                exoPlayer.seekTo(start)
+            val desiredKey = viewModel.computeVisualBakeKey(snapshot)
+            val cached = bakedPreviewUri
+            if (bakedPreviewKey == desiredKey && cached != null) {
+                startNativePlayback(cached)
+            } else {
+                pauseAndFreeze()
+                viewModel.bakePreviewIfNeeded(
+                    context = context,
+                    snap = snapshot,
+                    onReady = { readyUri ->
+                        startNativePlayback(readyUri)
+                    },
+                    onError = { msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
-            val relPos = (exoPlayer.currentPosition - start).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs
-            if (snapshot.audio.musicUri != null) {
-                musicPlayer.seekTo(relPos)
-                musicPlayer.play()
-            }
-            exoPlayer.play()
-            isPlaying = true
         }
     }
     val latestTogglePlay by rememberUpdatedState(togglePlay)
@@ -536,7 +601,7 @@ fun VideoEditorScreen(
         currentPosMs = clamped
         requestExactSeek(clamped)
         if (!isDragging && snapshot.audio.musicUri != null) {
-            musicPlayer.seekTo((clamped - snapshot.trimStartMs).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs)
+            musicPlayer?.seekTo((clamped - snapshot.trimStartMs).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs)
         }
     }
 
@@ -586,8 +651,20 @@ fun VideoEditorScreen(
                 onReplaceRequested = { showReplaceDialog = true }
             )
 
-            // Photo Editor-style Crop Toolbar (always visible at top when on main editor view)
-            androidx.compose.animation.AnimatedVisibility(visible = activeScrubber == null) {
+            // Fixed-height crop toolbar slot so opening any detail scrubber shifts the preview by 0px
+            val cropBarAlpha by animateFloatAsState(
+                targetValue = if (activeScrubber == null) 1f else 0f,
+                animationSpec = tween(140),
+                label = "cropToolbarAlpha"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .graphicsLayer { alpha = cropBarAlpha },
+                contentAlignment = Alignment.Center
+            ) {
+                if (cropBarAlpha > 0.01f) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -730,6 +807,7 @@ fun VideoEditorScreen(
                         }
                     }
                 }
+                }
             }
 
             // 2. Main Video Preview Canvas
@@ -831,12 +909,15 @@ fun VideoEditorScreen(
                                         setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                                         setKeepContentOnPlayerReset(true)
                                         player = exoPlayer
+                                        playerViewRef = this
                                     }
                                 },
                                 update = { view ->
                                     if (view.player !== exoPlayer) view.player = exoPlayer
+                                    if (playerViewRef !== view) playerViewRef = view
                                 },
                                 onRelease = { view ->
+                                    if (playerViewRef === view) playerViewRef = null
                                     view.player = null
                                 },
                                 modifier = Modifier
@@ -945,6 +1026,33 @@ fun VideoEditorScreen(
                     ContainedExpressiveLoadingIndicator()
                 }
 
+                // Applying-edits loader overlay (only shown if user taps Play before background bake finishes)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isWaitingForBake,
+                    enter = fadeIn(tween(120)),
+                    exit = fadeOut(tween(120))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            ContainedExpressiveLoadingIndicator()
+                            val pct = (bakeProgress * 100f).roundToInt().coerceIn(0, 100)
+                            Text(
+                                text = if (pct > 0) "Applying edits… $pct%" else "Applying edits…",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+
                 androidx.compose.animation.AnimatedVisibility(
                     visible = isComparing,
                     enter = fadeIn(tween(120)),
@@ -967,18 +1075,22 @@ fun VideoEditorScreen(
                 }
             }
 
-            // Slim non-overlapping transport strip on non-Trim tabs (keeps bottom text captions clear)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = !isComparing && !isCropMode && activeTab != VideoEditorTab.TRIM && sourceMeta != null && isFirstFrameReady,
-                enter = fadeIn(tween(160)),
-                exit = fadeOut(tween(120))
+            // Fixed-height transport slot so switching between Trim and other tabs shifts the video frame by 0px
+            val showTransportStrip = !isComparing && !isCropMode && activeTab != VideoEditorTab.TRIM && sourceMeta != null && isFirstFrameReady
+            val transportAlpha by animateFloatAsState(
+                targetValue = if (showTransportStrip) 1f else 0f,
+                animationSpec = tween(140),
+                label = "transportStripAlpha"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 12.dp)
+                    .graphicsLayer { alpha = transportAlpha },
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                if (transportAlpha > 0.01f) {
                     VideoPreviewOverlayControls(
                         isPlaying = isPlaying,
                         currentPositionMs = currentPosMs,
@@ -1004,12 +1116,8 @@ fun VideoEditorScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .animateContentSize(
-                                animationSpec = spring(
-                                    stiffness = Spring.StiffnessHigh,
-                                    visibilityThreshold = IntSize.VisibilityThreshold
-                                )
-                            )
+                            .heightIn(min = 192.dp),
+                        verticalArrangement = Arrangement.Bottom
                     ) {
                         AnimatedContent(
                             targetState = bottomMode,
@@ -1083,6 +1191,10 @@ fun VideoEditorScreen(
                                                 transitionSpec = {
                                                     fadeIn(tween(140)) togetherWith fadeOut(tween(90))
                                                 },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 126.dp),
+                                                contentAlignment = Alignment.BottomCenter,
                                                 label = "VideoTabPanelSwitch"
                                             ) { tab ->
                                             if (tab == VideoEditorTab.TRIM) {
@@ -1112,12 +1224,8 @@ fun VideoEditorScreen(
                                                     },
                                                     onDragStart = {
                                                         isScrubbingTimeline = true
+                                                        pauseAndFreeze()
                                                         pausedGradeActive = false
-                                                        if (isPlaying) {
-                                                            exoPlayer.pause()
-                                                            musicPlayer.pause()
-                                                            isPlaying = false
-                                                        }
                                                     },
                                                     onScrub = scrubTo,
                                                     onTrimPreview = { s, e, activeHandleMs ->
@@ -1127,10 +1235,14 @@ fun VideoEditorScreen(
                                                     },
                                                     onTrimCommit = { prevS, prevE, newS, newE ->
                                                         isScrubbingTimeline = false
-                                                        pausedRawFramePosMs = -1L
+                                                        val clampedPos = currentPosMs.coerceIn(newS, newE)
                                                         viewModel.updatePreviewOnly { it.copy(trimStartMs = newS, trimEndMs = newE) }
                                                         viewModel.commitPreCapturedSnapshot(latestSnapshot.copy(trimStartMs = prevS, trimEndMs = prevE))
-                                                        requestExactSeek(currentPosMs.coerceIn(newS, newE))
+                                                        if (clampedPos != currentPosMs) {
+                                                            pausedRawFramePosMs = -1L
+                                                            currentPosMs = clampedPos
+                                                            requestExactSeek(clampedPos)
+                                                        }
                                                     }
                                                 )
                                             } else {
@@ -1142,6 +1254,7 @@ fun VideoEditorScreen(
                                                     selectedTextId = selectedTextId,
                                                     onSelectTextId = { selectedTextId = it },
                                                     onOpenScrubber = { target ->
+                                                        pauseAndFreeze()
                                                         scrubberBeforeSnapshot = snapshot
                                                         activeScrubber = target
                                                     },
@@ -1166,7 +1279,7 @@ fun VideoEditorScreen(
                                                     },
                                                     onAddNewText = { showAddTextDialog = true },
                                                     onEditTextContent = { editingTextTarget = it },
-                                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
+                                                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
                                                 )
                                             }
                                             }
