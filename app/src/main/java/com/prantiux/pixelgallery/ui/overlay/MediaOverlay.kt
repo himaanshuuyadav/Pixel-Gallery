@@ -787,9 +787,19 @@ private fun OverlaySessionSetupEffects(
         val item = currentItem ?: return@LaunchedEffect
         if (isSecureMode) return@LaunchedEffect
         val existing = state.resolveCapabilities(item, isSecureMode = false)
-        if (existing == null || (existing.hasMotionPhoto && existing.motionVideoFile == null)) {
-            val caps = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
-            state.storeCapabilities(item, caps)
+        val caps = if (existing == null || (existing.hasMotionPhoto && existing.motionVideoFile == null)) {
+            val inspected = com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, item)
+            state.storeCapabilities(item, inspected)
+            inspected
+        } else {
+            existing
+        }
+        // Pre-warm EXIF/video/location metadata in the background so opening Details is instant
+        if (com.prantiux.pixelgallery.media.MediaDetailsExtractor.getCached(item) == null) {
+            try {
+                com.prantiux.pixelgallery.media.MediaDetailsExtractor.extractDetails(context, item, caps)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -939,18 +949,19 @@ private fun BoxScope.OverlayChromeLayer(
                 data?.getParcelableExtra("saved_uri")
             }
             val savedId = data?.getLongExtra("saved_id", -1L) ?: -1L
+            val mediaNoun = if (data?.getBooleanExtra("is_video", false) == true) "Video" else "Image"
             if (action == "save_copy") {
                 if (savedId != -1L) {
                     state.pendingEditTargetId = savedId
                 } else if (savedUri != null) {
                     com.prantiux.pixelgallery.model.MediaEventBus.lastSavedUri.value = savedUri
                 }
-                state.showPillNotification("Image saved as copy", FontIcons.Check, false)
+                state.showPillNotification("$mediaNoun saved as copy", FontIcons.Check, false)
             } else if (action == "replace") {
                 if (savedId != -1L) {
                     state.currentlyViewedId = savedId
                 }
-                state.showPillNotification("Image replaced successfully", FontIcons.Check, false)
+                state.showPillNotification("$mediaNoun replaced successfully", FontIcons.Check, false)
             }
         }
     }
@@ -1066,20 +1077,21 @@ private fun BoxScope.OverlayChromeLayer(
     val editItem: () -> Unit = {
         val targetItem = mediaItems.getOrNull(state.currentIndex)
         if (targetItem != null && !isSecureMode && targetItem.uri.scheme != "secure") {
-            if (!targetItem.isVideo) {
-                val intent = Intent(context, com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java).apply {
-                    data = targetItem.uri
-                }
-                val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
-                    context,
-                    com.prantiux.pixelgallery.R.anim.editor_enter,
-                    com.prantiux.pixelgallery.R.anim.gallery_exit
-                )
-                com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
-                editLauncher.launch(intent, options)
+            val targetClass = if (!targetItem.isVideo) {
+                com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java
             } else {
-                state.showVideoExternalEditors = true
+                com.prantiux.pixelgallery.ui.screens.edit.video.VideoEditActivity::class.java
             }
+            val intent = Intent(context, targetClass).apply {
+                data = targetItem.uri
+            }
+            val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
+                context,
+                com.prantiux.pixelgallery.R.anim.editor_enter,
+                com.prantiux.pixelgallery.R.anim.gallery_exit
+            )
+            com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = true
+            editLauncher.launch(intent, options)
         }
     }
 
@@ -1265,6 +1277,7 @@ private fun BoxScope.OverlayChromeLayer(
         barTopCornerRadius = barTopCornerRadius,
         latestIsCurrentItemVideo = latestIsCurrentItemVideo,
         detailsPanelProgress = state.detailsPanelProgress,
+        onPrepareDetailsOpen = { state.sheetDragEpoch++ },
         frozenMediaItems = state.frozenMediaItems,
         onMenuExpandedChange = { state.menuExpanded = it },
         onShowControlsChange = { state.showControls = it },
@@ -1390,14 +1403,13 @@ private fun BoxScope.OverlayChromeLayer(
     if (hasSheetProgress) {
         OverlayDetailsSheet(
             viewModel = viewModel,
+            state = state,
             scope = scope,
             screenHeight = screenHeight,
             currentItem = currentItem,
             currentCapabilities = state.resolveCapabilities(currentItem, isSecureMode),
             isSecureMode = isSecureMode,
             isTrashMode = isTrashMode,
-            detailsPanelProgress = state.detailsPanelProgress,
-            verticalOffset = state.verticalOffset,
             onShowControlsChange = { state.showControls = it },
             onSetAsWallpaper = setAsWallpaper
         )
@@ -1626,6 +1638,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
     barTopCornerRadius: androidx.compose.ui.unit.Dp,
     latestIsCurrentItemVideo: Boolean,
     detailsPanelProgress: Animatable<Float, AnimationVector1D>,
+    onPrepareDetailsOpen: () -> Unit,
     frozenMediaItems: androidx.compose.runtime.snapshots.SnapshotStateList<MediaItem>,
     onMenuExpandedChange: (Boolean) -> Unit,
     onShowControlsChange: (Boolean) -> Unit,
@@ -1704,15 +1717,75 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                     onClick = {
                         onMenuExpandedChange(false)
                         onShowControlsChange(false)
+                        onPrepareDetailsOpen()
                         scope.launch {
                             detailsPanelProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f)
+                                animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
                             )
                         }
                     }
                 )
             )
+        }
+    }
+
+    val secondaryMoreActions = remember(
+        currentItem?.id, isSecureMode, isExternalMode, isTrashMode,
+        tileBadgeColor, tileBadgeContentColor
+    ) {
+        buildList {
+            if (!isSecureMode && !isExternalMode && !isTrashMode && currentItem != null) {
+                add(
+                    QuickActionTileItem(
+                        id = "move_to_secure_folder",
+                        title = "Move to Secure Folder",
+                        iconUnicode = FontIcons.Lock,
+                        containerColor = tileBadgeColor,
+                        contentColor = tileBadgeContentColor,
+                        onClick = {
+                            onMenuExpandedChange(false)
+                            val target = currentItem ?: return@QuickActionTileItem
+                            scope.launch {
+                                val settingsStore = com.prantiux.pixelgallery.data.SettingsDataStore(context)
+                                val isSetup = settingsStore.secureFolderSetupCompletedFlow.first()
+                                if (!isSetup) {
+                                    viewModel.showOperationFeedback(
+                                        title = "Secure Folder not set up",
+                                        subtitle = "Set up Secure Folder in Settings first",
+                                        isError = true
+                                    )
+                                    return@launch
+                                }
+                                val secureRepo = com.prantiux.pixelgallery.data.SecureMediaRepository(context)
+                                val activePin = com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionPin()
+                                viewModel.moveSelectedToSecureFolder(
+                                    context = context,
+                                    secureRepository = secureRepo,
+                                    pin = activePin,
+                                    explicitIds = listOf(target.id)
+                                ) { success ->
+                                    com.prantiux.pixelgallery.data.SecureVaultCrypto.zeroChars(activePin)
+                                    if (success) {
+                                        scope.launch {
+                                            if (mediaItems.size <= 1) {
+                                                onDismiss()
+                                            } else {
+                                                onAnimateToNextPage?.invoke()
+                                            }
+                                        }
+                                    } else {
+                                        viewModel.showOperationFeedback(
+                                            "Couldn't move item to Secure Folder",
+                                            isError = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -1726,6 +1799,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
     ExpressiveQuickActionTiles(
         visible = menuExpanded && !showDeleteConfirmation && confirmationProgress <= 0.001f && showControls && showBars && !isDetailsOpen && !isDismissing,
         actions = mediaOverlayMoreActions,
+        secondaryActions = secondaryMoreActions,
         onDismiss = { onMenuExpandedChange(false) },
         modifier = Modifier.zIndex(95f),
         containerModifier = tilesContainerModifier,
@@ -2496,19 +2570,21 @@ private fun OverlayExtraDialogs(
 @Composable
 private fun BoxScope.OverlayDetailsSheet(
     viewModel: MediaViewModel,
+    state: OverlaySessionState,
     scope: kotlinx.coroutines.CoroutineScope,
     screenHeight: Float,
     currentItem: MediaItem?,
     currentCapabilities: com.prantiux.pixelgallery.media.PhotoCapabilities?,
     isSecureMode: Boolean,
     isTrashMode: Boolean,
-    detailsPanelProgress: Animatable<Float, AnimationVector1D>,
-    verticalOffset: Animatable<Float, AnimationVector1D>,
     onShowControlsChange: (Boolean) -> Unit,
     onSetAsWallpaper: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val sheetScrimColor = MaterialTheme.colorScheme.scrim
+    val detailsPanelProgress = state.detailsPanelProgress
+    val verticalOffset = state.verticalOffset
     var isDetailsEditing by remember(currentItem?.uri) { mutableStateOf(false) }
     val latestIsDetailsEditing by rememberUpdatedState(isDetailsEditing)
     val detailsExpandProgress = remember(currentItem?.uri) { Animatable(0f) }
@@ -2525,24 +2601,80 @@ private fun BoxScope.OverlayDetailsSheet(
         editExpandTarget.coerceIn(0f, 1f)
     ).coerceIn(0f, 1f)
     val detailsTopCorner = (28.dp * (1f - effectiveExpansion)).coerceAtLeast(0.dp)
-    val sheetHeightFraction = (0.55f + 0.45f * effectiveExpansion).coerceIn(0.55f, 1f)
+    val peekTopOffsetPx = screenHeight * 0.42f * (1f - effectiveExpansion)
+    val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
+    val currentTopOffsetPx = peekTopOffsetPx + (screenHeight - peekTopOffsetPx) * (1f - progress)
+    val currentTopOffsetDp = with(density) { currentTopOffsetPx.coerceAtLeast(0f).toDp() }
+
+    val settleSheet: suspend (Float, Int) -> Unit = { velocityY, expectedEpoch ->
+        if (expectedEpoch == state.sheetDragEpoch) {
+            val panel = detailsPanelProgress.value
+            val expand = detailsExpandProgress.value
+            if (panel in 0.001f..0.999f) {
+                val shouldOpen = when {
+                    velocityY < -500f -> true
+                    velocityY > 500f -> false
+                    else -> panel > 0.38f
+                }
+                if (!shouldOpen) detailsExpandProgress.snapTo(0f)
+                detailsPanelProgress.animateTo(
+                    targetValue = if (shouldOpen) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                )
+                onShowControlsChange(!shouldOpen)
+            } else if (expand in 0.001f..0.999f) {
+                val shouldExpand = when {
+                    velocityY < -500f -> true
+                    velocityY > 500f -> false
+                    else -> expand > 0.32f
+                }
+                detailsExpandProgress.animateTo(
+                    targetValue = if (shouldExpand) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                )
+            }
+        }
+    }
+
+    val applyVerticalSheetDrag: (Float, Int) -> Unit = { dragAmount, capturedEpoch ->
+        scope.launch {
+            if (capturedEpoch != state.sheetDragEpoch || latestIsDetailsEditing) return@launch
+            if (detailsPanelProgress.value > 0f) {
+                if (dragAmount < 0f && detailsPanelProgress.value >= 0.999f && detailsExpandProgress.value < 1f) {
+                    val expandDelta = -dragAmount / (screenHeight * 0.42f)
+                    detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
+                } else if (dragAmount > 0f && detailsExpandProgress.value > 0f) {
+                    val collapseDelta = dragAmount / (screenHeight * 0.42f)
+                    detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
+                } else {
+                    val deltaProgress = dragAmount / (screenHeight * 0.5f)
+                    val nextProgress = (detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f)
+                    detailsPanelProgress.snapTo(nextProgress)
+                    onShowControlsChange(nextProgress < 0.1f)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(100f)
             .drawBehind {
-                val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
-                drawRect(sheetScrimColor.copy(alpha = 0.32f * progress))
+                val p = detailsPanelProgress.value.coerceIn(0f, 1f)
+                drawRect(sheetScrimColor.copy(alpha = 0.32f * p))
             }
             .pointerInput(isDetailsEditing) {
                 detectTapGestures(
                     onTap = {
                         if (!latestIsDetailsEditing) {
+                            val epoch = ++state.sheetDragEpoch
                             scope.launch {
-                                detailsExpandProgress.snapTo(0f)
-                                detailsPanelProgress.animateTo(0f, spring(dampingRatio = 1f, stiffness = 300f))
-                                onShowControlsChange(true)
+                                if (epoch == state.sheetDragEpoch) {
+                                    detailsExpandProgress.snapTo(0f)
+                                    detailsPanelProgress.animateTo(0f, spring(dampingRatio = 1f, stiffness = 300f))
+                                    onShowControlsChange(true)
+                                }
                             }
                         }
                     }
@@ -2551,46 +2683,21 @@ private fun BoxScope.OverlayDetailsSheet(
             .swipe(
                 enabled = !isDetailsEditing,
                 onDragStart = {
-                    scope.launch { detailsPanelProgress.stop(); detailsExpandProgress.stop(); verticalOffset.stop() }
+                    val epoch = ++state.sheetDragEpoch
+                    scope.launch {
+                        if (epoch == state.sheetDragEpoch) {
+                            detailsPanelProgress.stop()
+                            detailsExpandProgress.stop()
+                            verticalOffset.stop()
+                        }
+                    }
                 },
                 onDrag = { dragAmount ->
-                    scope.launch {
-                        if (detailsPanelProgress.value > 0f && !latestIsDetailsEditing) {
-                            if (dragAmount < 0f && detailsPanelProgress.value >= 0.999f && detailsExpandProgress.value < 1f) {
-                                val expandDelta = -dragAmount / (screenHeight * 0.45f)
-                                detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
-                            } else if (dragAmount > 0f && detailsExpandProgress.value > 0f) {
-                                val collapseDelta = dragAmount / (screenHeight * 0.45f)
-                                detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
-                            } else {
-                                val deltaProgress = dragAmount / (screenHeight * 0.5f)
-                                detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                                onShowControlsChange(detailsPanelProgress.value < 0.1f)
-                            }
-                        }
-                    }
+                    applyVerticalSheetDrag(dragAmount, state.sheetDragEpoch)
                 },
                 onDragEnd = { velocity ->
-                    scope.launch {
-                        if (detailsPanelProgress.value > 0f && !latestIsDetailsEditing) {
-                            if (detailsPanelProgress.value < 0.999f) {
-                                val shouldOpen = if (velocity < -800f) true
-                                    else if (velocity > 800f) false
-                                    else detailsPanelProgress.value > 0.5f
-                                if (!shouldOpen) detailsExpandProgress.snapTo(0f)
-                                detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f))
-                                onShowControlsChange(!shouldOpen)
-                            } else if (detailsExpandProgress.value in 0.001f..0.999f) {
-                                val shouldExpand = if (velocity < -600f) true
-                                    else if (velocity > 600f) false
-                                    else detailsExpandProgress.value > 0.35f
-                                detailsExpandProgress.animateTo(
-                                    targetValue = if (shouldExpand) 1f else 0f,
-                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-                                )
-                            }
-                        }
-                    }
+                    val settleEpoch = ++state.sheetDragEpoch
+                    scope.launch { settleSheet(velocity, settleEpoch) }
                 }
             )
     )
@@ -2599,12 +2706,9 @@ private fun BoxScope.OverlayDetailsSheet(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .zIndex(101f)
-            .fillMaxWidth()
-            .fillMaxHeight(sheetHeightFraction)
+            .fillMaxSize()
             .graphicsLayer {
-                val progress = detailsPanelProgress.value.coerceIn(0f, 1f)
-                val panelHeight = size.height
-                translationY = (1f - progress) * panelHeight
+                translationY = currentTopOffsetPx
                 alpha = (progress * 1.5f).coerceIn(0f, 1f)
             }
             .nestedScroll(remember {
@@ -2612,28 +2716,17 @@ private fun BoxScope.OverlayDetailsSheet(
                     override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
                         if (latestIsDetailsEditing) return Offset.Zero
                         if (available.y < 0f && detailsPanelProgress.value > 0f) {
-                            if (detailsPanelProgress.value < 1f) {
-                                scope.launch {
-                                    val deltaProgress = available.y / (screenHeight * 0.5f)
-                                    detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                                    onShowControlsChange(detailsPanelProgress.value < 0.1f)
-                                }
+                            if (detailsPanelProgress.value < 0.999f) {
+                                applyVerticalSheetDrag(available.y, state.sheetDragEpoch)
                                 return Offset(0f, available.y)
                             }
-                            if (detailsExpandProgress.value < 1f) {
-                                scope.launch {
-                                    val expandDelta = -available.y / (screenHeight * 0.45f)
-                                    detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
-                                }
+                            if (detailsExpandProgress.value < 0.999f) {
+                                applyVerticalSheetDrag(available.y, state.sheetDragEpoch)
                                 return Offset(0f, available.y)
                             }
                         }
-                        if (available.y > 0f && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
-                            scope.launch {
-                                val deltaProgress = available.y / (screenHeight * 0.5f)
-                                detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                                onShowControlsChange(detailsPanelProgress.value < 0.1f)
-                            }
+                        if (available.y > 0f && detailsPanelProgress.value > 0f && detailsPanelProgress.value < 0.999f) {
+                            applyVerticalSheetDrag(available.y, state.sheetDragEpoch)
                             return Offset(0f, available.y)
                         }
                         return Offset.Zero
@@ -2642,18 +2735,7 @@ private fun BoxScope.OverlayDetailsSheet(
                     override fun onPostScroll(consumed: Offset, available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
                         if (latestIsDetailsEditing) return Offset.Zero
                         if (available.y > 0f && detailsPanelProgress.value > 0f) {
-                            if (detailsExpandProgress.value > 0f) {
-                                scope.launch {
-                                    val collapseDelta = available.y / (screenHeight * 0.45f)
-                                    detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
-                                }
-                                return Offset(0f, available.y)
-                            }
-                            scope.launch {
-                                val deltaProgress = available.y / (screenHeight * 0.5f)
-                                detailsPanelProgress.snapTo((detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                                onShowControlsChange(detailsPanelProgress.value < 0.1f)
-                            }
+                            applyVerticalSheetDrag(available.y, state.sheetDragEpoch)
                             return Offset(0f, available.y)
                         }
                         return Offset.Zero
@@ -2661,23 +2743,11 @@ private fun BoxScope.OverlayDetailsSheet(
 
                     override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
                         if (latestIsDetailsEditing) return androidx.compose.ui.unit.Velocity.Zero
-                        if (detailsPanelProgress.value > 0f && detailsPanelProgress.value < 1f) {
-                            val shouldOpen = if (available.y < -800f) true
-                                else if (available.y > 800f) false
-                                else detailsPanelProgress.value > 0.5f
-                            if (!shouldOpen) detailsExpandProgress.snapTo(0f)
-                            detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f))
-                            onShowControlsChange(!shouldOpen)
-                            return available
-                        }
-                        if (detailsExpandProgress.value > 0f && detailsExpandProgress.value < 1f) {
-                            val shouldExpand = if (available.y < -600f) true
-                                else if (available.y > 600f) false
-                                else detailsExpandProgress.value > 0.35f
-                            detailsExpandProgress.animateTo(
-                                targetValue = if (shouldExpand) 1f else 0f,
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-                            )
+                        val panel = detailsPanelProgress.value
+                        val expand = detailsExpandProgress.value
+                        if ((panel > 0f && panel < 0.999f) || (expand > 0.001f && expand < 0.999f)) {
+                            val settleEpoch = ++state.sheetDragEpoch
+                            settleSheet(available.y, settleEpoch)
                             return available
                         }
                         return androidx.compose.ui.unit.Velocity.Zero
@@ -2685,21 +2755,16 @@ private fun BoxScope.OverlayDetailsSheet(
 
                     override suspend fun onPostFling(consumed: androidx.compose.ui.unit.Velocity, available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
                         if (latestIsDetailsEditing) return androidx.compose.ui.unit.Velocity.Zero
-                        if (available.y > 0f && detailsPanelProgress.value > 0f) {
-                            if (detailsExpandProgress.value > 0f) {
-                                val shouldExpand = if (available.y > 600f) false else detailsExpandProgress.value > 0.5f
-                                detailsExpandProgress.animateTo(
-                                    targetValue = if (shouldExpand) 1f else 0f,
-                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-                                )
+                        val panel = detailsPanelProgress.value
+                        val expand = detailsExpandProgress.value
+                        if (detailsPanelProgress.value > 0f &&
+                            (available.y != 0f || panel in 0.001f..0.999f || expand in 0.001f..0.999f)
+                        ) {
+                            if (expand > 0.001f || panel in 0.001f..0.999f || available.y > 0f) {
+                                val settleEpoch = ++state.sheetDragEpoch
+                                settleSheet(available.y, settleEpoch)
                                 return available
                             }
-                            val shouldOpen = if (available.y < -800f) true
-                                else if (available.y > 800f) false
-                                else detailsPanelProgress.value > 0.5f
-                            detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f))
-                            onShowControlsChange(!shouldOpen)
-                            return available
                         }
                         return androidx.compose.ui.unit.Velocity.Zero
                     }
@@ -2726,39 +2791,20 @@ private fun BoxScope.OverlayDetailsSheet(
                         .draggable(
                             orientation = Orientation.Vertical,
                             state = rememberDraggableState { delta ->
+                                applyVerticalSheetDrag(delta, state.sheetDragEpoch)
+                            },
+                            onDragStarted = {
+                                val epoch = ++state.sheetDragEpoch
                                 scope.launch {
-                                    if (delta < 0f && detailsExpandProgress.value < 1f) {
-                                        val expandDelta = -delta / (screenHeight * 0.45f)
-                                        detailsExpandProgress.snapTo((detailsExpandProgress.value + expandDelta).coerceIn(0f, 1f))
-                                    } else if (delta > 0f && detailsExpandProgress.value > 0f) {
-                                        val collapseDelta = delta / (screenHeight * 0.45f)
-                                        detailsExpandProgress.snapTo((detailsExpandProgress.value - collapseDelta).coerceIn(0f, 1f))
-                                    } else if (delta > 0f) {
-                                        val closeDelta = delta / (screenHeight * 0.5f)
-                                        detailsPanelProgress.snapTo((detailsPanelProgress.value - closeDelta).coerceIn(0f, 1f))
-                                        onShowControlsChange(detailsPanelProgress.value < 0.1f)
+                                    if (epoch == state.sheetDragEpoch) {
+                                        detailsPanelProgress.stop()
+                                        detailsExpandProgress.stop()
                                     }
                                 }
                             },
                             onDragStopped = { velocity ->
-                                scope.launch {
-                                    if (detailsPanelProgress.value < 0.999f) {
-                                        val shouldOpen = if (velocity < -800f) true
-                                            else if (velocity > 800f) false
-                                            else detailsPanelProgress.value > 0.5f
-                                        if (!shouldOpen) detailsExpandProgress.snapTo(0f)
-                                        detailsPanelProgress.animateTo(if (shouldOpen) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 380f))
-                                        onShowControlsChange(!shouldOpen)
-                                    } else if (detailsExpandProgress.value in 0.001f..0.999f) {
-                                        val shouldExpand = if (velocity < -600f) true
-                                            else if (velocity > 600f) false
-                                            else detailsExpandProgress.value > 0.35f
-                                        detailsExpandProgress.animateTo(
-                                            targetValue = if (shouldExpand) 1f else 0f,
-                                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
-                                        )
-                                    }
-                                }
+                                val settleEpoch = ++state.sheetDragEpoch
+                                scope.launch { settleSheet(velocity, settleEpoch) }
                             }
                         )
                         .padding(top = 22.dp, bottom = 8.dp),
@@ -2782,6 +2828,7 @@ private fun BoxScope.OverlayDetailsSheet(
                     canEdit = !isSecureMode && !isTrashMode,
                     canPerformExternalActions = !isSecureMode && !isTrashMode,
                     topExpansionFraction = effectiveExpansion,
+                    bottomVisibleOffsetDp = currentTopOffsetDp,
                     preloadedCapabilities = currentCapabilities,
                     onMetadataUpdated = {
                         viewModel.syncMediaByIds(context, setOf(item.id))
@@ -2791,12 +2838,15 @@ private fun BoxScope.OverlayDetailsSheet(
                     },
                     onSetAsWallpaper = {
                         if (!isSecureMode && !isTrashMode && !item.isVideo) {
+                            val epoch = ++state.sheetDragEpoch
                             scope.launch {
-                                detailsPanelProgress.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(dampingRatio = 1.0f, stiffness = 300f)
-                                )
-                                onShowControlsChange(true)
+                                if (epoch == state.sheetDragEpoch) {
+                                    detailsPanelProgress.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 1.0f, stiffness = 300f)
+                                    )
+                                    onShowControlsChange(true)
+                                }
                             }
                             onSetAsWallpaper()
                         }
@@ -3100,17 +3150,12 @@ private fun CustomVideoControls(
                                             strokeWidth = 2.dp
                                         )
                                     } else {
-                                        Icon(
-                                            painter = androidx.compose.ui.res.painterResource(
-                                                id = if (isExportPressed) {
-                                                    com.prantiux.pixelgallery.R.drawable.ic_capture_frame_filled
-                                                } else {
-                                                    com.prantiux.pixelgallery.R.drawable.ic_capture_frame
-                                                }
-                                            ),
+                                        FontIcon(
+                                            unicode = FontIcons.PhotoCamera,
                                             contentDescription = "Export Frame",
                                             tint = controlsContentColor,
-                                            modifier = Modifier.size(18.dp)
+                                            size = 18.sp,
+                                            filled = isExportPressed
                                         )
                                     }
                                 }

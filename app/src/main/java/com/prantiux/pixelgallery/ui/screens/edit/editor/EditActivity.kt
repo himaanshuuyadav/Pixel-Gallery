@@ -124,7 +124,9 @@ class EditActivity : ComponentActivity() {
 
                 LaunchedEffect(intent.data) {
                     intent.data?.let {
-                        viewModel.setSourceData(this@EditActivity, it)
+                        if (viewModel.uri.value != it) {
+                            viewModel.setSourceData(this@EditActivity, it)
+                        }
                     }
                 }
                 val currentImage by viewModel.currentBitmap.collectAsStateWithLifecycle()
@@ -249,6 +251,30 @@ class EditActivity : ComponentActivity() {
                         scope.launch {
                             uri?.let { _ ->
                                 doSaveCopy()
+                            }
+                        }
+                    },
+                    onSaveCustom = { fmt, quality, scale ->
+                        scope.launch {
+                            uri?.let { _ ->
+                                viewModel.saveCopy(
+                                    context = this@EditActivity,
+                                    saveFormat = fmt,
+                                    customQuality = quality,
+                                    resizeScale = scale,
+                                    onSuccess = { savedUri, savedId ->
+                                        val resultIntent = android.content.Intent().apply {
+                                            putExtra("edit_action", "save_copy")
+                                            putExtra("saved_uri", savedUri)
+                                            putExtra("saved_id", savedId)
+                                        }
+                                        setResult(RESULT_OK, resultIntent)
+                                        finish()
+                                    },
+                                    onFail = {
+                                        Toast.makeText(this@EditActivity, "Failed to export image", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
                             }
                         }
                     },

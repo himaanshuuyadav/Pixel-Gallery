@@ -2548,10 +2548,16 @@ class MediaViewModel : ViewModel() {
     }
     var isDeletingForSecureMove = false
 
-    fun moveSelectedToSecureFolder(context: Context, secureRepository: com.prantiux.pixelgallery.data.SecureMediaRepository, pin: CharArray?, onComplete: (Boolean) -> Unit) {
+    fun moveSelectedToSecureFolder(
+        context: Context,
+        secureRepository: com.prantiux.pixelgallery.data.SecureMediaRepository,
+        pin: CharArray?,
+        explicitIds: List<Long>? = null,
+        onComplete: (Boolean) -> Unit
+    ) {
         viewModelScope.launch {
             try {
-                val selectedIds = _selectedItems.value.toList()
+                val selectedIds = explicitIds ?: _selectedItems.value.toList()
                 if (selectedIds.isEmpty()) {
                     onComplete(false)
                     return@launch
@@ -2598,7 +2604,7 @@ class MediaViewModel : ViewModel() {
                                 createdSecureFiles.toList()
                             )
                         )
-                        exitSelectionMode()
+                        if (explicitIds == null) exitSelectionMode()
                         onComplete(true)
                         return@launch
                     }

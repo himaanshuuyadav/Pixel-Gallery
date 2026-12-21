@@ -38,8 +38,8 @@ android {
         applicationId = "com.prantiux.pixelgallery"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.2"
+        versionCode = 5
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -172,9 +172,11 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
-    // ExoPlayer for video playback
+    // ExoPlayer & Media3 Transformer/Effects for video playback and editing
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-ui:1.5.0")
+    implementation("androidx.media3:media3-transformer:1.5.0")
+    implementation("androidx.media3:media3-effect:1.5.0")
 
     // Image Processing & Cropping
     implementation(project(":libs:cropper"))

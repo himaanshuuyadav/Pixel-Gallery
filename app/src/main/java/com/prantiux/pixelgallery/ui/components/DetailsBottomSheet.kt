@@ -1,4 +1,8 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalLayoutApi::class
+)
 
 package com.prantiux.pixelgallery.ui.components
 
@@ -30,6 +34,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -37,26 +42,42 @@ import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.prantiux.pixelgallery.media.EditableMediaMetadata
 import com.prantiux.pixelgallery.media.GpsEditAction
+import com.prantiux.pixelgallery.media.MediaDetailsExtractor
 import com.prantiux.pixelgallery.media.MediaMetadataDraft
 import com.prantiux.pixelgallery.media.MediaMetadataEditor
+import com.prantiux.pixelgallery.media.MediaRichDetails
 import com.prantiux.pixelgallery.media.MetadataSaveResult
+import com.prantiux.pixelgallery.media.PlaceSuggestion
 import com.prantiux.pixelgallery.model.MediaItem
 import com.prantiux.pixelgallery.ui.icons.FontIcon
 import com.prantiux.pixelgallery.ui.icons.FontIcons
@@ -97,6 +118,7 @@ fun DetailsBottomSheetContent(
     canEdit: Boolean = true,
     canPerformExternalActions: Boolean = true,
     topExpansionFraction: Float = 0f,
+    bottomVisibleOffsetDp: Dp = 0.dp,
     preloadedCapabilities: com.prantiux.pixelgallery.media.PhotoCapabilities? = null,
     onSetAsWallpaper: (() -> Unit)? = null,
     onMetadataUpdated: () -> Unit = {},
@@ -105,12 +127,15 @@ fun DetailsBottomSheetContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isSecureItem = mediaItem.uri.scheme == "secure"
-    val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy • h:mm a", Locale.getDefault()) }
+    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
+    val fullDateFormat = remember { SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()) }
+    val timeFormat = remember { SimpleDateFormat("h:mm:ss a", Locale.getDefault()) }
+    val editDateFormat = remember { SimpleDateFormat("MMM dd, yyyy • h:mm a", Locale.getDefault()) }
 
-    var cameraSummary by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
-    var videoSummary by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
-    var capabilityTags by remember(mediaItem.uri) { mutableStateOf<List<String>>(emptyList()) }
-    var exifLatLong by remember(mediaItem.uri) { mutableStateOf<Pair<Double, Double>?>(null) }
+    var richDetails by remember(mediaItem.uri) {
+        mutableStateOf(MediaDetailsExtractor.getCached(mediaItem))
+    }
+    var overridePlaceName by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
     var editableMeta by remember(mediaItem.uri) { mutableStateOf<EditableMediaMetadata?>(null) }
     var isMetadataLoaded by remember(mediaItem.uri) { mutableStateOf(false) }
 
@@ -118,6 +143,8 @@ fun DetailsBottomSheetContent(
     var overrideDisplayName by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
     var overrideDateTakenMs by remember(mediaItem.uri) { mutableStateOf<Long?>(null) }
     var overrideDescription by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
+    var overrideArtist by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
+    var overrideCopyright by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
     var overrideLatLong by remember(mediaItem.uri) { mutableStateOf<Pair<Double, Double>?>(null) }
     var gpsWasRemoved by remember(mediaItem.uri) { mutableStateOf(false) }
 
@@ -127,9 +154,15 @@ fun DetailsBottomSheetContent(
     var draftStem by remember(mediaItem.uri) { mutableStateOf("") }
     var draftDateTakenMs by remember(mediaItem.uri) { mutableLongStateOf(mediaItem.dateAdded * 1000L) }
     var draftDescription by remember(mediaItem.uri) { mutableStateOf("") }
+    var draftArtist by remember(mediaItem.uri) { mutableStateOf("") }
+    var draftCopyright by remember(mediaItem.uri) { mutableStateOf("") }
     var draftGpsMode by remember(mediaItem.uri) { mutableStateOf(GpsEditorMode.KEEP) }
     var draftLatText by remember(mediaItem.uri) { mutableStateOf("") }
     var draftLonText by remember(mediaItem.uri) { mutableStateOf("") }
+    var placeSearchQuery by remember(mediaItem.uri) { mutableStateOf("") }
+    var placeSuggestions by remember(mediaItem.uri) { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
+    var isSearchingPlaces by remember(mediaItem.uri) { mutableStateOf(false) }
+    var placeSearchAttempted by remember(mediaItem.uri) { mutableStateOf(false) }
     var isSavingMetadata by remember { mutableStateOf(false) }
     var saveErrorMessage by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -139,15 +172,17 @@ fun DetailsBottomSheetContent(
         onEditModeChanged(isEditingMetadata)
     }
 
-    val enterEditMode: () -> Unit = {
+    val resetDraftFields: () -> Unit = {
         val baseDisplayName = overrideDisplayName ?: editableMeta?.displayName ?: mediaItem.displayName
         val (stem, _) = MediaMetadataEditor.splitFileName(baseDisplayName)
         val baseDate = overrideDateTakenMs ?: editableMeta?.dateTakenMs ?: (mediaItem.dateAdded * 1000L)
         val baseDesc = overrideDescription ?: editableMeta?.description ?: ""
+        val baseArtist = overrideArtist ?: editableMeta?.artist ?: richDetails?.artist ?: ""
+        val baseCopyright = overrideCopyright ?: editableMeta?.copyright ?: richDetails?.copyright ?: ""
         val currentCoords = when {
             gpsWasRemoved -> null
             overrideLatLong != null -> overrideLatLong
-            exifLatLong != null -> exifLatLong
+            richDetails?.latLong != null -> richDetails?.latLong
             mediaItem.latitude != null && mediaItem.longitude != null -> mediaItem.latitude to mediaItem.longitude
             else -> null
         }
@@ -155,10 +190,19 @@ fun DetailsBottomSheetContent(
         draftStem = stem
         draftDateTakenMs = baseDate
         draftDescription = baseDesc
+        draftArtist = baseArtist
+        draftCopyright = baseCopyright
         draftGpsMode = GpsEditorMode.KEEP
         draftLatText = currentCoords?.let { String.format(Locale.US, "%.6f", it.first) } ?: ""
         draftLonText = currentCoords?.let { String.format(Locale.US, "%.6f", it.second) } ?: ""
+        placeSearchQuery = ""
+        placeSuggestions = emptyList()
+        placeSearchAttempted = false
         saveErrorMessage = null
+    }
+
+    val enterEditMode: () -> Unit = {
+        resetDraftFields()
         isEditingMetadata = true
     }
 
@@ -168,6 +212,9 @@ fun DetailsBottomSheetContent(
                 if (result.updatedDisplayName != baseMeta.displayName) add("Name")
                 if (abs(result.updatedDateTakenMs - baseMeta.dateTakenMs) >= 1000L) add("Date")
                 if (result.updatedDescription.trim() != baseMeta.description.trim()) add("Caption")
+                if (result.updatedArtist.trim() != baseMeta.artist.trim() ||
+                    result.updatedCopyright.trim() != baseMeta.copyright.trim()
+                ) add("Credits")
                 when (draft.gpsAction) {
                     is GpsEditAction.Remove -> add("GPS removed")
                     is GpsEditAction.Update -> add("Location")
@@ -177,15 +224,21 @@ fun DetailsBottomSheetContent(
             val summarySubtitle = result.partialNote
                 ?: if (changes.isNotEmpty()) changes.joinToString(" • ") else "Saved to file metadata"
 
+            MediaDetailsExtractor.invalidate(mediaItem.id)
             overrideDisplayName = result.updatedDisplayName
             overrideDateTakenMs = result.updatedDateTakenMs
             overrideDescription = result.updatedDescription
+            overrideArtist = result.updatedArtist
+            overrideCopyright = result.updatedCopyright
             overrideLatLong = result.updatedLatLong
+            overridePlaceName = null
             gpsWasRemoved = result.updatedLatLong == null
             editableMeta = baseMeta.copy(
                 displayName = result.updatedDisplayName,
                 dateTakenMs = result.updatedDateTakenMs,
                 description = result.updatedDescription,
+                artist = result.updatedArtist,
+                copyright = result.updatedCopyright,
                 latitude = result.updatedLatLong?.first,
                 longitude = result.updatedLatLong?.second
             )
@@ -196,6 +249,19 @@ fun DetailsBottomSheetContent(
                 title = "Metadata updated",
                 subtitle = summarySubtitle
             )
+            val updatedCoords = result.updatedLatLong
+            if (updatedCoords != null) {
+                scope.launch {
+                    val resolved = MediaDetailsExtractor.resolveLocationName(
+                        context,
+                        updatedCoords.first,
+                        updatedCoords.second
+                    )
+                    if (resolved != null) {
+                        overridePlaceName = resolved
+                    }
+                }
+            }
         }
 
     var pendingWriteDraft by remember { mutableStateOf<MediaMetadataDraft?>(null) }
@@ -234,8 +300,10 @@ fun DetailsBottomSheetContent(
             mimeType = mediaItem.mimeType,
             dateTakenMs = overrideDateTakenMs ?: (mediaItem.dateAdded * 1000L),
             description = overrideDescription ?: "",
-            latitude = if (gpsWasRemoved) null else (overrideLatLong?.first ?: exifLatLong?.first ?: mediaItem.latitude),
-            longitude = if (gpsWasRemoved) null else (overrideLatLong?.second ?: exifLatLong?.second ?: mediaItem.longitude),
+            artist = overrideArtist ?: richDetails?.artist ?: "",
+            copyright = overrideCopyright ?: richDetails?.copyright ?: "",
+            latitude = if (gpsWasRemoved) null else (overrideLatLong?.first ?: richDetails?.latLong?.first ?: mediaItem.latitude),
+            longitude = if (gpsWasRemoved) null else (overrideLatLong?.second ?: richDetails?.latLong?.second ?: mediaItem.longitude),
             supportsExifEdit = MediaMetadataEditor.supportsExifEdit(mediaItem)
         )
 
@@ -256,6 +324,8 @@ fun DetailsBottomSheetContent(
             stemName = draftStem,
             dateTakenMs = draftDateTakenMs,
             description = draftDescription,
+            artist = draftArtist,
+            copyright = draftCopyright,
             gpsAction = gpsAction
         )
 
@@ -286,108 +356,21 @@ fun DetailsBottomSheetContent(
     }
 
     LaunchedEffect(mediaItem.uri, preloadedCapabilities) {
-        cameraSummary = null
-        videoSummary = null
-        capabilityTags = emptyList()
-        exifLatLong = null
-        editableMeta = null
-        isMetadataLoaded = false
-
         if (!isSecureItem) {
+            richDetails = MediaDetailsExtractor.getCached(mediaItem)
+            editableMeta = null
+            isMetadataLoaded = false
+
             val loadedMeta = MediaMetadataEditor.readEditableMetadata(context, mediaItem)
             editableMeta = loadedMeta
             isMetadataLoaded = true
 
-            val extracted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val caps = preloadedCapabilities ?: try {
-                    com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.inspectMediaCapabilities(context, mediaItem)
-                } catch (_: Exception) {
-                    null
-                }
-                val tags = buildList {
-                    if (caps?.isUltraHdr == true) add("Ultra HDR")
-                    if (caps?.motionVideoFile != null) add("Motion Photo")
-                    if (caps?.isRaw == true) add("RAW")
-                    if (caps?.isBurst == true) add("Burst")
-                    if (caps?.is4k == true) add("4K")
-                }
-
-                if (!mediaItem.isVideo) {
-                    var camText: String? = null
-                    var latLng: Pair<Double, Double>? = null
-                    try {
-                        context.contentResolver.openInputStream(mediaItem.uri)?.use { stream ->
-                            val exif = androidx.exifinterface.media.ExifInterface(stream)
-                            val make = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE)?.trim()
-                            val model = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL)?.trim()
-                            val device = listOfNotNull(
-                                make?.takeIf { it.isNotEmpty() },
-                                model?.takeIf { it.isNotEmpty() && (make == null || !it.startsWith(make, ignoreCase = true)) }
-                            ).joinToString(" ").ifBlank { null }
-                            val fNum = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER)?.let { "f/$it" }
-                            val exposure = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME)
-                                ?.toDoubleOrNull()
-                                ?.let { secs ->
-                                    if (secs > 0 && secs < 1.0) "1/${kotlin.math.round(1.0 / secs).toInt()}s" else "${secs}s"
-                                }
-                            val focalLength = exif.getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, -1.0)
-                                .takeIf { it > 0.0 }
-                                ?.let { fl ->
-                                    val rounded = (fl * 10.0).roundToInt() / 10.0
-                                    if (rounded % 1.0 == 0.0) "${rounded.toInt()}mm" else "${rounded}mm"
-                                }
-                            val iso = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
-                                ?: exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_ISO_SPEED_RATINGS)
-                                    ?.let { "ISO $it" }
-                            val isoText = iso?.let { if (it.startsWith("ISO")) it else "ISO $it" }
-                            val colorSpace = when (exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_COLOR_SPACE, -1)) {
-                                1 -> "sRGB"
-                                else -> null
-                            }
-                            val specs = listOfNotNull(fNum, exposure, focalLength, isoText, colorSpace).joinToString(" • ").ifBlank { null }
-                            camText = listOfNotNull(device, specs).joinToString("\n").ifBlank { null }
-                            latLng = exif.latLong?.let { it[0] to it[1] }
-                        }
-                    } catch (_: Exception) {
-                    }
-                    QuadrupleDetails(camText, null, tags, latLng)
-                } else {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    val vidText = try {
-                        retriever.setDataSource(context, mediaItem.uri)
-                        val captureFps = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
-                            ?.toFloatOrNull()
-                        val computedFps = if (captureFps != null && captureFps > 0f) {
-                            captureFps
-                        } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                            val frames = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull()
-                            val durMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull()
-                            if (frames != null && durMs != null && durMs > 0f) (frames * 1000f) / durMs else null
-                        } else null
-                        val fpsLabel = computedFps?.takeIf { it in 1f..240f }?.let { "${it.roundToInt()} fps" }
-                        val bitrateBps = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
-                        val bitrateLabel = bitrateBps?.takeIf { it > 0L }?.let { bps ->
-                            if (bps >= 1_000_000L) String.format(Locale.US, "%.1f Mbps", bps / 1_000_000.0)
-                            else "${bps / 1_000L} kbps"
-                        }
-                        val codecMime = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
-                            ?.substringAfter('/')?.uppercase(Locale.US)
-                        listOfNotNull(fpsLabel, bitrateLabel, codecMime).joinToString(" • ").ifBlank { null }
-                    } catch (_: Exception) {
-                        null
-                    } finally {
-                        try {
-                            retriever.release()
-                        } catch (_: Exception) {
-                        }
-                    }
-                    QuadrupleDetails(null, vidText, tags, null)
-                }
-            }
-            cameraSummary = extracted.cameraSummary
-            videoSummary = extracted.videoSummary
-            capabilityTags = extracted.capabilities
-            exifLatLong = extracted.latLong
+            val details = MediaDetailsExtractor.extractDetails(context, mediaItem, preloadedCapabilities)
+            richDetails = details
+        } else {
+            richDetails = MediaDetailsExtractor.extractDetails(context, mediaItem, null)
+            editableMeta = null
+            isMetadataLoaded = true
         }
     }
 
@@ -401,24 +384,47 @@ fun DetailsBottomSheetContent(
     val effectiveDisplayName = overrideDisplayName ?: editableMeta?.displayName ?: mediaItem.displayName
     val effectiveDateMs = overrideDateTakenMs ?: editableMeta?.dateTakenMs ?: (mediaItem.dateAdded * 1000L)
     val effectiveDescription = (overrideDescription ?: editableMeta?.description ?: "").trim()
-    val formattedDate = remember(effectiveDateMs, dateFormat) {
-        dateFormat.format(Date(effectiveDateMs))
+    val formattedDateLine = remember(effectiveDateMs, fullDateFormat) {
+        fullDateFormat.format(Date(effectiveDateMs))
+    }
+    val formattedTimeLine = remember(effectiveDateMs, timeFormat, richDetails?.offsetTime) {
+        val baseTime = timeFormat.format(Date(effectiveDateMs))
+        val offset = richDetails?.offsetTime
+        if (!offset.isNullOrBlank()) "$baseTime • GMT$offset" else baseTime
     }
     val effectiveLat = when {
         gpsWasRemoved -> null
         overrideLatLong != null -> overrideLatLong!!.first
-        exifLatLong != null -> exifLatLong!!.first
+        richDetails?.latLong != null -> richDetails!!.latLong!!.first
         else -> mediaItem.latitude
     }
     val effectiveLon = when {
         gpsWasRemoved -> null
         overrideLatLong != null -> overrideLatLong!!.second
-        exifLatLong != null -> exifLatLong!!.second
+        richDetails?.latLong != null -> richDetails!!.latLong!!.second
         else -> mediaItem.longitude
     }
+    val effectivePlaceName = when {
+        gpsWasRemoved -> null
+        overridePlaceName != null -> overridePlaceName
+        richDetails?.resolvedPlaceName != null -> richDetails?.resolvedPlaceName
+        else -> mediaItem.location
+    } ?: "Location coordinates"
 
-    val navBarsBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val copyToClipboard: (String, String) -> Unit = { label, text ->
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        if (cm != null) {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+            metadataFeedback = MetadataFeedback(
+                eventId = System.currentTimeMillis(),
+                title = "$label copied",
+                subtitle = text.lineSequence().firstOrNull()?.take(48) ?: "Copied to clipboard"
+            )
+        }
+    }
+
+    val navBarsBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
+    val statusBarTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val viewScrollState = rememberScrollState()
     val editScrollState = rememberScrollState()
 
@@ -428,14 +434,14 @@ fun DetailsBottomSheetContent(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.ime))
             } else {
                 Modifier
                     .fillMaxSize()
                     .padding(top = statusBarTop * topExpansionFraction.coerceIn(0f, 1f))
             }
         ) {
-            // Persistent Sheet Header Row with Animated Title & Single Metadata Edit Trigger
+            // Persistent Sheet Header Row with Animated Title, Format Chip & Metadata Edit Trigger
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -444,19 +450,41 @@ fun DetailsBottomSheetContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AnimatedContent(
-                    targetState = isEditingMetadata,
-                    transitionSpec = {
-                        fadeIn(tween(200)) togetherWith fadeOut(tween(150))
-                    },
-                    label = "details_header_title"
-                ) { editing ->
-                    Text(
-                        text = if (editing) "Edit metadata" else "Details",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    AnimatedContent(
+                        targetState = isEditingMetadata,
+                        transitionSpec = {
+                            fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                        },
+                        label = "details_header_title"
+                    ) { editing ->
+                        Text(
+                            text = if (editing) "Edit metadata" else "Details",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    val formatBadge = richDetails?.formatBadge
+                    if (!isEditingMetadata && !formatBadge.isNullOrBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                        ) {
+                            Text(
+                                text = formatBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
 
                 if (!isSecureItem && canEdit) {
@@ -499,6 +527,17 @@ fun DetailsBottomSheetContent(
                 }
             }
 
+            val isScrolled = if (isEditingMetadata) editScrollState.value > 0 else viewScrollState.value > 0
+            val dividerAlpha by animateFloatAsState(
+                targetValue = if (isScrolled) 0.4f else 0f,
+                animationSpec = tween(160),
+                label = "details_header_divider"
+            )
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = dividerAlpha)
+            )
+
             // Smooth Animated Transition Between View Mode & Inline Metadata Editor (finite bounds)
             AnimatedContent(
                 targetState = isEditingMetadata,
@@ -527,7 +566,7 @@ fun DetailsBottomSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(top = 2.dp, bottom = 12.dp),
+                                    .padding(top = 2.dp, bottom = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (!mediaItem.isVideo) {
@@ -553,14 +592,32 @@ fun DetailsBottomSheetContent(
                                     icon = null,
                                     onClick = { launchOpenIn(context, mediaItem.uri, mediaItem.mimeType) }
                                 )
+                                DetailsActionPill(
+                                    label = "Copy details",
+                                    icon = FontIcons.Copy,
+                                    onClick = {
+                                        val summary = buildCopySummary(
+                                            displayName = effectiveDisplayName,
+                                            dateLine = "$formattedDateLine • $formattedTimeLine",
+                                            mediaItem = mediaItem,
+                                            richDetails = richDetails,
+                                            lat = effectiveLat,
+                                            lon = effectiveLon,
+                                            placeName = if (effectiveLat != null) effectivePlaceName else null
+                                        )
+                                        copyToClipboard("Details", summary)
+                                    }
+                                )
                             }
                         }
 
-                        // Grouped metadata cards (Settings-style)
+                        // Primary metadata card group
                         DetailInfoCard(
                             icon = FontIcons.Image,
-                            label = "Name",
+                            label = "File Name",
                             value = effectiveDisplayName,
+                            badgeText = mediaItem.bucketName.takeIf { it.isNotBlank() && !isSecureItem },
+                            onCopy = { copyToClipboard("File name", effectiveDisplayName) },
                             position = DetailCardPosition.TOP
                         )
 
@@ -568,8 +625,8 @@ fun DetailsBottomSheetContent(
 
                         DetailInfoCard(
                             icon = FontIcons.CalendarToday,
-                            label = "Date Taken",
-                            value = formattedDate,
+                            label = "Date & Time Taken",
+                            value = "$formattedDateLine\n$formattedTimeLine",
                             position = DetailCardPosition.MIDDLE
                         )
 
@@ -579,26 +636,7 @@ fun DetailsBottomSheetContent(
                                 icon = FontIcons.Details,
                                 label = "Description",
                                 value = effectiveDescription,
-                                position = DetailCardPosition.MIDDLE
-                            )
-                        }
-
-                        if (cameraSummary != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            DetailInfoCard(
-                                icon = FontIcons.CameraAlt,
-                                label = "Camera",
-                                value = cameraSummary!!,
-                                position = DetailCardPosition.MIDDLE
-                            )
-                        }
-
-                        if (videoSummary != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            DetailInfoCard(
-                                icon = FontIcons.VideoLibrary,
-                                label = "Video",
-                                value = videoSummary!!,
+                                onCopy = { copyToClipboard("Description", effectiveDescription) },
                                 position = DetailCardPosition.MIDDLE
                             )
                         }
@@ -607,45 +645,112 @@ fun DetailsBottomSheetContent(
 
                         SpecsInfoCard(
                             mediaItem = mediaItem,
-                            extraSpecs = capabilityTags,
+                            richDetails = richDetails,
                             position = DetailCardPosition.BOTTOM
                         )
 
-                        // Location Section (ONLY if GPS data exists)
-                        if (effectiveLat != null && effectiveLon != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LocationCard(
-                                latitude = effectiveLat,
-                                longitude = effectiveLon,
-                                locationName = mediaItem.location ?: "Location coordinates"
+                        // Rich Camera Card (Photos with EXIF)
+                        val hasCameraInfo = richDetails?.let { d ->
+                            d.cameraMakeModel != null || d.lensModel != null ||
+                                d.aperture != null || d.shutterSpeed != null ||
+                                d.focalLength != null || d.iso != null ||
+                                d.exposureBias != null || d.flashLabel != null ||
+                                d.whiteBalance != null || d.colorSpace != null
+                        } == true
+                        if (!mediaItem.isVideo && hasCameraInfo) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            CameraCaptureCard(details = richDetails!!)
+                        }
+
+                        // Rich Video Card (Videos)
+                        val hasVideoInfo = richDetails?.let { d ->
+                            d.durationLabel != null || d.fpsLabel != null ||
+                                d.bitrateLabel != null || d.videoCodec != null ||
+                                d.audioSummary != null || d.hdrFormat != null
+                        } == true
+                        if (mediaItem.isVideo && hasVideoInfo) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            VideoTechnicalCard(details = richDetails!!)
+                        }
+
+                        // Credits / Author & Copyright (when present)
+                        val effectiveArtistText = (overrideArtist ?: editableMeta?.artist ?: richDetails?.artist ?: "").trim()
+                        val effectiveCopyrightText = (overrideCopyright ?: editableMeta?.copyright ?: richDetails?.copyright ?: "").trim()
+                        if (effectiveArtistText.isNotEmpty() || effectiveCopyrightText.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            CreditsInfoCard(
+                                artist = effectiveArtistText.takeIf { it.isNotEmpty() },
+                                copyright = effectiveCopyrightText.takeIf { it.isNotEmpty() },
+                                onCopy = { label, text -> copyToClipboard(label, text) }
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        // Color Palette Swatches Card (Photos)
+                        val paletteColors = richDetails?.paletteColors.orEmpty()
+                        if (!mediaItem.isVideo && paletteColors.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            ColorPaletteCard(
+                                colors = paletteColors,
+                                onCopyHex = { hex -> copyToClipboard("Color hex", hex) }
+                            )
+                        }
 
-                        FilePathCard(filePath = mediaItem.path)
+                        // Location & Option A Map Card (Photos AND geotagged Videos)
+                        if (effectiveLat != null && effectiveLon != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LocationCard(
+                                latitude = effectiveLat,
+                                longitude = effectiveLon,
+                                altitudeMeters = richDetails?.altitudeMeters,
+                                locationName = effectivePlaceName,
+                                isDarkTheme = isDarkTheme,
+                                allowOnlineTiles = !isSecureItem,
+                                onCopyCoordinates = {
+                                    val coordStr = String.format(Locale.US, "%.6f, %.6f", effectiveLat, effectiveLon)
+                                    copyToClipboard("Coordinates", coordStr)
+                                }
+                            )
+                        }
 
-                        Spacer(modifier = Modifier.height(16.dp + navBarsBottom))
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        FilePathCard(
+                            filePath = mediaItem.path,
+                            albumName = mediaItem.bucketName.takeIf { it.isNotBlank() && !isSecureItem },
+                            onCopyPath = { copyToClipboard("File path", mediaItem.path) }
+                        )
+
+                        Spacer(modifier = Modifier.height(24.dp + navBarsBottom))
                     }
                 } else {
                     val baseDisplayName = overrideDisplayName ?: editableMeta?.displayName ?: mediaItem.displayName
                     val (origStem, ext) = remember(baseDisplayName) { MediaMetadataEditor.splitFileName(baseDisplayName) }
                     val baseDateMs = overrideDateTakenMs ?: editableMeta?.dateTakenMs ?: (mediaItem.dateAdded * 1000L)
                     val baseDesc = overrideDescription ?: editableMeta?.description ?: ""
+                    val baseArtist = overrideArtist ?: editableMeta?.artist ?: richDetails?.artist ?: ""
+                    val baseCopyright = overrideCopyright ?: editableMeta?.copyright ?: richDetails?.copyright ?: ""
                     val supportsExif = editableMeta?.supportsExifEdit ?: MediaMetadataEditor.supportsExifEdit(mediaItem)
 
-                    val editedFormattedDate = remember(draftDateTakenMs, dateFormat) {
-                        dateFormat.format(Date(draftDateTakenMs))
+                    val editedFormattedDateLine = remember(draftDateTakenMs, fullDateFormat) {
+                        fullDateFormat.format(Date(draftDateTakenMs))
+                    }
+                    val editedFormattedTimeLine = remember(draftDateTakenMs, timeFormat) {
+                        timeFormat.format(Date(draftDateTakenMs))
                     }
                     val resolvedName = MediaMetadataEditor.buildUpdatedDisplayName(draftStem, baseDisplayName)
                     val hasNameError = resolvedName == null
-                    val hasGpsError = draftGpsMode == GpsEditorMode.EDIT &&
-                        MediaMetadataEditor.parseCoordinates(draftLatText, draftLonText) == null
+                    val parsedEditCoords = MediaMetadataEditor.parseCoordinates(draftLatText, draftLonText)
+                    val hasGpsError = draftGpsMode == GpsEditorMode.EDIT && parsedEditCoords == null
 
-                    val hasChanges = (resolvedName != null && resolvedName != baseDisplayName) ||
-                        abs(draftDateTakenMs - baseDateMs) >= 1000L ||
-                        (supportsExif && draftDescription.trim() != baseDesc.trim()) ||
-                        (supportsExif && draftGpsMode != GpsEditorMode.KEEP)
+                    val pendingChangeCount = listOf(
+                        resolvedName != null && resolvedName != baseDisplayName,
+                        abs(draftDateTakenMs - baseDateMs) >= 1000L,
+                        supportsExif && draftDescription.trim() != baseDesc.trim(),
+                        supportsExif && draftArtist.trim() != baseArtist.trim(),
+                        supportsExif && draftCopyright.trim() != baseCopyright.trim(),
+                        supportsExif && draftGpsMode != GpsEditorMode.KEEP
+                    ).count { it }
+                    val hasChanges = pendingChangeCount > 0
 
                     Column(modifier = Modifier.fillMaxSize()) {
                         Column(
@@ -659,6 +764,37 @@ fun DetailsBottomSheetContent(
                                 .padding(horizontal = 20.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (hasChanges) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                    ) {
+                                        Text(
+                                            text = if (pendingChangeCount == 1) "1 pending change" else "$pendingChangeCount pending changes",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { resetDraftFields() },
+                                        enabled = !isSavingMetadata
+                                    ) {
+                                        Text("Reset all", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+
                             // File Name Card (TOP)
                             Surface(
                                 shape = detailCardShape(DetailCardPosition.TOP),
@@ -691,32 +827,34 @@ fun DetailsBottomSheetContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        OutlinedTextField(
+                                        ExpressiveEditTextField(
                                             value = draftStem,
                                             onValueChange = {
                                                 draftStem = it
                                                 saveErrorMessage = null
                                             },
+                                            placeholder = origStem,
                                             singleLine = true,
                                             isError = hasNameError,
-                                            placeholder = { Text(origStem) },
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .bringIntoViewOnFocus()
+                                            modifier = Modifier.weight(1f)
                                         )
                                         if (ext.isNotEmpty()) {
                                             Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                modifier = Modifier.height(52.dp)
                                             ) {
-                                                Text(
-                                                    text = ext,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                                ) {
+                                                    Text(
+                                                        text = ext,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -765,10 +903,15 @@ fun DetailsBottomSheetContent(
                                             )
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = editedFormattedDate,
+                                                text = editedFormattedDateLine,
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = editedFormattedTimeLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
@@ -823,6 +966,29 @@ fun DetailsBottomSheetContent(
                                             Text("Change time", maxLines = 1)
                                         }
                                     }
+
+                                    // Quick date/time shift & preset chips
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        EditorQuickChip(label = "-1 hr") {
+                                            draftDateTakenMs = (draftDateTakenMs - 3_600_000L).coerceAtLeast(0L)
+                                        }
+                                        EditorQuickChip(label = "+1 hr") {
+                                            draftDateTakenMs += 3_600_000L
+                                        }
+                                        EditorQuickChip(label = "Now") {
+                                            draftDateTakenMs = System.currentTimeMillis()
+                                        }
+                                        if (abs(draftDateTakenMs - baseDateMs) >= 1000L) {
+                                            EditorQuickChip(label = "Reset") {
+                                                draftDateTakenMs = baseDateMs
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -855,25 +1021,81 @@ fun DetailsBottomSheetContent(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        OutlinedTextField(
+                                        ExpressiveEditTextField(
                                             value = draftDescription,
                                             onValueChange = {
                                                 draftDescription = it
                                                 saveErrorMessage = null
                                             },
+                                            placeholder = "Add a caption or note",
                                             minLines = 2,
                                             maxLines = 4,
-                                            placeholder = { Text("Add a caption or note") },
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .bringIntoViewOnFocus()
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+
+                                // EXIF Author & Copyright Card (MIDDLE)
+                                Surface(
+                                    shape = detailCardShape(DetailCardPosition.MIDDLE),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            FontIcon(
+                                                unicode = FontIcons.CameraAlt,
+                                                contentDescription = null,
+                                                size = 20.sp,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "Author & Copyright",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        ExpressiveEditTextField(
+                                            value = draftArtist,
+                                            onValueChange = {
+                                                draftArtist = it
+                                                saveErrorMessage = null
+                                            },
+                                            label = "Photographer / Author",
+                                            placeholder = "e.g. Alex Rivera",
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        ExpressiveEditTextField(
+                                            value = draftCopyright,
+                                            onValueChange = {
+                                                draftCopyright = it
+                                                saveErrorMessage = null
+                                            },
+                                            label = "Copyright",
+                                            placeholder = "e.g. © 2026 Alex Rivera",
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                     }
                                 }
 
                                 // EXIF GPS Location Card (BOTTOM)
                                 val hasExistingCoords = effectiveLat != null && effectiveLon != null
+                                LaunchedEffect(draftGpsMode) {
+                                    if (draftGpsMode == GpsEditorMode.EDIT) {
+                                        kotlinx.coroutines.delay(240)
+                                        editScrollState.animateScrollTo(editScrollState.maxValue)
+                                    }
+                                }
                                 Surface(
                                     shape = detailCardShape(DetailCardPosition.BOTTOM),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -981,42 +1203,188 @@ fun DetailsBottomSheetContent(
                                             enter = expandVertically() + fadeIn(),
                                             exit = shrinkVertically() + fadeOut()
                                         ) {
-                                            Row(
+                                            val runPlaceSearch: () -> Unit = {
+                                                val q = placeSearchQuery.trim()
+                                                if (q.length >= 2 && !isSearchingPlaces) {
+                                                    scope.launch {
+                                                        isSearchingPlaces = true
+                                                        placeSearchAttempted = true
+                                                        placeSuggestions = MediaDetailsExtractor.searchPlaces(context, q)
+                                                        isSearchingPlaces = false
+                                                        kotlinx.coroutines.delay(80)
+                                                        editScrollState.animateScrollTo(editScrollState.maxValue)
+                                                    }
+                                                }
+                                            }
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(top = 4.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                OutlinedTextField(
-                                                    value = draftLatText,
-                                                    onValueChange = {
-                                                        draftLatText = it
-                                                        saveErrorMessage = null
-                                                    },
-                                                    label = { Text("Latitude") },
-                                                    singleLine = true,
-                                                    isError = hasGpsError,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    shape = RoundedCornerShape(14.dp),
+                                                // Free Geocoder place / city search bar
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    ExpressiveEditTextField(
+                                                        value = placeSearchQuery,
+                                                        onValueChange = {
+                                                            placeSearchQuery = it
+                                                            if (it.isBlank()) {
+                                                                placeSuggestions = emptyList()
+                                                                placeSearchAttempted = false
+                                                            }
+                                                        },
+                                                        placeholder = "Search city, landmark, address",
+                                                        singleLine = true,
+                                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                        keyboardActions = KeyboardActions(onSearch = { runPlaceSearch() }),
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    FilledTonalIconButton(
+                                                        onClick = runPlaceSearch,
+                                                        enabled = placeSearchQuery.trim().length >= 2 && !isSearchingPlaces,
+                                                        modifier = Modifier.size(50.dp),
+                                                        shape = RoundedCornerShape(16.dp)
+                                                    ) {
+                                                        if (isSearchingPlaces) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(18.dp),
+                                                                strokeWidth = 2.dp
+                                                            )
+                                                        } else {
+                                                            FontIcon(
+                                                                unicode = FontIcons.Search,
+                                                                contentDescription = "Search place",
+                                                                size = 20.sp,
+                                                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                if (placeSuggestions.isNotEmpty()) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        placeSuggestions.forEach { place ->
+                                                            Surface(
+                                                                onClick = {
+                                                                    draftLatText = String.format(Locale.US, "%.6f", place.latitude)
+                                                                    draftLonText = String.format(Locale.US, "%.6f", place.longitude)
+                                                                    placeSuggestions = emptyList()
+                                                                    placeSearchAttempted = false
+                                                                    saveErrorMessage = null
+                                                                },
+                                                                shape = RoundedCornerShape(12.dp),
+                                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                modifier = Modifier.fillMaxWidth()
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically
+                                                                ) {
+                                                                    FontIcon(
+                                                                        unicode = FontIcons.LocationOn,
+                                                                        contentDescription = null,
+                                                                        size = 16.sp,
+                                                                        tint = MaterialTheme.colorScheme.primary
+                                                                    )
+                                                                    Column(modifier = Modifier.weight(1f)) {
+                                                                        Text(
+                                                                            text = place.title,
+                                                                            style = MaterialTheme.typography.labelLarge,
+                                                                            color = MaterialTheme.colorScheme.onSurface
+                                                                        )
+                                                                        if (place.subtitle.isNotBlank()) {
+                                                                            Text(
+                                                                                text = place.subtitle,
+                                                                                style = MaterialTheme.typography.bodySmall,
+                                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                                maxLines = 1,
+                                                                                overflow = TextOverflow.Ellipsis
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                } else if (placeSearchAttempted && !isSearchingPlaces) {
+                                                    Text(
+                                                        text = "No matching places found. Check network or refine query.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    ExpressiveEditTextField(
+                                                        value = draftLatText,
+                                                        onValueChange = { raw ->
+                                                            // Auto-split "lat, lon" if pasted into Latitude
+                                                            val splitMatch = Regex("""^\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*$""").matchEntire(raw)
+                                                            if (splitMatch != null) {
+                                                                draftLatText = splitMatch.groupValues[1]
+                                                                draftLonText = splitMatch.groupValues[2]
+                                                            } else {
+                                                                draftLatText = raw
+                                                            }
+                                                            saveErrorMessage = null
+                                                        },
+                                                        label = "Latitude",
+                                                        singleLine = true,
+                                                        isError = hasGpsError,
+                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    ExpressiveEditTextField(
+                                                        value = draftLonText,
+                                                        onValueChange = {
+                                                            draftLonText = it
+                                                            saveErrorMessage = null
+                                                        },
+                                                        label = "Longitude",
+                                                        singleLine = true,
+                                                        isError = hasGpsError,
+                                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        val editModeMapCoords: Pair<Double, Double>? = when (draftGpsMode) {
+                                            GpsEditorMode.KEEP -> if (effectiveLat != null && effectiveLon != null) effectiveLat to effectiveLon else null
+                                            GpsEditorMode.EDIT -> parsedEditCoords
+                                            GpsEditorMode.REMOVE -> null
+                                        }
+                                        AnimatedVisibility(
+                                            visible = editModeMapCoords != null,
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut()
+                                        ) {
+                                            editModeMapCoords?.let { (lat, lon) ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     modifier = Modifier
-                                                        .weight(1f)
-                                                        .bringIntoViewOnFocus()
-                                                )
-                                                OutlinedTextField(
-                                                    value = draftLonText,
-                                                    onValueChange = {
-                                                        draftLonText = it
-                                                        saveErrorMessage = null
-                                                    },
-                                                    label = { Text("Longitude") },
-                                                    singleLine = true,
-                                                    isError = hasGpsError,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .bringIntoViewOnFocus()
-                                                )
+                                                        .fillMaxWidth()
+                                                        .padding(top = 2.dp)
+                                                ) {
+                                                    SlippyMapPreviewBox(
+                                                        latitude = lat,
+                                                        longitude = lon,
+                                                        zoom = 15,
+                                                        isDarkTheme = isDarkTheme,
+                                                        allowOnlineTiles = true,
+                                                        height = 128.dp
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1137,9 +1505,14 @@ fun DetailsBottomSheetContent(
             }
         }
 
+        val visibleBottomPadding = if (isEditingMetadata) {
+            navBarsBottom + 16.dp
+        } else {
+            navBarsBottom + bottomVisibleOffsetDp + 16.dp
+        }
         MetadataSavedFeedbackHost(
             feedback = metadataFeedback,
-            bottomPadding = navBarsBottom + 16.dp,
+            bottomPadding = visibleBottomPadding,
             onDismiss = { metadataFeedback = null },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
@@ -1238,6 +1611,8 @@ private fun DetailInfoCard(
     icon: String,
     label: String,
     value: String,
+    badgeText: String? = null,
+    onCopy: (() -> Unit)? = null,
     position: DetailCardPosition
 ) {
     Surface(
@@ -1248,32 +1623,66 @@ private fun DetailInfoCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             FontIcon(
                 unicode = icon,
                 contentDescription = null,
-                size = 24.sp,
+                size = 22.sp,
                 tint = MaterialTheme.colorScheme.primary
             )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!badgeText.isNullOrBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                SelectionContainer {
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            if (onCopy != null) {
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    FontIcon(
+                        unicode = FontIcons.Copy,
+                        contentDescription = "Copy $label",
+                        size = 18.sp,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -1282,15 +1691,10 @@ private fun DetailInfoCard(
 @Composable
 private fun SpecsInfoCard(
     mediaItem: MediaItem,
-    extraSpecs: List<String> = emptyList(),
+    richDetails: MediaRichDetails?,
     position: DetailCardPosition
 ) {
-    val sizeKB = mediaItem.size / 1024
-    val sizeFormatted = if (sizeKB > 1024) {
-        String.format(Locale.US, "%.1f MB", sizeKB / 1024.0)
-    } else {
-        "$sizeKB KB"
-    }
+    val sizeFormatted = formatReadableSize(mediaItem.size)
 
     Surface(
         shape = detailCardShape(position),
@@ -1300,15 +1704,16 @@ private fun SpecsInfoCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             FontIcon(
                 unicode = FontIcons.Info,
                 contentDescription = null,
-                size = 24.sp,
-                tint = MaterialTheme.colorScheme.primary
+                size = 22.sp,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = 2.dp)
             )
 
             Column(
@@ -1316,16 +1721,15 @@ private fun SpecsInfoCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Specs",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "File Specifications",
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     SpecPill(text = sizeFormatted)
                     if (!mediaItem.isVideo && mediaItem.width > 0 && mediaItem.height > 0) {
@@ -1335,11 +1739,178 @@ private fun SpecsInfoCard(
                     if (mediaItem.width > 0 && mediaItem.height > 0) {
                         SpecPill(text = "${mediaItem.width} × ${mediaItem.height}")
                     }
-                    extraSpecs.forEach { spec ->
-                        SpecPill(text = spec)
+                    richDetails?.aspectRatioLabel?.let { ratio ->
+                        SpecPill(text = ratio)
+                    }
+                    if (mediaItem.isVideo) {
+                        val durationText = richDetails?.durationLabel
+                            ?: if (mediaItem.duration > 0L) MediaDetailsExtractor.formatDuration(mediaItem.duration) else null
+                        durationText?.let { SpecPill(text = it) }
+                    }
+                    richDetails?.capabilityTags?.forEach { spec ->
+                        SpecPill(text = spec, highlighted = true)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CameraCaptureCard(details: MediaRichDetails) {
+    val metricItems = buildList {
+        details.aperture?.let { add("Aperture" to it) }
+        details.shutterSpeed?.let { add("Shutter" to it) }
+        val focalCombined = listOfNotNull(details.focalLength, details.focalLength35mm).joinToString(" • ").ifBlank { null }
+        focalCombined?.let { add("Focal Length" to it) }
+        details.iso?.let { add("ISO" to it.removePrefix("ISO ")) }
+        details.exposureBias?.let { add("Exposure" to it) }
+        details.exposureProgram?.let { add("Mode" to it) }
+        details.meteringMode?.let { add("Metering" to it) }
+        details.flashLabel?.let { add("Flash" to it) }
+        details.whiteBalance?.let { add("White Balance" to it) }
+        details.colorSpace?.let { add("Color" to it) }
+    }
+
+    Surface(
+        shape = detailCardShape(DetailCardPosition.SINGLE),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FontIcon(
+                    unicode = FontIcons.CameraAlt,
+                    contentDescription = null,
+                    size = 22.sp,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = details.cameraMakeModel ?: "Camera Settings",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!details.lensModel.isNullOrBlank()) {
+                        Text(
+                            text = details.lensModel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (metricItems.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    metricItems.forEach { (title, value) ->
+                        MetadataMetricTile(label = title, value = value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoTechnicalCard(details: MediaRichDetails) {
+    val metricItems = buildList {
+        details.durationLabel?.let { add("Duration" to it) }
+        details.fpsLabel?.let { add("Frame Rate" to it) }
+        details.bitrateLabel?.let { add("Bitrate" to it) }
+        details.videoCodec?.let { add("Video Codec" to it) }
+        details.audioSummary?.let { add("Audio" to it) }
+        details.hdrFormat?.let { add("Dynamic Range" to it) }
+    }
+
+    Surface(
+        shape = detailCardShape(DetailCardPosition.SINGLE),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                FontIcon(
+                    unicode = FontIcons.VideoLibrary,
+                    contentDescription = null,
+                    size = 22.sp,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Video & Audio",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!details.hdrFormat.isNullOrBlank()) {
+                    SpecPill(text = details.hdrFormat, highlighted = true)
+                }
+            }
+
+            if (metricItems.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    metricItems.forEach { (title, value) ->
+                        MetadataMetricTile(label = title, value = value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataMetricTile(
+    label: String,
+    value: String
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
@@ -1360,10 +1931,17 @@ private fun detailCardShape(position: DetailCardPosition): androidx.compose.foun
  * Small pill-style tag for file specs
  */
 @Composable
-private fun SpecPill(text: String) {
+private fun SpecPill(
+    text: String,
+    highlighted: Boolean = false
+) {
     Surface(
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+        },
         modifier = Modifier.height(28.dp)
     ) {
         Box(
@@ -1373,26 +1951,39 @@ private fun SpecPill(text: String) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.Medium
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
 }
 
 /**
- * Location Card Component
- * Shows map preview with pin marker and location name
+ * Option A Map & Location Card Component:
+ * Renders a full-card 2x2 OpenStreetMap tile mosaic via explicit Compose Layout centered on exact
+ * GPS coordinates, with +/- zoom controls, offline canvas fallback, Geocoder place name & Copy.
  */
 @Composable
 private fun LocationCard(
     latitude: Double,
     longitude: Double,
-    locationName: String
+    altitudeMeters: Double?,
+    locationName: String,
+    isDarkTheme: Boolean,
+    allowOnlineTiles: Boolean,
+    onCopyCoordinates: () -> Unit
 ) {
     val context = LocalContext.current
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    val accentLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+    var mapZoom by remember(latitude, longitude) { mutableIntStateOf(15) }
+    val coordsText = remember(latitude, longitude, altitudeMeters) {
+        val base = String.format(Locale.US, "%.6f, %.6f", latitude, longitude)
+        val altText = altitudeMeters?.let { " • ${it.roundToInt()} m" }.orEmpty()
+        base + altText
+    }
 
     Card(
         modifier = Modifier
@@ -1406,72 +1997,81 @@ private fun LocationCard(
                     com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
                 }
             },
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            // Privacy-first offline map coordinate canvas (no network tile requests)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cols = 8
-                    val rows = 4
-                    for (c in 1 until cols) {
-                        val x = size.width * c / cols
-                        drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                    }
-                    for (r in 1 until rows) {
-                        val y = size.height * r / rows
-                        drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                    }
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    drawCircle(accentLineColor, radius = 28.dp.toPx(), center = Offset(cx, cy))
-                    drawCircle(accentLineColor, radius = 48.dp.toPx(), center = Offset(cx, cy))
-                }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                SlippyMapPreviewBox(
+                    latitude = latitude,
+                    longitude = longitude,
+                    zoom = mapZoom,
+                    isDarkTheme = isDarkTheme,
+                    allowOnlineTiles = allowOnlineTiles,
+                    height = 160.dp
+                )
 
-                // Pin marker overlay
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
+                // Quick in-card Zoom -/+ controls
+                if (allowOnlineTiles) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(32.dp),
-                        shadowElevation = 4.dp
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            FontIcon(
-                                unicode = FontIcons.LocationOn,
-                                contentDescription = "Location pin",
-                                tint = MaterialTheme.colorScheme.onError,
-                                size = 20.sp,
-                                filled = true
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = mapZoom > 11) {
+                                        mapZoom = (mapZoom - 1).coerceAtLeast(11)
+                                    }
+                            ) {
+                                Text(
+                                    text = "−",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (mapZoom > 11) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = mapZoom < 18) {
+                                        mapZoom = (mapZoom + 1).coerceAtMost(18)
+                                    }
+                            ) {
+                                Text(
+                                    text = "+",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (mapZoom < 18) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Location name below preview
+            // Location name, coordinates & copy button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp),
+                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1479,7 +2079,7 @@ private fun LocationCard(
                     unicode = FontIcons.LocationOn,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    size = 20.sp,
+                    size = 22.sp,
                     filled = true
                 )
 
@@ -1491,12 +2091,24 @@ private fun LocationCard(
                         text = locationName,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "${String.format(Locale.US, "%.6f", latitude)}, ${String.format(Locale.US, "%.6f", longitude)}",
+                        text = coordsText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                IconButton(
+                    onClick = onCopyCoordinates,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    FontIcon(
+                        unicode = FontIcons.Copy,
+                        contentDescription = "Copy coordinates",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 18.sp
                     )
                 }
 
@@ -1504,19 +2116,401 @@ private fun LocationCard(
                     unicode = FontIcons.KeyboardArrowRight,
                     contentDescription = "Open in Maps",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    size = 18.sp
+                    size = 20.sp
                 )
             }
         }
     }
 }
 
+@Composable
+private fun SlippyMapPreviewBox(
+    latitude: Double,
+    longitude: Double,
+    zoom: Int,
+    isDarkTheme: Boolean,
+    allowOnlineTiles: Boolean,
+    height: Dp
+) {
+    val context = LocalContext.current
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val accentLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+    val mapSpec = remember(latitude, longitude, isDarkTheme, zoom) {
+        MediaDetailsExtractor.buildSlippyMapGrid(
+            latitude = latitude,
+            longitude = longitude,
+            isDarkTheme = isDarkTheme,
+            zoom = zoom
+        )
+    }
+    val userAgent = remember {
+        "PixelGallery/${com.prantiux.pixelgallery.BuildConfig.VERSION_NAME} (Android)"
+    }
+    val darkMapColorFilter = remember(isDarkTheme) {
+        if (isDarkTheme) {
+            ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        0.517f, -1.287f, -0.130f, 0f, 235f,
+                        -0.383f, -0.387f, -0.130f, 0f, 235f,
+                        -0.383f, -1.287f, 0.770f, 0f, 235f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        } else null
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clipToBounds(),
+        contentAlignment = Alignment.Center
+    ) {
+        // Instant offline coordinate-grid fallback underneath tiles
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cols = 8
+            val rows = 5
+            for (c in 1 until cols) {
+                val x = size.width * c / cols
+                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+            }
+            for (r in 1 until rows) {
+                val y = size.height * r / rows
+                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+            }
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            drawCircle(accentLineColor, radius = 30.dp.toPx(), center = Offset(cx, cy))
+            drawCircle(accentLineColor, radius = 52.dp.toPx(), center = Offset(cx, cy))
+        }
+
+        // Explicit Layout places each of the 2x2 tiles edge-to-edge without requiredSize centering shifts
+        if (allowOnlineTiles) {
+            Layout(
+                content = {
+                    mapSpec.tileUrls.forEach { url ->
+                        val request = remember(url, userAgent) {
+                            ImageRequest.Builder(context)
+                                .data(url)
+                                .addHeader("User-Agent", userAgent)
+                                .crossfade(200)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            colorFilter = darkMapColorFilter
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            ) { measurables, constraints ->
+                val cardW = constraints.maxWidth
+                val cardH = constraints.maxHeight
+                val tileSize = cardW
+                val tileConstraints = Constraints.fixed(tileSize, tileSize)
+                val placeables = measurables.map { it.measure(tileConstraints) }
+                val mosaicPx = tileSize * 2f
+                val shiftX = (cardW * 0.5f - mapSpec.pinNormX * mosaicPx).roundToInt()
+                val shiftY = (cardH * 0.5f - mapSpec.pinNormY * mosaicPx).roundToInt()
+                layout(cardW, cardH) {
+                    placeables.forEachIndexed { idx, placeable ->
+                        val col = idx % 2
+                        val row = idx / 2
+                        placeable.place(
+                            x = shiftX + col * tileSize,
+                            y = shiftY + row * tileSize
+                        )
+                    }
+                }
+            }
+        }
+
+        // Center pin marker with soft radial halo
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .background(
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                        CircleShape
+                    )
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(32.dp),
+                shadowElevation = 4.dp
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    FontIcon(
+                        unicode = FontIcons.LocationOn,
+                        contentDescription = "Location pin",
+                        tint = MaterialTheme.colorScheme.onError,
+                        size = 18.sp,
+                        filled = true
+                    )
+                }
+            }
+        }
+
+        if (allowOnlineTiles) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "© OpenStreetMap",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditsInfoCard(
+    artist: String?,
+    copyright: String?,
+    onCopy: (String, String) -> Unit
+) {
+    Surface(
+        shape = detailCardShape(DetailCardPosition.SINGLE),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Credits & Rights",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (artist != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Author",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onCopy("Author", artist) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        FontIcon(
+                            unicode = FontIcons.Copy,
+                            contentDescription = "Copy author",
+                            size = 16.sp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (copyright != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Copyright",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = copyright,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onCopy("Copyright", copyright) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        FontIcon(
+                            unicode = FontIcons.Copy,
+                            contentDescription = "Copy copyright",
+                            size = 16.sp,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorPaletteCard(
+    colors: List<Int>,
+    onCopyHex: (String) -> Unit
+) {
+    Surface(
+        shape = detailCardShape(DetailCardPosition.SINGLE),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Color Palette",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                colors.forEach { rgb ->
+                    val hex = remember(rgb) {
+                        String.format(Locale.US, "#%06X", 0xFFFFFF and rgb)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onCopyHex(hex) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(rgb))
+                        )
+                        Text(
+                            text = hex,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorQuickChip(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun ExpressiveEditTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 4,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label?.let { text -> { Text(text, style = MaterialTheme.typography.labelMedium) } },
+        placeholder = placeholder?.let { text ->
+            {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                )
+            }
+        },
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        isError = isError,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        shape = RoundedCornerShape(16.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            errorContainerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent,
+            errorIndicatorColor = Color.Transparent
+        ),
+        modifier = modifier.bringIntoViewOnFocus()
+    )
+}
+
 /**
  * File Path Card Component
- * Shows file location path
+ * Displays full wrapped & selectable path (never truncated) with album badge and one-tap Copy.
  */
 @Composable
-private fun FilePathCard(filePath: String) {
+private fun FilePathCard(
+    filePath: String,
+    albumName: String?,
+    onCopyPath: () -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = detailCardShape(DetailCardPosition.SINGLE),
@@ -1525,47 +2519,113 @@ private fun FilePathCard(filePath: String) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Folder icon
             FontIcon(
                 unicode = FontIcons.Folder,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                size = 24.sp
+                size = 22.sp
             )
-            
-            // Path text
+
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "File Location",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = filePath,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "File Location",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!albumName.isNullOrBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = albumName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                SelectionContainer {
+                    Text(
+                        text = filePath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onCopyPath,
+                modifier = Modifier.size(36.dp)
+            ) {
+                FontIcon(
+                    unicode = FontIcons.Copy,
+                    contentDescription = "Copy file path",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    size = 18.sp
                 )
             }
         }
     }
 }
 
-private data class QuadrupleDetails(
-    val cameraSummary: String? = null,
-    val videoSummary: String? = null,
-    val capabilities: List<String> = emptyList(),
-    val latLong: Pair<Double, Double>? = null
-)
+private fun formatReadableSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "${kb.roundToInt()} KB"
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
+}
+
+private fun buildCopySummary(
+    displayName: String,
+    dateLine: String,
+    mediaItem: MediaItem,
+    richDetails: MediaRichDetails?,
+    lat: Double?,
+    lon: Double?,
+    placeName: String?
+): String = buildString {
+    appendLine(displayName)
+    appendLine("Date: $dateLine")
+    val specParts = buildList {
+        add(formatReadableSize(mediaItem.size))
+        if (mediaItem.width > 0 && mediaItem.height > 0) add("${mediaItem.width}x${mediaItem.height}")
+        richDetails?.formatBadge?.let { add(it) }
+        richDetails?.durationLabel?.let { add(it) }
+    }
+    appendLine("Specs: ${specParts.joinToString(" • ")}")
+    val camParts = listOfNotNull(
+        richDetails?.cameraMakeModel,
+        richDetails?.aperture,
+        richDetails?.shutterSpeed,
+        richDetails?.focalLength,
+        richDetails?.iso
+    )
+    if (camParts.isNotEmpty()) {
+        appendLine("Camera: ${camParts.joinToString(" • ")}")
+    }
+    if (lat != null && lon != null) {
+        val coords = String.format(Locale.US, "%.6f, %.6f", lat, lon)
+        appendLine("Location: ${if (!placeName.isNullOrBlank()) "$placeName ($coords)" else coords}")
+    }
+    append("Path: ${mediaItem.path}")
+}
 
 @Composable
 private fun DetailsActionPill(

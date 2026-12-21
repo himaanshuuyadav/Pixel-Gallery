@@ -71,7 +71,8 @@ fun ExpressiveConfirmationDialog(
     confirmTextColor: Color = MaterialTheme.colorScheme.onPrimary,
     iconUnicode: String? = null,
     iconTint: Color = MaterialTheme.colorScheme.onSurface,
-    view: View? = null
+    view: View? = null,
+    fullWidth: Boolean = false
 ) {
     val confirmationProgress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -116,7 +117,12 @@ fun ExpressiveConfirmationDialog(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = navBarInset + bottomMargin)
-                .width(296.dp)
+                .then(
+                    if (fullWidth) Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                    else Modifier.width(296.dp)
+                )
                 .wrapContentHeight()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

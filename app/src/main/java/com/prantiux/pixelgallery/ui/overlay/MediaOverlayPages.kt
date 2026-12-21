@@ -137,37 +137,50 @@ internal fun BoxScope.OverlayMediaPager(
     sharedTransitionScope: SharedTransitionScope?,
     animatedVisibilityScope: AnimatedVisibilityScope?
 ) {
+    var isDraggingSheetFromPager by remember { mutableStateOf(false) }
+
     HorizontalPager(
         state = pagerState,
         key = { index -> mediaItems.getOrNull(index)?.id ?: index },
-        userScrollEnabled = !state.showDeleteConfirmation && !state.isZoomed && !isDetailsOpen,
+        userScrollEnabled = !state.showDeleteConfirmation && !state.isZoomed && (!isDetailsOpen || isDraggingSheetFromPager),
         modifier = Modifier
             .fillMaxSize()
             .swipe(
-                enabled = !state.isZoomed && !state.showDeleteConfirmation && !isDetailsOpen && !state.isVideoFullscreen,
+                enabled = !state.isZoomed && !state.showDeleteConfirmation && (!isDetailsOpen || isDraggingSheetFromPager) && !state.isVideoFullscreen,
                 onDragStart = {
+                    val activeEpoch = ++state.sheetDragEpoch
+                    isDraggingSheetFromPager = !isDetailsOpen
                     scope.launch {
-                        state.detailsPanelProgress.stop()
-                        state.verticalOffset.stop()
-                        state.predictiveBackAnim.stop()
+                        if (activeEpoch == state.sheetDragEpoch) {
+                            state.detailsPanelProgress.stop()
+                            state.verticalOffset.stop()
+                            state.predictiveBackAnim.stop()
+                        }
                     }
                     state.wasPlayingBeforeDrag = state.exoPlayer?.isPlaying == true
                     state.exoPlayer?.pause()
                 },
                 onDrag = { dragAmount ->
+                    val capturedEpoch = state.sheetDragEpoch
                     scope.launch {
-                        if (state.detailsPanelProgress.value > 0f) {
-                            val deltaProgress = dragAmount / (screenHeight * 0.5f)
-                            state.detailsPanelProgress.snapTo((state.detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                            state.showControls = state.detailsPanelProgress.value < 0.1f
+                        if (capturedEpoch != state.sheetDragEpoch) return@launch
+                        if (state.detailsPanelProgress.value > 0f || isDraggingSheetFromPager) {
+                            if (dragAmount < 0f || state.detailsPanelProgress.value > 0f) {
+                                val deltaProgress = dragAmount / (screenHeight * 0.5f)
+                                val nextProgress = (state.detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f)
+                                state.detailsPanelProgress.snapTo(nextProgress)
+                                state.showControls = nextProgress < 0.1f
+                            }
                         } else if (state.verticalOffset.value > 0f) {
                             state.gestureMode = GestureMode.VERTICAL_DOWN
                             val newOffset = (state.verticalOffset.value + dragAmount).coerceAtLeast(0f)
                             state.verticalOffset.snapTo(newOffset)
                         } else if (dragAmount < 0 && swipeUpToDetails) {
+                            isDraggingSheetFromPager = true
                             val deltaProgress = dragAmount / (screenHeight * 0.5f)
-                            state.detailsPanelProgress.snapTo((state.detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f))
-                            state.showControls = state.detailsPanelProgress.value < 0.1f
+                            val nextProgress = (state.detailsPanelProgress.value - deltaProgress).coerceIn(0f, 1f)
+                            state.detailsPanelProgress.snapTo(nextProgress)
+                            state.showControls = nextProgress < 0.1f
                         } else if (dragAmount > 0 && swipeDownToClose) {
                             state.gestureMode = GestureMode.VERTICAL_DOWN
                             val newOffset = (state.verticalOffset.value + dragAmount).coerceAtLeast(0f)
@@ -176,19 +189,24 @@ internal fun BoxScope.OverlayMediaPager(
                     }
                 },
                 onDragEnd = { velocity ->
+                    val settleEpoch = ++state.sheetDragEpoch
+                    val wasSheetDrag = isDraggingSheetFromPager || state.detailsPanelProgress.value > 0f
+                    isDraggingSheetFromPager = false
                     scope.launch {
                         var keepPaused = false
-                        if (state.detailsPanelProgress.value > 0f) {
-                            val shouldOpen = if (velocity < -800f) true
-                                else if (velocity > 800f) false
-                                else state.detailsPanelProgress.value > 0.5f
+                        if (wasSheetDrag && state.detailsPanelProgress.value > 0f) {
+                            val shouldOpen = if (velocity < -600f) true
+                                else if (velocity > 600f) false
+                                else state.detailsPanelProgress.value > 0.35f
                             keepPaused = shouldOpen
 
-                            state.detailsPanelProgress.animateTo(
-                                targetValue = if (shouldOpen) 1f else 0f,
-                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f)
-                            )
-                            state.showControls = !shouldOpen
+                            if (settleEpoch == state.sheetDragEpoch) {
+                                state.detailsPanelProgress.animateTo(
+                                    targetValue = if (shouldOpen) 1f else 0f,
+                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                                )
+                                state.showControls = !shouldOpen
+                            }
                         }
 
                         if (state.verticalOffset.value > 0f) {

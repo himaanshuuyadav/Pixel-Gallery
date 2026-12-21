@@ -24,6 +24,8 @@ data class EditableMediaMetadata(
     val mimeType: String,
     val dateTakenMs: Long,
     val description: String,
+    val artist: String = "",
+    val copyright: String = "",
     val latitude: Double?,
     val longitude: Double?,
     val supportsExifEdit: Boolean
@@ -39,6 +41,8 @@ data class MediaMetadataDraft(
     val stemName: String,
     val dateTakenMs: Long,
     val description: String,
+    val artist: String = "",
+    val copyright: String = "",
     val gpsAction: GpsEditAction
 )
 
@@ -47,6 +51,8 @@ sealed class MetadataSaveResult {
         val updatedDisplayName: String,
         val updatedDateTakenMs: Long,
         val updatedDescription: String,
+        val updatedArtist: String = "",
+        val updatedCopyright: String = "",
         val updatedLatLong: Pair<Double, Double>?,
         val partialNote: String? = null
     ) : MetadataSaveResult()
@@ -197,6 +203,8 @@ object MediaMetadataEditor {
         }
 
         var description = ""
+        var artist = ""
+        var copyright = ""
         var exifDateTaken: Long? = null
         var latLong: Pair<Double, Double>? = if (mediaItem.latitude != null && mediaItem.longitude != null) {
             mediaItem.latitude to mediaItem.longitude
@@ -209,6 +217,8 @@ object MediaMetadataEditor {
                     val imgDesc = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)?.trim().orEmpty()
                     val userComment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT)?.trim().orEmpty()
                     description = imgDesc.ifEmpty { userComment }
+                    artist = exif.getAttribute(ExifInterface.TAG_ARTIST)?.trim().orEmpty()
+                    copyright = exif.getAttribute(ExifInterface.TAG_COPYRIGHT)?.trim().orEmpty()
                     exifDateTaken = parseExifDateTimeMs(
                         exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                             ?: exif.getAttribute(ExifInterface.TAG_DATETIME),
@@ -232,6 +242,8 @@ object MediaMetadataEditor {
             mimeType = resolvedMime,
             dateTakenMs = effectiveDateMs,
             description = description,
+            artist = artist,
+            copyright = copyright,
             latitude = latLong?.first,
             longitude = latLong?.second,
             supportsExifEdit = supportsExifEdit(mediaItem, resolvedMime)
@@ -251,10 +263,15 @@ object MediaMetadataEditor {
         val dateChanged = abs(draft.dateTakenMs - currentMetadata.dateTakenMs) >= 1000L
         val cleanDescription = draft.description.trim()
         val descriptionChanged = cleanDescription != currentMetadata.description.trim()
+        val cleanArtist = draft.artist.trim()
+        val artistChanged = cleanArtist != currentMetadata.artist.trim()
+        val cleanCopyright = draft.copyright.trim()
+        val copyrightChanged = cleanCopyright != currentMetadata.copyright.trim()
         val gpsChanged = draft.gpsAction !is GpsEditAction.Keep
 
         val supportsExif = currentMetadata.supportsExifEdit
-        val needsExifWrite = supportsExif && (dateChanged || descriptionChanged || gpsChanged)
+        val needsExifWrite = supportsExif &&
+            (dateChanged || descriptionChanged || artistChanged || copyrightChanged || gpsChanged)
         var partialNote: String? = null
 
         try {
@@ -278,6 +295,12 @@ object MediaMetadataEditor {
                         val attrValue = cleanDescription.ifEmpty { null }
                         exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, attrValue)
                         exif.setAttribute(ExifInterface.TAG_USER_COMMENT, attrValue)
+                    }
+                    if (artistChanged) {
+                        exif.setAttribute(ExifInterface.TAG_ARTIST, cleanArtist.ifEmpty { null })
+                    }
+                    if (copyrightChanged) {
+                        exif.setAttribute(ExifInterface.TAG_COPYRIGHT, cleanCopyright.ifEmpty { null })
                     }
                     when (val gps = draft.gpsAction) {
                         is GpsEditAction.Keep -> Unit
@@ -350,6 +373,8 @@ object MediaMetadataEditor {
                 updatedDisplayName = targetDisplayName,
                 updatedDateTakenMs = draft.dateTakenMs,
                 updatedDescription = cleanDescription,
+                updatedArtist = cleanArtist,
+                updatedCopyright = cleanCopyright,
                 updatedLatLong = updatedLatLong,
                 partialNote = partialNote
             )

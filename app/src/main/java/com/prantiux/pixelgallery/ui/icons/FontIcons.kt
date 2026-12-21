@@ -48,6 +48,7 @@ object FontIcons {
     const val Image = "\ue3f4"
     const val VideoLibrary = "\ue04a"
     const val CameraAlt = "\ue3af"
+    const val PhotoCamera = "\ue412"
     const val Screenshot = "\uf05e"
     const val Delete = "\ue872"
     const val DeleteSweep = "\ue16c"
@@ -105,6 +106,11 @@ object FontIcons {
     const val Circle = "\uef4a"
     const val Thermostat = "\uf076"
     const val CropDin = "\ue3c6"
+    const val CropRotate = "\ue437"
+    const val Tune = "\ue429"
+    const val AutoAwesome = "\ue65f"
+    const val BlurOn = "\ue3a5"
+    const val Animation = "\ue71c"
 
         const val AutoFixHigh = "\ue663"
     const val DragIndicator = "\ue945"
@@ -134,6 +140,8 @@ object FontIcons {
     // Video & Audio
     const val VolumeOff = "\ue04f"
     const val VolumeUp = "\ue050"
+    const val MusicNote = "\ue405"
+    const val Speed = "\ue9e4"
     const val MotionPhotosPaused = "\ue9c2"
     const val MotionPhotosPlay = "\uf40b"
     
@@ -152,6 +160,7 @@ object FontIcons {
     const val Edit = "\ue3c9"  // edit icon
     const val Save = "\ue161"
     const val Crop = "\ue3be"
+    const val ContentCut = "\ue14e"
     const val Flip = "\ue3e8"
     const val Adjust = "\ue39e"
     const val Filter = "\ueef0" // filter_alt

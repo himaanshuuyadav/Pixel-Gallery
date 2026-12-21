@@ -235,34 +235,28 @@ fun ImageViewer(
                         val showOriginal = isComparingOriginal && resizedOriginalBitmap != null
                         val displayedBitmap = if (showOriginal) resizedOriginalBitmap else resizedBitmap
                         val latestOnCompareOriginalChange by rememberUpdatedState(onCompareOriginalChange)
-                        androidx.compose.animation.AnimatedContent(
-                            targetState = displayedBitmap,
-                            transitionSpec = {
-                                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-                            },
-                            label = "ImageCrossfade"
-                        ) { bitmap ->
-                            if (bitmap != null) {
-                                val zoomState = rememberZoomState()
-                                val latestOnLongClick by rememberUpdatedState(onLongClick)
-                                LaunchedEffect(bitmap) {
-                                    zoomState.setContentSize(
-                                        Size(bitmap.width.toFloat(), bitmap.height.toFloat())
-                                    )
-                                }
-                                Box(
+                        val zoomState = rememberZoomState()
+                        val latestOnLongClick by rememberUpdatedState(onLongClick)
+                        if (displayedBitmap != null) {
+                            val bitmap = displayedBitmap
+                            LaunchedEffect(bitmap.width, bitmap.height) {
+                                zoomState.setContentSize(
+                                    Size(bitmap.width.toFloat(), bitmap.height.toFloat())
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zoomable(zoomState = zoomState)
+                            ) {
+                                Image(
+                                    bitmap = remember(bitmap) { bitmap.asImageBitmap() },
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    alignment = Alignment.Center,
+                                    colorFilter = if (showOriginal) null else effectiveMatrix?.let { ColorFilter.colorMatrix(it) },
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .zoomable(zoomState = zoomState)
-                                ) {
-                                    Image(
-                                        bitmap = remember(bitmap) { bitmap.asImageBitmap() },
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Fit,
-                                        alignment = Alignment.Center,
-                                        colorFilter = if (showOriginal) null else effectiveMatrix?.let { ColorFilter.colorMatrix(it) },
-                                        modifier = Modifier
-                                            .fillMaxSize()
                                             .then(
                                                 if (!showOriginal && blurRadius > 0f) Modifier.blur(
                                                     radiusX = (blurRadius * 2f).dp,
@@ -336,7 +330,6 @@ fun ImageViewer(
                                     }
                                 }
                             }
-                        }
                         if (showOriginal) {
                             androidx.compose.material3.Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
@@ -362,8 +355,10 @@ fun ImageViewer(
                             .clipToBounds(),
                         contentAlignment = Alignment.Center
                     ) {
+                    val safeMarkupBitmap = resizedBitmap
+                    if (safeMarkupBitmap != null) {
                         MarkupPainter(
-                            bitmap = resizedBitmap!!,
+                            bitmap = safeMarkupBitmap,
                             paths = paths,
                             addPath = addPath,
                             clearPathsUndone = clearPathsUndone,
@@ -386,6 +381,7 @@ fun ImageViewer(
                             selectedTextIndex = selectedTextIndex,
                             onSelectedTextIndexChange = onSelectedTextIndexChange
                         )
+                    }
                     }
                 }
             }
@@ -436,7 +432,7 @@ fun ImageViewer(
                         handleColor = MaterialTheme.colorScheme.tertiary,
                         overlayColor = Color.DarkGray,
                         strokeWidth = 2.dp,
-                        backgroundColor = Color(0xD9000000)
+                        backgroundColor = Color(0x8C000000)
                     ),
                     cropProperties = props,
                     crop = cropState.isCropping,

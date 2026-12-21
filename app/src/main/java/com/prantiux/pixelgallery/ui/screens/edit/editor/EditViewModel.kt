@@ -1300,7 +1300,9 @@ class EditViewModel : ViewModel() {
         context: Context,
         saveFormat: SaveFormat? = null,
         onSuccess: (uri: Uri, id: Long) -> Unit = { _, _ -> },
-        onFail: () -> Unit = {}
+        onFail: () -> Unit = {},
+        customQuality: Int? = null,
+        resizeScale: Float = 1f
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             _isSaving.value = true
@@ -1354,13 +1356,24 @@ class EditViewModel : ViewModel() {
             }
 
             val sourceExif = readExifTags(context, uri)
-            val bitmap = renderExportBitmap(context, uri, adjustmentsToExport, allowProxyFallback = false)
-            if (bitmap == null) {
+            val rawBitmap = renderExportBitmap(context, uri, adjustmentsToExport, allowProxyFallback = false)
+            if (rawBitmap == null) {
                 withContext(Dispatchers.Main) {
                     _isSaving.value = false
                     onFail()
                 }
                 return@launch
+            }
+            val safeScale = resizeScale.coerceIn(0.1f, 1f)
+            val scaledCreated = safeScale < 0.99f
+            val bitmap = if (scaledCreated) {
+                val targetW = (rawBitmap.width * safeScale).toInt().coerceAtLeast(1)
+                val targetH = (rawBitmap.height * safeScale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true)
+                if (scaled !== rawBitmap) rawBitmap.recycle()
+                scaled
+            } else {
+                rawBitmap
             }
 
             var insertedUri: Uri? = null
@@ -1391,8 +1404,12 @@ class EditViewModel : ViewModel() {
                 val newUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
                 insertedUri = newUri
                 if (newUri != null) {
-                    val quality = compressionQuality(format)
-                    val preserveGainmap = format == SaveFormat.JPEG && !hasGeometryChanged(adjustmentsToExport)
+                    val quality = if (format == SaveFormat.PNG || format == SaveFormat.WEBP_LOSSLESS) {
+                        100
+                    } else {
+                        (customQuality ?: compressionQuality(format)).coerceIn(10, 100)
+                    }
+                    val preserveGainmap = format == SaveFormat.JPEG && safeScale >= 0.99f && !hasGeometryChanged(adjustmentsToExport)
                     if (preserveGainmap) {
                         com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.attachPreservedGainmapIfSupported(
                             context = context,

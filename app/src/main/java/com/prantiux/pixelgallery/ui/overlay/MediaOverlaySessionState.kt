@@ -238,6 +238,7 @@ internal class OverlaySessionState(initialIndex: Int) {
     val horizontalOffset = Animatable(0f)
     val verticalOffset = Animatable(0f)
     val detailsPanelProgress = Animatable(0f)
+    var sheetDragEpoch by mutableIntStateOf(0)
     var isNavigating by mutableStateOf(false)
 
     var showControls by mutableStateOf(true)
@@ -537,6 +538,7 @@ internal fun OverlayBackHandlers(
 
     BackHandler(enabled = overlayState.isVisible && isSheetOpen && !state.showDeleteConfirmation) {
         scope.launch {
+            state.sheetDragEpoch++
             state.detailsPanelProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(dampingRatio = 1.0f, stiffness = 300f)

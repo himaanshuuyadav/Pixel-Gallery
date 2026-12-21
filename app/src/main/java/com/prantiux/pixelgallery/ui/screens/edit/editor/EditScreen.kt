@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -202,10 +205,12 @@ fun EditScreen2(
     previewFlipH: Boolean = false,
     onRotate90: () -> Unit = {},
     onFlipH: () -> Unit = {},
-    onAutoEnhance: () -> Unit = {}
+    onAutoEnhance: () -> Unit = {},
+    onSaveCustom: (com.prantiux.pixelgallery.domain.model.editor.SaveFormat, Int, Float) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     var isComparingOriginal by remember { mutableStateOf(false) }
+    var showExportOptionsSheet by remember { mutableStateOf(false) }
     val enterAnimation = remember { 
         androidx.compose.animation.slideInVertically(initialOffsetY = { it / 2 }) + 
         androidx.compose.animation.expandVertically() + 
@@ -529,48 +534,11 @@ fun EditScreen2(
                         }
                     }
 
-                    // Right cluster: Compare + Auto Enhance + Save pill
+                    // Right cluster: Auto Enhance + Save pill
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (canSave || appliedAdjustments.isNotEmpty() || previewMatrix != null || vignetteIntensity > 0f || blurRadius > 0f || sharpnessValue > 0f) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isComparingOriginal) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures(
-                                            onPress = {
-                                                isComparingOriginal = true
-                                                try {
-                                                    tryAwaitRelease()
-                                                } finally {
-                                                    isComparingOriginal = false
-                                                }
-                                            }
-                                        )
-                                    }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    FontIcon(
-                                        unicode = FontIcons.Visibility,
-                                        size = 18.sp,
-                                        contentDescription = "Hold to compare original",
-                                        tint = if (isComparingOriginal) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                }
-                            }
-                        }
                         IconButton(
                             onClick = onAutoEnhance,
                             enabled = !isProcessing && !isSaving,
@@ -643,7 +611,7 @@ fun EditScreen2(
                                                 disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                                             ),
                                             modifier = Modifier
-                                                .width(36.dp)
+                                                .requiredWidth(48.dp)
                                                 .graphicsLayer {
                                                     scaleX = buttonScale
                                                     scaleY = buttonScale
@@ -669,9 +637,22 @@ fun EditScreen2(
                                                     showReplaceConfirmDialog = true
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text("Export options…")
+                                                        Text("Convert, compress & resize", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showSaveMenu = false
+                                                    showExportOptionsSheet = true
+                                                }
+                                            )
                                         }
                                     }
-                                }
+                                },
+                                spacing = androidx.compose.material3.SplitButtonDefaults.Spacing
                             )
                         } else {
                             Button(
@@ -859,36 +840,18 @@ fun EditScreen2(
         var frozenTopPadding by remember { mutableStateOf(-1.dp) }
         var frozenBottomPadding by remember { mutableStateOf(-1.dp) }
 
-        val shouldFreezePadding = isCropScrubbingMode
-        if (shouldFreezePadding) {
-            if (frozenTopPadding < 0.dp) {
-                frozenTopPadding = currentTopPadding
+        LaunchedEffect(isCropScrubbingMode) {
+            if (isCropScrubbingMode) {
+                if (frozenTopPadding < 0.dp) frozenTopPadding = currentTopPadding
+                if (frozenBottomPadding < 0.dp) frozenBottomPadding = currentBottomPadding
+            } else {
+                frozenTopPadding = -1.dp
+                frozenBottomPadding = -1.dp
             }
-            if (frozenBottomPadding < 0.dp) {
-                frozenBottomPadding = currentBottomPadding
-            }
-        } else {
-            frozenTopPadding = -1.dp
-            frozenBottomPadding = -1.dp
         }
 
         val effectiveTopPadding = if (frozenTopPadding >= 0.dp) frozenTopPadding else currentTopPadding
         val effectiveBottomPadding = if (frozenBottomPadding >= 0.dp) frozenBottomPadding else currentBottomPadding
-
-        LaunchedEffect(
-            isCropScrubbingMode,
-            isHandleTouched,
-            currentTopPadding,
-            frozenTopPadding,
-            effectiveTopPadding
-        ) {
-            android.util.Log.d("CROP_DEBUG", 
-                "isScrubbing=$isCropScrubbingMode " +
-                "isTouch=$isHandleTouched " +
-                "top[curr=$currentTopPadding, froz=$frozenTopPadding, eff=$effectiveTopPadding] " +
-                "bot[curr=$currentBottomPadding, froz=$frozenBottomPadding, eff=$effectiveBottomPadding]"
-            )
-        }
 
         // IMAGE AREA
         Box(
@@ -1221,13 +1184,11 @@ fun EditScreen2(
                             // Empty branch to hide bottom tabs while in detail view
                         }
                         2 -> {
-                        // Show the CropScrubber (with Save/Cancel buttons)
-                        val density = LocalDensity.current
-                        val heightDp = with(density) { bottomToolbarHeight.toDp() }
+                        // Show the CropScrubber (with Save/Cancel buttons) without stale clamped height
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(if (heightDp > 0.dp) heightDp else 120.dp),
+                                .heightIn(min = 120.dp),
                             contentAlignment = Alignment.BottomCenter
                         ) {
                             com.prantiux.pixelgallery.ui.screens.edit.editor.components.editor.CropScrubber(
@@ -1360,6 +1321,22 @@ fun EditScreen2(
             )
         }
 
+        if (showExportOptionsSheet) {
+            val previewBmp = currentImage ?: targetImage
+            val baseW = previewBmp?.width ?: 0
+            val baseH = previewBmp?.height ?: 0
+            PhotoExportOptionsSheet(
+                baseWidth = baseW,
+                baseHeight = baseH,
+                previewBitmap = previewBmp,
+                onExport = { fmt, quality, scale ->
+                    showExportOptionsSheet = false
+                    onSaveCustom(fmt, quality, scale)
+                },
+                onDismiss = { showExportOptionsSheet = false }
+            )
+        }
+
         // Replace confirmation dialog
         ExpressiveConfirmationDialog(
             visible = showReplaceConfirmDialog,
@@ -1371,6 +1348,7 @@ fun EditScreen2(
             confirmTextColor = MaterialTheme.colorScheme.onPrimary,
             iconUnicode = FontIcons.Save,
             iconTint = MaterialTheme.colorScheme.primary,
+            fullWidth = true,
             onConfirm = {
                 showReplaceConfirmDialog = false
                 onOverride()
@@ -1389,6 +1367,7 @@ fun EditScreen2(
             confirmTextColor = MaterialTheme.colorScheme.onError,
             iconUnicode = FontIcons.Delete,
             iconTint = MaterialTheme.colorScheme.error,
+            fullWidth = true,
             onConfirm = {
                 showDiscardDialog = false
                 onClose()
@@ -1457,6 +1436,211 @@ inline fun <T> rememberedDerivedState(
 ): androidx.compose.runtime.State<T> {
     return androidx.compose.runtime.remember(*inputs) {
         androidx.compose.runtime.derivedStateOf { producer() }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotoExportOptionsSheet(
+    baseWidth: Int,
+    baseHeight: Int,
+    previewBitmap: Bitmap?,
+    onExport: (com.prantiux.pixelgallery.domain.model.editor.SaveFormat, Int, Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val formats = listOf(
+        com.prantiux.pixelgallery.domain.model.editor.SaveFormat.JPEG to "JPEG",
+        com.prantiux.pixelgallery.domain.model.editor.SaveFormat.PNG to "PNG",
+        com.prantiux.pixelgallery.domain.model.editor.SaveFormat.WEBP_LOSSY to "WebP",
+        com.prantiux.pixelgallery.domain.model.editor.SaveFormat.WEBP_LOSSLESS to "WebP Lossless"
+    )
+    val scales = listOf(1f to "100%", 0.75f to "75%", 0.5f to "50%", 0.25f to "25%")
+
+    var selectedFormat by remember { mutableStateOf<com.prantiux.pixelgallery.domain.model.editor.SaveFormat>(com.prantiux.pixelgallery.domain.model.editor.SaveFormat.JPEG) }
+    var quality by remember { mutableFloatStateOf(92f) }
+    var selectedScale by remember { mutableFloatStateOf(1f) }
+    val isLossy = selectedFormat == com.prantiux.pixelgallery.domain.model.editor.SaveFormat.JPEG ||
+        selectedFormat == com.prantiux.pixelgallery.domain.model.editor.SaveFormat.WEBP_LOSSY
+
+    val targetW = (baseWidth * selectedScale).roundToInt().coerceAtLeast(1)
+    val targetH = (baseHeight * selectedScale).roundToInt().coerceAtLeast(1)
+
+    // Real estimated file size computed off the UI thread when format, quality, or resolution changes
+    val estimatedBytes by androidx.compose.runtime.produceState<Long?>(
+        initialValue = null,
+        previewBitmap, selectedFormat, quality.roundToInt(), selectedScale
+    ) {
+        val bmp = previewBitmap ?: return@produceState
+        kotlinx.coroutines.delay(90)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val outBmp = if (selectedScale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        bmp,
+                        (bmp.width * selectedScale).roundToInt().coerceAtLeast(1),
+                        (bmp.height * selectedScale).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else bmp
+                val baos = java.io.ByteArrayOutputStream()
+                val q = if (isLossy) quality.roundToInt().coerceIn(10, 100) else 100
+                outBmp.compress(selectedFormat.format, q, baos)
+                if (outBmp !== bmp) outBmp.recycle()
+                baos.size().toLong()
+            }.getOrNull()
+        }
+    }
+
+    val estLabel = estimatedBytes?.let { bytes ->
+        when {
+            bytes >= 1_048_576L -> String.format(java.util.Locale.US, "~%.1f MB", bytes / 1_048_576.0)
+            bytes >= 1024L -> String.format(java.util.Locale.US, "~%d KB", (bytes / 1024.0).roundToInt())
+            else -> "~$bytes B"
+        }
+    }
+
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Export Options", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (baseWidth > 0 && baseHeight > 0) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            text = if (estLabel != null) "$targetW × $targetH · $estLabel" else "$targetW × $targetH",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Text("Format", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                formats.forEach { (fmt, label) ->
+                    val selected = selectedFormat == fmt
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { selectedFormat = fmt },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLossy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Quality", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "${quality.roundToInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                androidx.compose.material3.Slider(
+                    value = quality,
+                    onValueChange = { quality = it },
+                    valueRange = 10f..100f
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(95f to "High", 80f to "Balanced", 60f to "Small").forEach { (q, presetLabel) ->
+                        val active = kotlin.math.abs(quality - q) < 2f
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { quality = q },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$presetLabel (${q.toInt()}%)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Lossless format — saves at full 100% quality",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text("Resolution", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                scales.forEach { (scale, label) ->
+                    val selected = kotlin.math.abs(selectedScale - scale) < 0.01f
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { selectedScale = scale },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = { onExport(selectedFormat, if (isLossy) quality.roundToInt() else 100, selectedScale) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = CircleShape
+            ) {
+                Text("Export copy", style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 }
 

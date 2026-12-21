@@ -72,6 +72,7 @@ fun ExpressiveQuickActionTiles(
     modifier: Modifier = Modifier.zIndex(80f),
     containerModifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    secondaryActions: List<QuickActionTileItem> = emptyList(),
     view: View? = null
 ) {
     val animProgress by animateFloatAsState(
@@ -161,65 +162,135 @@ fun ExpressiveQuickActionTiles(
             tonalElevation = 0.dp,
             border = containerBorder
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                actions.forEach { action ->
-                    Surface(
-                        onClick = {
-                            performHaptic(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
-                            action.onClick()
-                        },
-                        enabled = visible && animProgress >= 0.7f,
-                        shape = RoundedCornerShape(16.dp),
-                        color = tileColor,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .bounceScale(0.96f)
-                    ) {
-                        Column(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(84.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    actions.forEach { action ->
+                        Surface(
+                            onClick = {
+                                performHaptic(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                action.onClick()
+                            },
+                            enabled = visible && animProgress >= 0.7f,
+                            shape = RoundedCornerShape(16.dp),
+                            color = tileColor,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .bounceScale(0.96f)
                         ) {
-                            Surface(
-                                shape = MaterialShapes.Cookie7Sided.toShape(),
-                                color = action.containerColor,
-                                modifier = Modifier.size(34.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
+                                Surface(
+                                    shape = MaterialShapes.Cookie7Sided.toShape(),
+                                    color = action.containerColor,
+                                    modifier = Modifier.size(34.dp)
                                 ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        FontIcon(
+                                            unicode = action.iconUnicode,
+                                            contentDescription = action.title,
+                                            tint = action.contentColor,
+                                            size = 18.sp
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = action.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        lineHeight = 12.sp
+                                    ),
+                                    fontWeight = FontWeight.Medium,
+                                    color = tileTextColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (secondaryActions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        secondaryActions.forEach { action ->
+                            Surface(
+                                onClick = {
+                                    performHaptic(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                    action.onClick()
+                                },
+                                enabled = visible && animProgress >= 0.7f,
+                                shape = RoundedCornerShape(16.dp),
+                                color = tileColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .bounceScale(0.98f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = MaterialShapes.Cookie7Sided.toShape(),
+                                        color = action.containerColor,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            FontIcon(
+                                                unicode = action.iconUnicode,
+                                                contentDescription = action.title,
+                                                tint = action.contentColor,
+                                                size = 17.sp
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = action.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tileTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     FontIcon(
-                                        unicode = action.iconUnicode,
-                                        contentDescription = action.title,
-                                        tint = action.contentColor,
+                                        unicode = com.prantiux.pixelgallery.ui.icons.FontIcons.ChevronRight,
+                                        contentDescription = null,
+                                        tint = tileTextColor.copy(alpha = 0.55f),
                                         size = 18.sp
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(
-                                text = action.title,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    lineHeight = 12.sp
-                                ),
-                                fontWeight = FontWeight.Medium,
-                                color = tileTextColor,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
                         }
                     }
                 }

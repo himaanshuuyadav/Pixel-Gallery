@@ -258,20 +258,28 @@ fun PhotosContent(
         com.prantiux.pixelgallery.ui.utils.DateGroupIndexLookup(dateGroupsForScrollbar, contentOffsetIndex = 0)
     }
 
-    // Floating Settings button tracking on upward scroll + seamless header dock handoff
-    var headerSettingsTopY by remember { mutableStateOf<Float?>(null) }
-    var floatingDockY by remember { mutableStateOf<Float?>(null) }
+    // Floating Settings button tracking on upward scroll:
+    // Reveals after slight upward scroll below the latest date header, then hides before
+    // the Photos header enters so the original header icon scrolls cleanly into view later.
+    val topInsetPx = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toFloat() }.toInt()
+    val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
+    val hasDateHeaders = sortMode == SortMode.DATE_DESC || sortMode == SortMode.DATE_ASC
+    val headerRevealThresholdPx = if (hasDateHeaders) stickyThresholdPx else topInsetPx
     var showFloatingOnUpwardScroll by remember { mutableStateOf(false) }
 
-    val isPastHeaderDock by remember(gridState) {
+    val isPastHeaderDock by remember(gridState, headerRevealThresholdPx) {
         derivedStateOf {
-            val headerVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == 0 }
-            if (!headerVisible) {
-                true
+            val visibleItems = gridState.layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) {
+                false
             } else {
-                val hY = headerSettingsTopY
-                val dY = floatingDockY
-                if (hY != null && dY != null) hY < dY - 1f else gridState.firstVisibleItemIndex > 0
+                val latestDateItem = visibleItems.firstOrNull { it.index == 1 }
+                val headerItem = visibleItems.firstOrNull { it.index == 0 }
+                when {
+                    latestDateItem != null -> latestDateItem.offset.y < headerRevealThresholdPx
+                    headerItem != null -> headerItem.offset.y + headerItem.size.height < headerRevealThresholdPx
+                    else -> gridState.firstVisibleItemIndex > 1
+                }
             }
         }
     }
@@ -329,8 +337,6 @@ fun PhotosContent(
     }
 
     // Calculate Sticky Header State using O(log G) dateGroupLookup
-    val topInsetPx = with(density) { WindowInsets.statusBarsIgnoringVisibility.getTop(density).toFloat() }.toInt()
-    val stickyThresholdPx = topInsetPx - with(density) { 32.dp.toPx() }.toInt()
 
     val stickyHeaderInfo by remember(
         gridState,
@@ -403,7 +409,6 @@ fun PhotosContent(
         isMatchingOverlay = isPhotosOverlayVisible
     )
     val navBarPx = with(density) { navBarHeight.toPx() }.toInt()
-    val hasDateHeaders = sortMode == SortMode.DATE_DESC || sortMode == SortMode.DATE_ASC
     GridOverlayScrollSyncEffect(
         isMatchingOverlay = isPhotosOverlayVisible,
         overlayState = overlayState,
@@ -564,8 +569,7 @@ fun PhotosContent(
                                     title = stringResource(R.string.photos),
                                     onSettingsClick = onNavigateToSettings,
                                     modifier = Modifier.fillMaxWidth(),
-                                    setStatusBarEnabled = isActiveTab,
-                                    onSettingsButtonPositioned = { headerSettingsTopY = it }
+                                    setStatusBarEnabled = isActiveTab
                                 )
                                 if (hasPartialAccess) {
                                     Surface(
@@ -831,7 +835,7 @@ fun PhotosContent(
                 }
             )
 
-            // Floating Settings icon: reveals on slight upward scroll, docks & hides immediately when header icon aligns
+            // Floating Settings icon: reveals on slight upward scroll, hides cleanly when latest date hits top
             val shouldShowFloatingSettings = showFloatingOnUpwardScroll &&
                 isPastHeaderDock &&
                 !isSelectionMode &&
@@ -843,10 +847,7 @@ fun PhotosContent(
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                     .padding(top = 12.dp, end = 20.dp)
-                    .size(48.dp)
-                    .onGloballyPositioned { coords ->
-                        floatingDockY = coords.positionInRoot().y
-                    },
+                    .size(48.dp),
                 contentAlignment = Alignment.Center
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -855,14 +856,10 @@ fun PhotosContent(
                         initialScale = 0.88f,
                         animationSpec = tween(180)
                     ),
-                    exit = if (!isPastHeaderDock) {
-                        ExitTransition.None
-                    } else {
-                        fadeOut(animationSpec = tween(150)) + scaleOut(
-                            targetScale = 0.88f,
-                            animationSpec = tween(150)
-                        )
-                    }
+                    exit = fadeOut(animationSpec = tween(150)) + scaleOut(
+                        targetScale = 0.88f,
+                        animationSpec = tween(150)
+                    )
                 ) {
                     IconButton(
                         onClick = onNavigateToSettings,

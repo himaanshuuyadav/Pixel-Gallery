@@ -2284,10 +2284,27 @@ fun AppNavigation(
                 } else {
                     androidx.compose.animation.core.spring(
                         dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
                     )
                 },
                 label = "navBarAnimation"
+            )
+
+            // Non-bouncy background progress with synced show/hide timing
+            val navBarBgProgress by animateFloatAsState(
+                targetValue = if (effectiveShowNavBar) 1f else 0f,
+                animationSpec = if (effectiveShowNavBar) {
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+                    )
+                } else {
+                    androidx.compose.animation.core.spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                    )
+                },
+                label = "navBarBgAnimation"
             )
             
             val themeWrapper: @Composable (@Composable () -> Unit) -> Unit = { content ->
@@ -2396,17 +2413,17 @@ fun AppNavigation(
                 val gradientColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
 
                 // Gradient background behind navigation bar
-                // Only show when app navigation bar is visible (not in media overlay)
+                // Keep synced in composition with navBarBgProgress (smooth alpha only, no bounce)
                 // Solid color from system nav to bottom 50% height, then smooth gradient to transparent
                 // Extended to go slightly above the app navigation bar
-                if (!isOverlayVisible) {
-                    val navBarHeight = 72.dp
+                if (navBarBgProgress > 0.001f) {
+                    val navBarHeight = if (navBarStyle == com.prantiux.pixelgallery.data.NavBarStyle.STANDARD_BOTTOM_BAR) {
+                        80.dp
+                    } else {
+                        72.dp
+                    }
                     val extendedHeight = navBarInset + navBarHeight + bottomPadding + 14.dp // Extension above
                     val density = androidx.compose.ui.platform.LocalDensity.current
-                    
-                    // 50% solid from bottom, 50% smooth gradient to transparent
-                    val solidHeight = extendedHeight * 0.5f
-                    val gradientStartY = with(density) { (extendedHeight - solidHeight).toPx() }
                     val totalHeightPx = with(density) { extendedHeight.toPx() }
                     
                     Box(
@@ -2414,8 +2431,9 @@ fun AppNavigation(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(extendedHeight)
+                            .zIndex(55f)
                             .graphicsLayer {
-                                alpha = navBarAnimProgress // Fade with navbar
+                                alpha = navBarBgProgress // Sync timing with navbar without bouncing
                             }
                             .background(
                                 androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -2432,7 +2450,9 @@ fun AppNavigation(
                                 )
                             )
                     )
+                }
 
+                if (!isOverlayVisible) {
                     // Gradient background behind status bar for screens that don't draw their own
                     if (currentRoute != Screen.Photos.route && currentRoute != Screen.Albums.route && currentRoute?.startsWith("album/") != true && currentRoute?.startsWith("smartalbum/") != true) {
                         com.prantiux.pixelgallery.ui.components.TopStatusBarGradient(
@@ -2450,6 +2470,7 @@ fun AppNavigation(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .zIndex(84f)
                             .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f * confirmationProgress))
                             .clickable(
                                 enabled = isConfirmingAction,
