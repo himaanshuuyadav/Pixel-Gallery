@@ -213,26 +213,27 @@ fun MediaThumbnail(
     val bucketPx = remember(thumbnailQuality, thumbnailWidth, density) {
         val tilePx = (thumbnailWidth.value * density).toInt().coerceAtLeast(96)
         val raw = when (thumbnailQuality) {
-            "High" -> (tilePx * 1.5f).toInt().coerceIn(256, 512)
-            "Standard" -> tilePx.coerceIn(192, 384)
-            else -> tilePx.coerceIn(192, 448)
+            "High" -> (tilePx * 2f).toInt().coerceIn(512, 768)
+            "Standard" -> tilePx.coerceIn(160, 256)
+            else -> tilePx.coerceIn(256, 448)
         }
         bucketThumbnailPx(raw)
     }
+    val preferHighQuality = thumbnailQuality == "High"
 
     val isSecure = item.uri.scheme == "secure"
     val useMediaStoreThumbnail = !isSecure && item.uri.scheme == "content"
-    val cacheKey = remember(item.id, item.size, bucketPx, isSecure) {
+    val cacheKey = remember(item.id, item.size, bucketPx, isSecure, thumbnailQuality) {
         if (isSecure) {
-            "secure_${com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionEpoch()}_${item.uri}_${item.size}_${bucketPx}"
+            "secure_${com.prantiux.pixelgallery.data.SecureMediaRepository.getSessionEpoch()}_${item.uri}_${item.size}_${bucketPx}_${thumbnailQuality}"
         } else {
-            "${item.uri}_${item.size}_${bucketPx}_thumb_v4"
+            "${item.uri}_${item.size}_${bucketPx}_${thumbnailQuality}_thumb_v5"
         }
     }
 
-    val thumbnailModel = remember(item.uri, item.isVideo, useMediaStoreThumbnail) {
+    val thumbnailModel = remember(item.uri, item.isVideo, useMediaStoreThumbnail, preferHighQuality) {
         if (useMediaStoreThumbnail) {
-            MediaThumbnailRequest(item.uri, item.isVideo)
+            MediaThumbnailRequest(item.uri, item.isVideo, preferHighQuality = preferHighQuality)
         } else {
             item.uri
         }

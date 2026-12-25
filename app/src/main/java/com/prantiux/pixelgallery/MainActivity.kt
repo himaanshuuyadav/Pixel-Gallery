@@ -290,10 +290,10 @@ class MainActivity : FragmentActivity() {
                             biometricPrompt.authenticate(promptInfo)
                         } catch (e: Exception) {
                             Log.e(TAG, "Error launching BiometricPrompt", e)
+                            // Fail closed: keep App Lock engaged so user must retry authentication
                             authAttempted = false
-                            authSuccessful = true
-                            uiReady = true
-                            showAppContent = true
+                            authSuccessful = false
+                            showAppContent = false
                         }
                     }
                 }

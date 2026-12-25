@@ -31,6 +31,8 @@ class SecureMediaFetcher(
                 val filePath = uri.path ?: return@withContext null
                 val file = File(filePath)
                 if (!file.exists()) return@withContext null
+                // Guard against OOM when large encrypted videos are requested by Coil
+                if (file.length() > MAX_SECURE_PREVIEW_BYTES) return@withContext null
 
                 val decryptedBytes = SecureVaultCrypto.readFullyAndVerifyGcm(
                     secureMediaRepository.getDecryptedStream(file, pin)
@@ -68,5 +70,9 @@ class SecureMediaFetcher(
             if (data.scheme != "secure") return null
             return SecureMediaFetcher(data, options, sharedRepository)
         }
+    }
+
+    companion object {
+        private const val MAX_SECURE_PREVIEW_BYTES = 25L * 1024L * 1024L
     }
 }

@@ -674,22 +674,23 @@ private fun OverlaySessionSetupEffects(
     }
 
     val windowInsetsController = remember(view) {
-        WindowInsetsControllerCompat((view.context as Activity).window, view)
+        (view.context as? Activity)?.window?.let { WindowInsetsControllerCompat(it, view) }
     }
 
     LaunchedEffect(view, state.isDismissing, state.showBars, isDetailsOpen, isDarkTheme) {
         val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val controller = windowInsetsController ?: return@LaunchedEffect
         if (state.isDismissing || state.showBars || isDetailsOpen) {
-            windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
-            windowInsetsController.isAppearanceLightStatusBars = !isDarkTheme
-            windowInsetsController.isAppearanceLightNavigationBars = !isDarkTheme
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.isAppearanceLightStatusBars = !isDarkTheme
+            controller.isAppearanceLightNavigationBars = !isDarkTheme
             @Suppress("DEPRECATION")
             window.statusBarColor = android.graphics.Color.TRANSPARENT
             @Suppress("DEPRECATION")
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
         } else {
-            windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
-            windowInsetsController.systemBarsBehavior =
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
@@ -698,7 +699,7 @@ private fun OverlaySessionSetupEffects(
         com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(true)
         onDispose {
             com.prantiux.pixelgallery.ui.utils.GridVideoPlaybackCoordinator.setOverlayActive(false)
-            windowInsetsController.show(WindowInsetsCompat.Type.systemBars())
+            windowInsetsController?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -778,7 +779,10 @@ private fun OverlaySessionSetupEffects(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && window != null) {
                 window.colorMode = previousColorMode
             }
-            com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.clearMotionPreviewCache(context)
+            val appCtx = context.applicationContext
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                com.prantiux.pixelgallery.media.MediaCapabilitiesDetector.clearMotionPreviewCache(appCtx)
+            }
         }
     }
 
@@ -1001,8 +1005,7 @@ private fun BoxScope.OverlayChromeLayer(
                                 state.deletingItemId = item.id
                                 kotlinx.coroutines.delay(300)
                                 if (!hadSingleItem) {
-                                    state.onAnimateToNextPage?.invoke()
-                                    kotlinx.coroutines.delay(100)
+                                    // Shrinking the list naturally displays the next item at the same index without skipping one
                                     state.isDeleting = false
                                     state.deletingItemId = null
                                 } else {
@@ -1045,8 +1048,7 @@ private fun BoxScope.OverlayChromeLayer(
                                 state.deletingItemId = item.id
                                 kotlinx.coroutines.delay(300)
                                 if (!hadSingleItem) {
-                                    state.onAnimateToNextPage?.invoke()
-                                    kotlinx.coroutines.delay(100)
+                                    // Shrinking the list naturally displays the next item at the same index without skipping one
                                     state.isDeleting = false
                                     state.deletingItemId = null
                                 } else {
@@ -1084,6 +1086,7 @@ private fun BoxScope.OverlayChromeLayer(
             }
             val intent = Intent(context, targetClass).apply {
                 data = targetItem.uri
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
                 context,
@@ -1410,6 +1413,7 @@ private fun BoxScope.OverlayChromeLayer(
             currentCapabilities = state.resolveCapabilities(currentItem, isSecureMode),
             isSecureMode = isSecureMode,
             isTrashMode = isTrashMode,
+            isExternalMode = isExternalMode,
             onShowControlsChange = { state.showControls = it },
             onSetAsWallpaper = setAsWallpaper
         )
@@ -1811,6 +1815,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(92f)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f * confirmationProgress))
                 .clickable(
                     enabled = showDeleteConfirmation,
@@ -2577,6 +2582,7 @@ private fun BoxScope.OverlayDetailsSheet(
     currentCapabilities: com.prantiux.pixelgallery.media.PhotoCapabilities?,
     isSecureMode: Boolean,
     isTrashMode: Boolean,
+    isExternalMode: Boolean = false,
     onShowControlsChange: (Boolean) -> Unit,
     onSetAsWallpaper: () -> Unit
 ) {
@@ -2825,7 +2831,7 @@ private fun BoxScope.OverlayDetailsSheet(
             currentItem?.let { item ->
                 DetailsBottomSheetContent(
                     mediaItem = item,
-                    canEdit = !isSecureMode && !isTrashMode,
+                    canEdit = !isSecureMode && !isTrashMode && !isExternalMode,
                     canPerformExternalActions = !isSecureMode && !isTrashMode,
                     topExpansionFraction = effectiveExpansion,
                     bottomVisibleOffsetDp = currentTopOffsetDp,
@@ -2922,9 +2928,8 @@ private fun CustomVideoControls(
         onFullscreenChange(isFullscreen)
     }
 
-    val isDarkTheme = com.prantiux.pixelgallery.ui.theme.LocalPixelGalleryDarkTheme.current
-    val controlsContentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface
-    val controlsPillColor = if (isDarkTheme) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val controlsContentColor = Color.White
+    val controlsPillColor = Color.White.copy(alpha = 0.22f)
 
     // Draw the video gradient inside CustomVideoControls' own bounds above the bottom bar
     // so SharedTransitionScope overlay layer recording never clips it during open/close flight.

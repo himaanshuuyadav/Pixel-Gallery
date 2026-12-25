@@ -78,7 +78,7 @@ fun ChangePinScreen(
         item {
             Box(
                 modifier = Modifier
-                    .fillParentMaxSize()
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 24.dp)
                     .background(MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center

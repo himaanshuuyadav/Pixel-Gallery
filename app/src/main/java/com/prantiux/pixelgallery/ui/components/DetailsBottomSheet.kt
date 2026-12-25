@@ -163,10 +163,10 @@ fun DetailsBottomSheetContent(
     var placeSuggestions by remember(mediaItem.uri) { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var isSearchingPlaces by remember(mediaItem.uri) { mutableStateOf(false) }
     var placeSearchAttempted by remember(mediaItem.uri) { mutableStateOf(false) }
-    var isSavingMetadata by remember { mutableStateOf(false) }
-    var saveErrorMessage by remember { mutableStateOf<String?>(null) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
+    var isSavingMetadata by remember(mediaItem.uri) { mutableStateOf(false) }
+    var saveErrorMessage by remember(mediaItem.uri) { mutableStateOf<String?>(null) }
+    var showDatePicker by remember(mediaItem.uri) { mutableStateOf(false) }
+    var showTimePicker by remember(mediaItem.uri) { mutableStateOf(false) }
 
     LaunchedEffect(isEditingMetadata) {
         onEditModeChanged(isEditingMetadata)
@@ -1994,7 +1994,13 @@ private fun LocationCard(
                     val geoUri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude(${Uri.encode(locationName)})")
                     context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
                 } catch (_: Exception) {
-                    com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
+                    try {
+                        val osmUrl = Uri.parse("https://www.openstreetmap.org/?mlat=$latitude&mlon=$longitude#map=16/$latitude/$longitude")
+                        context.startActivity(Intent(Intent.ACTION_VIEW, osmUrl))
+                    } catch (_: Exception) {
+                        com.prantiux.pixelgallery.data.AppLockCoordinator.suppressNextBackgroundLock = false
+                        android.widget.Toast.makeText(context, "No maps or browser app available", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
         shape = RoundedCornerShape(22.dp),

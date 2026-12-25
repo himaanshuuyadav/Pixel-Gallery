@@ -140,7 +140,7 @@ object VideoEffectsPipeline {
             val overlays = mutableListOf<TextureOverlay>()
             snapshot.textOverlays.forEach { item ->
                 if (item.text.isNotBlank()) {
-                    overlays.add(createTimedTextBitmapOverlay(item))
+                    overlays.add(createTimedTextBitmapOverlay(item, snapshot.trimStartMs))
                 }
             }
             if (overlays.isNotEmpty()) {
@@ -213,10 +213,10 @@ object VideoEffectsPipeline {
         }
     }
 
-    private fun createTimedTextBitmapOverlay(item: VideoTextOverlayItem): BitmapOverlay {
+    private fun createTimedTextBitmapOverlay(item: VideoTextOverlayItem, trimStartMs: Long): BitmapOverlay {
         val renderedBitmap = renderTextItemToBitmap(item)
-        val ndcX = (item.normalizedX * 2f - 1f).coerceIn(-0.92f, 0.92f)
-        val ndcY = (1f - item.normalizedY * 2f).coerceIn(-0.92f, 0.92f)
+        val ndcX = (item.normalizedX * 2f - 1f).coerceIn(-0.96f, 0.96f)
+        val ndcY = (1f - item.normalizedY * 2f).coerceIn(-0.96f, 0.96f)
 
         val visibleSettings = OverlaySettings.Builder()
             .setBackgroundFrameAnchor(ndcX, ndcY)
@@ -231,8 +231,9 @@ object VideoEffectsPipeline {
             .setAlphaScale(0f)
             .build()
 
-        val startUs = (item.startMs.coerceAtLeast(0L)) * 1000L
-        val endUs = if (item.endMs >= Long.MAX_VALUE / 2000L) Long.MAX_VALUE else item.endMs * 1000L
+        val safeTrimStart = trimStartMs.coerceAtLeast(0L)
+        val startUs = (item.startMs - safeTrimStart).coerceAtLeast(0L) * 1000L
+        val endUs = if (item.endMs >= Long.MAX_VALUE / 2000L) Long.MAX_VALUE else ((item.endMs - safeTrimStart).coerceAtLeast(0L)) * 1000L
 
         return object : BitmapOverlay() {
             override fun getBitmap(presentationTimeUs: Long): Bitmap = renderedBitmap

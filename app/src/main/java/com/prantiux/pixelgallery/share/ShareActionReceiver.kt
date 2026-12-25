@@ -25,13 +25,17 @@ class ShareActionReceiver : BroadcastReceiver() {
         }.orEmpty()
         if (uris.isEmpty()) return
 
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val clip = ClipData.newUri(context.contentResolver, "Media", uris.first()).apply {
-            uris.drop(1).forEach { uri ->
-                addItem(ClipData.Item(uri))
+        try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            val clip = ClipData.newUri(context.contentResolver, "Media", uris.first()).apply {
+                uris.drop(1).forEach { uri ->
+                    addItem(ClipData.Item(uri))
+                }
             }
+            clipboard.setPrimaryClip(clip)
+        } catch (_: Exception) {
+            return
         }
-        clipboard.setPrimaryClip(clip)
 
         // Android 13+ automatically shows its native system clipboard confirmation overlay.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

@@ -96,33 +96,18 @@ fun SettingsScreen(
     }
 
     val performUpdateCheck: () -> Unit = {
-        if (!isCheckingForUpdate) {
-            coroutineScope.launch {
-                isCheckingForUpdate = true
-                updateSheetState = com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.Checking
-                try {
-                    updateSheetState = when (val result = updateManager.checkForUpdates()) {
-                        is com.prantiux.pixelgallery.data.update.UpdateResult.NewUpdate -> {
-                            availableUpdateTag = result.release.tagName
-                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.UpdateAvailable(result.release)
-                        }
-                        is com.prantiux.pixelgallery.data.update.UpdateResult.NoUpdate -> {
-                            availableUpdateTag = null
-                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.UpToDate(currentVersionName)
-                        }
-                        is com.prantiux.pixelgallery.data.update.UpdateResult.NoReleasesYet -> {
-                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.NoReleasesYet
-                        }
-                        is com.prantiux.pixelgallery.data.update.UpdateResult.Error -> {
-                            com.prantiux.pixelgallery.ui.components.UpdateCheckSheetState.Error(
-                                context.getString(R.string.update_error_subtitle)
-                            )
-                        }
-                    }
-                } finally {
-                    isCheckingForUpdate = false
-                }
-            }
+        val pkg = context.packageName
+        try {
+            val marketIntent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("market://details?id=$pkg")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(marketIntent)
+        } catch (_: Exception) {
+            com.prantiux.pixelgallery.data.update.GitHubUpdateManager.openUrl(
+                context,
+                "https://play.google.com/store/apps/details?id=$pkg"
+            )
         }
     }
 

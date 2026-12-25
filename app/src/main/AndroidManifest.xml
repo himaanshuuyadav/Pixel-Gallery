@@ -13,9 +13,10 @@
     <!-- Unrestricted Media Management (Custom popups) for Android 12+ -->
     <uses-permission android:name="android.permission.MANAGE_MEDIA" />
 
-    <!-- GitHub Releases update checker & APK self-update installer -->
+    <!-- Optional update check via GitHub Releases (no self-installing APK for Play Store compliance) -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- WorkManager merges FOREGROUND_SERVICE by default, but our workers do not use foreground services -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
 
     <!-- Permissions for Android 12 (API 31-32) -->
     <uses-permission

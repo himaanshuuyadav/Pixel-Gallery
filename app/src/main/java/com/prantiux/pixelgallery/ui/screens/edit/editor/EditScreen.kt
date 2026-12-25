@@ -47,6 +47,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -393,6 +395,11 @@ fun EditScreen2(
     // loading/blur overlay can never hang indefinitely (#955).
     LaunchedEffect(requestMarkupApply, isMarkupDrawing) {
         if (requestMarkupApply && !isMarkupDrawing) {
+            // If the painter unmounted before applying, restore the backup markup so edits aren't silently lost.
+            entryMarkupBackup?.let { backup ->
+                restoreMarkupBackup(backup)
+            }
+            entryMarkupBackup = null
             requestMarkupApply = false
         }
     }
@@ -404,7 +411,7 @@ fun EditScreen2(
         modifier = Modifier
             .fillMaxSize()
             .then(if (cropState.isCropping) Modifier.blur(animatedBlurRadius) else Modifier)
-            .background(MaterialTheme.colorScheme.background)
+            .background(Color.Black)
     ) {
         // Top Bars
         Column(
@@ -892,7 +899,6 @@ fun EditScreen2(
                             currentPathProperty = currentPathProperty,
                             isSupportingPanel = navigator.scaffoldValue[SupportingPaneScaffoldRole.Supporting] == PaneAdaptedValue.Expanded,
                             onHandleTouchChange = { 
-                                android.util.Log.d("CROP_DEBUG", "onHandleTouchChange: $it")
                                 isHandleTouched = it
                                 if (it) {
                                     hasEverTouchedHandle = true
@@ -1504,6 +1510,7 @@ private fun PhotoExportOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),

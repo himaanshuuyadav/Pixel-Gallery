@@ -148,11 +148,6 @@ fun VideoEditorScreen(
     val canUndo by viewModel.canUndo.collectAsState()
     val canRedo by viewModel.canRedo.collectAsState()
     val canOverride by viewModel.canOverride.collectAsState()
-    val isWaitingForBake by viewModel.isWaitingForBake.collectAsState()
-    val bakeProgress by viewModel.bakeProgress.collectAsState()
-    val bakedPreviewUri by viewModel.bakedPreviewUri.collectAsState()
-    val bakedPreviewKey by viewModel.bakedPreviewKey.collectAsState()
-    val committedVisualVersion by viewModel.committedVisualVersion.collectAsState()
 
     var activeTab by remember { mutableStateOf(VideoEditorTab.TRIM) }
     var activeScrubber by remember { mutableStateOf<VideoScrubberTarget?>(null) }
@@ -176,24 +171,17 @@ fun VideoEditorScreen(
     var editingTextTarget by remember { mutableStateOf<VideoTextOverlayItem?>(null) }
     var showAddTextDialog by remember { mutableStateOf(false) }
 
-    // Persistent live GPU grade parameter holder for instant 120fps paused AGSL preview
+    // Persistent live GPU grade parameter holder rendered directly by LiveGlVideoView (zero-bake 60fps!)
     val liveGradeParams = remember(sourceUri) { LiveVideoGradeParams() }
-
-    // Still-frame GPU overlay state: while paused, dragging Adjust/Filter/Effect sliders updates a
-    // frozen ungraded frame at 120fps via AGSL RuntimeShader with ZERO ExoPlayer seeks or jitter!
-    var pausedRawFrame by remember(sourceUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var pausedRawFramePosMs by remember(sourceUri) { mutableLongStateOf(-1L) }
-    var pausedGradeActive by remember(sourceUri) { mutableStateOf(false) }
-    var playerViewRef by remember(sourceUri) { mutableStateOf<PlayerView?>(null) }
-    var pausedGradeVersion by remember(sourceUri) { mutableIntStateOf(0) }
+    var glVideoViewRef by remember(sourceUri) { mutableStateOf<LiveGlVideoView?>(null) }
     var isScrubbingTimeline by remember(sourceUri) { mutableStateOf(false) }
-    var loadedPlayerUri by remember(sourceUri) { mutableStateOf(sourceUri) }
 
     val cancelCropMode: () -> Unit = {
         cropBeforeSnapshot?.let { prev -> viewModel.updatePreviewOnly { prev } }
         cropBeforeSnapshot = null
         isCropMode = false
         showAspectMenu = false
+        glVideoViewRef?.post { glVideoViewRef?.requestRender() }
     }
 
     val commitCropMode: () -> Unit = {
@@ -201,15 +189,26 @@ fun VideoEditorScreen(
         cropBeforeSnapshot = null
         isCropMode = false
         showAspectMenu = false
+        glVideoViewRef?.post { glVideoViewRef?.requestRender() }
     }
 
     val cancelScrubber: () -> Unit = {
+        val currentTarget = activeScrubber
         scrubberBeforeSnapshot?.let { prev ->
-            liveGradeParams.updateFrom(prev, sourceMeta)
-            viewModel.updatePreviewOnly { prev }
-            if (!isPlaying && isFirstFrameReady) {
-                pausedGradeActive = true
-                pausedGradeVersion++
+            if (currentTarget is VideoScrubberTarget.TextSize) {
+                // Only revert sizeSp — keep any position/rotation changes the user made while sizing!
+                val origSize = prev.textOverlays.firstOrNull { it.id == currentTarget.textId }?.sizeSp
+                if (origSize != null) {
+                    viewModel.updatePreviewOnly { cur ->
+                        cur.copy(textOverlays = cur.textOverlays.map {
+                            if (it.id == currentTarget.textId) it.copy(sizeSp = origSize) else it
+                        })
+                    }
+                }
+            } else {
+                liveGradeParams.updateFrom(prev, sourceMeta)
+                glVideoViewRef?.requestRender()
+                viewModel.updatePreviewOnly { prev }
             }
         }
         scrubberBeforeSnapshot = null
@@ -227,7 +226,6 @@ fun VideoEditorScreen(
     val handleBack: () -> Unit = {
         when {
             isExporting -> viewModel.cancelExport()
-            isWaitingForBake -> viewModel.cancelWaitingForBake()
             isCropMode -> cancelCropMode()
             activeScrubber != null -> cancelScrubber()
             viewModel.hasUnsavedChanges -> showDiscardDialog = true
@@ -261,6 +259,15 @@ fun VideoEditorScreen(
             addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     isFirstFrameReady = true
+                }
+
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    Toast.makeText(
+                        context,
+                        error.localizedMessage ?: "Unable to play this video",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    onClose()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -371,36 +378,6 @@ fun VideoEditorScreen(
     val latestCurrentPosMs by rememberUpdatedState(currentPosMs)
     val latestDurationMs by rememberUpdatedState(safeSourceMeta.durationMs)
 
-    // Lock exact paused ungraded frame so tab switches, tool opens & ticks NEVER jump or double-grade frames
-    LaunchedEffect(sourceUri, isPlaying, isScrubbingTimeline, pausedGradeActive, currentPosMs, loadedPlayerUri) {
-        if (isPlaying || isScrubbingTimeline) {
-            pausedGradeActive = false
-            return@LaunchedEffect
-        }
-        if (pausedGradeActive && (pausedRawFrame == null || kotlin.math.abs(pausedRawFramePosMs - currentPosMs) > 20L)) {
-            val targetPos = currentPosMs.coerceIn(0L, safeSourceMeta.durationMs)
-            // When playing the ungraded sourceUri, grab the instant pixel-identical TextureView bitmap.
-            // When playing a baked preview, decode from sourceUri so AGSL never double-grades the frame.
-            val tvBitmap = if (loadedPlayerUri == sourceUri) {
-                (playerViewRef?.videoSurfaceView as? android.view.TextureView)
-                    ?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 }
-                    ?.let { runCatching { it.bitmap }.getOrNull() }
-            } else {
-                null
-            }
-            if (tvBitmap != null) {
-                pausedRawFrame = tvBitmap
-                pausedRawFramePosMs = targetPos
-            } else {
-                val decoded = decodeRawFrameAtPosition(context, sourceUri, targetPos, maxDimensionPx = 1080)
-                if (decoded != null) {
-                    pausedRawFrame = decoded
-                    pausedRawFramePosMs = targetPos
-                }
-            }
-        }
-    }
-
     // Persistent exact-frame seek loop for smooth sub-second trimming & playhead scrubbing
     LaunchedEffect(exoPlayer, trimSeekChannel) {
         for (targetMs in trimSeekChannel) {
@@ -409,45 +386,27 @@ fun VideoEditorScreen(
         }
     }
 
-    // Update live GPU color/adjust/filter/effect uniforms instantly (zero GL graph rebuild, zero ExoPlayer seek!).
-    // Keyed strictly on visual grading parameters so Audio / Speed / Text changes never touch video frames.
+    // Push live GPU grade uniforms directly to LiveGlVideoView on the next VSync (0ms latency, zero seeks!)
     val visualGradeKey = remember(
         previewEffectSnapshot.adjustments,
         previewEffectSnapshot.filter,
         previewEffectSnapshot.filterIntensity,
         previewEffectSnapshot.effects,
+        previewEffectSnapshot.motion,
+        previewEffectSnapshot.motionIntensity,
         isComparing
     ) {
         if (isComparing) "compare"
-        else "${previewEffectSnapshot.adjustments}|${previewEffectSnapshot.filter}|${previewEffectSnapshot.filterIntensity}|${previewEffectSnapshot.effects}"
+        else "${previewEffectSnapshot.adjustments}|${previewEffectSnapshot.filter}|${previewEffectSnapshot.filterIntensity}|${previewEffectSnapshot.effects}|${previewEffectSnapshot.motion}|${previewEffectSnapshot.motionIntensity}"
     }
-    var lastVisualGradeKey by remember(sourceUri) { mutableStateOf("") }
-    LaunchedEffect(visualGradeKey, sourceMeta, isComparing) {
+    LaunchedEffect(visualGradeKey, sourceMeta, isComparing, glVideoViewRef) {
         if (isComparing) {
             liveGradeParams.reset()
         } else {
             liveGradeParams.updateFrom(previewEffectSnapshot, sourceMeta)
         }
-        if (visualGradeKey != lastVisualGradeKey) {
-            val hadPrevious = lastVisualGradeKey.isNotEmpty()
-            lastVisualGradeKey = visualGradeKey
-            if (hadPrevious && !isPlaying && isFirstFrameReady) {
-                pausedGradeActive = true
-                pausedGradeVersion++
-            }
-        }
-    }
-
-    // Live GlEffect removed from ExoPlayer — baked 720p preview gives 100% lag-free native playback.
-    LaunchedEffect(isComparing) {
-        if (isComparing && loadedPlayerUri != sourceUri) {
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            exoPlayer.pause()
-            isPlaying = false
-            exoPlayer.setMediaItem(MediaItem.fromUri(sourceUri), pos)
-            exoPlayer.prepare()
-            loadedPlayerUri = sourceUri
-        }
+        glVideoViewRef?.updatePlaybackTimeMs((currentPosMs - snapshot.trimStartMs).coerceAtLeast(0L))
+        glVideoViewRef?.requestRender()
     }
 
     // Instant live speed, pitch preservation & volume (Trim mute is preview-only!)
@@ -492,100 +451,59 @@ fun VideoEditorScreen(
     // Playhead polling & trim-window looping
     val latestSnapshot by rememberUpdatedState(snapshot)
 
-    // Silently pre-bake visual edits in the background whenever the user commits (tick/filter/undo/redo/reset)
-    LaunchedEffect(committedVisualVersion) {
-        if (committedVisualVersion <= 0) return@LaunchedEffect
-        delay(120)
-        viewModel.bakePreviewInBackground(context, latestSnapshot)
-    }
-
+    // Playhead polling & trim-window looping — single ExoPlayer on sourceUri forever, zero restarts!
     LaunchedEffect(isPlaying, latestSnapshot.trimStartMs, latestSnapshot.trimEndMs) {
         while (isPlaying) {
             val pos = exoPlayer.currentPosition
             val start = latestSnapshot.trimStartMs
             val end = latestSnapshot.trimEndMs
-            if (pos < start - 80L || pos >= end) {
-                exoPlayer.seekTo(start)
-                if (latestSnapshot.audio.musicUri != null) {
-                    musicPlayer?.seekTo(latestSnapshot.audio.musicOffsetMs)
+            if (exoPlayer.playbackState == Player.STATE_READY) {
+                if (pos < start - 80L || pos >= end) {
+                    exoPlayer.seekTo(start)
+                    if (latestSnapshot.audio.musicUri != null) {
+                        musicPlayer?.seekTo(latestSnapshot.audio.musicOffsetMs)
+                    }
+                    currentPosMs = start
+                    glVideoViewRef?.updatePlaybackTimeMs(0L)
+                } else {
+                    currentPosMs = pos
+                    glVideoViewRef?.updatePlaybackTimeMs((pos - start).coerceAtLeast(0L))
                 }
-                currentPosMs = start
-            } else {
-                currentPosMs = pos
             }
-            delay(55)
+            delay(50)
         }
     }
 
     val pauseAndFreeze: () -> Unit = {
-        val wasPlaying = isPlaying || exoPlayer.isPlaying || exoPlayer.playWhenReady
         exoPlayer.pause()
         musicPlayer?.pause()
         isPlaying = false
-        if (wasPlaying && isFirstFrameReady) {
-            val frozenPos = exoPlayer.currentPosition.coerceIn(snapshot.trimStartMs, snapshot.trimEndMs)
-            currentPosMs = frozenPos
-            if (loadedPlayerUri == sourceUri) {
-                val tvBitmap = (playerViewRef?.videoSurfaceView as? android.view.TextureView)
-                    ?.takeIf { it.isAvailable && it.width > 0 && it.height > 0 }
-                    ?.let { runCatching { it.bitmap }.getOrNull() }
-                if (tvBitmap != null) {
-                    pausedRawFrame = tvBitmap
-                    pausedRawFramePosMs = frozenPos
-                }
-            }
-            pausedGradeActive = true
-            pausedGradeVersion++
-        }
-    }
-
-    val startNativePlayback: (Uri) -> Unit = { targetUri ->
-        val start = snapshot.trimStartMs
-        val end = snapshot.trimEndMs
-        val resumePos = exoPlayer.currentPosition.let { if (it in start until end) it else start }
-        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-        if (loadedPlayerUri != targetUri) {
-            exoPlayer.setMediaItem(MediaItem.fromUri(targetUri), resumePos)
-            exoPlayer.prepare()
-            loadedPlayerUri = targetUri
-        } else if (exoPlayer.currentPosition !in start until end) {
-            exoPlayer.seekTo(start)
-        }
-        val relPos = (resumePos - start).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs
-        if (snapshot.audio.musicUri != null) {
-            musicPlayer?.seekTo(relPos)
-            musicPlayer?.play()
-        }
-        pausedGradeActive = false
-        exoPlayer.play()
-        isPlaying = true
+        val pos = exoPlayer.currentPosition.coerceIn(snapshot.trimStartMs, snapshot.trimEndMs)
+        currentPosMs = pos
+        glVideoViewRef?.updatePlaybackTimeMs((pos - snapshot.trimStartMs).coerceAtLeast(0L))
+        glVideoViewRef?.requestRender()
     }
 
     val togglePlay: () -> Unit = {
-        if (isWaitingForBake) {
-            viewModel.cancelWaitingForBake()
-        } else if (isPlaying) {
+        if (isPlaying) {
             pauseAndFreeze()
-        } else if (isComparing || !viewModel.hasVisualGradeOrMotion(snapshot)) {
-            startNativePlayback(sourceUri)
         } else {
-            val desiredKey = viewModel.computeVisualBakeKey(snapshot)
-            val cached = bakedPreviewUri
-            if (bakedPreviewKey == desiredKey && cached != null) {
-                startNativePlayback(cached)
-            } else {
-                pauseAndFreeze()
-                viewModel.bakePreviewIfNeeded(
-                    context = context,
-                    snap = snapshot,
-                    onReady = { readyUri ->
-                        startNativePlayback(readyUri)
-                    },
-                    onError = { msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                )
+            val start = snapshot.trimStartMs
+            val end = snapshot.trimEndMs
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            val cur = exoPlayer.currentPosition
+            if (cur < start || cur >= end - 60L) {
+                exoPlayer.seekTo(start)
+                currentPosMs = start
+                glVideoViewRef?.updatePlaybackTimeMs(start)
             }
+            val relPos = (exoPlayer.currentPosition - start).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs
+            if (snapshot.audio.musicUri != null) {
+                musicPlayer?.seekTo(relPos)
+                musicPlayer?.play()
+            }
+            exoPlayer.play()
+            isPlaying = true
         }
     }
     val latestTogglePlay by rememberUpdatedState(togglePlay)
@@ -593,12 +511,8 @@ fun VideoEditorScreen(
     val scrubTo: (Long, Boolean) -> Unit = { ms, isDragging ->
         val clamped = ms.coerceIn(snapshot.trimStartMs, snapshot.trimEndMs)
         isScrubbingTimeline = isDragging
-        if (isDragging) {
-            pausedGradeActive = false
-        } else {
-            pausedRawFramePosMs = -1L
-        }
         currentPosMs = clamped
+        glVideoViewRef?.updatePlaybackTimeMs((clamped - snapshot.trimStartMs).coerceAtLeast(0L))
         requestExactSeek(clamped)
         if (!isDragging && snapshot.audio.musicUri != null) {
             musicPlayer?.seekTo((clamped - snapshot.trimStartMs).coerceAtLeast(0L) + snapshot.audio.musicOffsetMs)
@@ -619,7 +533,7 @@ fun VideoEditorScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(Color.Black)
     ) {
         Column(
             modifier = Modifier
@@ -792,10 +706,7 @@ fun VideoEditorScreen(
                                 viewModel.updatePreviewOnly { s ->
                                     s.copy(crop = s.crop.copy(rotationDegrees = (s.crop.rotationDegrees + 90) % 360))
                                 }
-                                if (!isPlaying && isFirstFrameReady) {
-                                    pausedGradeActive = true
-                                    pausedGradeVersion++
-                                }
+                                glVideoViewRef?.requestRender()
                             },
                             colors = IconButtonDefaults.iconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -899,26 +810,24 @@ fun VideoEditorScreen(
                             ) {
                             AndroidView(
                                 factory = { ctx ->
-                                    (LayoutInflater.from(ctx).inflate(
-                                        R.layout.overlay_player_texture_view,
-                                        null
-                                    ) as PlayerView).apply {
-                                        useController = false
-                                        controllerAutoShow = false
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                        setKeepContentOnPlayerReset(true)
-                                        player = exoPlayer
-                                        playerViewRef = this
+                                    LiveGlVideoView(
+                                        context = ctx,
+                                        gradeParams = liveGradeParams,
+                                        onFirstFrameRendered = {
+                                            isFirstFrameReady = true
+                                        }
+                                    ).apply {
+                                        attachPlayer(exoPlayer)
+                                        glVideoViewRef = this
                                     }
                                 },
                                 update = { view ->
-                                    if (view.player !== exoPlayer) view.player = exoPlayer
-                                    if (playerViewRef !== view) playerViewRef = view
+                                    view.attachPlayer(exoPlayer)
+                                    if (glVideoViewRef !== view) glVideoViewRef = view
                                 },
                                 onRelease = { view ->
-                                    if (playerViewRef === view) playerViewRef = null
-                                    view.player = null
+                                    if (glVideoViewRef === view) glVideoViewRef = null
+                                    view.attachPlayer(null)
                                 },
                                 modifier = Modifier
                                     .requiredSize(playerLayoutW, playerLayoutH)
@@ -930,25 +839,6 @@ fun VideoEditorScreen(
                                         scaleY = (if (activeCrop.flipVertical) -1f else 1f) * straightenAutoZoom
                                     }
                             )
-
-                            val frozenBitmap = pausedRawFrame
-                            if (!isPlaying && !isScrubbingTimeline && pausedGradeActive && frozenBitmap != null) {
-                                PausedFrameGradeOverlay(
-                                    frameBitmap = frozenBitmap,
-                                    gradeParams = liveGradeParams,
-                                    gradeVersion = pausedGradeVersion,
-                                    positionMs = currentPosMs,
-                                    modifier = Modifier
-                                        .requiredSize(playerLayoutW, playerLayoutH)
-                                        .graphicsLayer {
-                                            translationX = shiftXPx
-                                            translationY = shiftYPx
-                                            rotationZ = activeCrop.rotationDegrees + activeCrop.straightenDegrees
-                                            scaleX = (if (activeCrop.flipHorizontal) -1f else 1f) * straightenAutoZoom
-                                            scaleY = (if (activeCrop.flipVertical) -1f else 1f) * straightenAutoZoom
-                                        }
-                                )
-                            }
                             }
 
                             if (!isComparing && (isCropMode || activeTab == VideoEditorTab.TRIM)) {
@@ -1024,33 +914,6 @@ fun VideoEditorScreen(
                     exit = fadeOut()
                 ) {
                     ContainedExpressiveLoadingIndicator()
-                }
-
-                // Applying-edits loader overlay (only shown if user taps Play before background bake finishes)
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isWaitingForBake,
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(120))
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
-                        modifier = Modifier.padding(16.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            ContainedExpressiveLoadingIndicator()
-                            val pct = (bakeProgress * 100f).roundToInt().coerceIn(0, 100)
-                            Text(
-                                text = if (pct > 0) "Applying edits… $pct%" else "Applying edits…",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Color.White
-                            )
-                        }
-                    }
                 }
 
                 androidx.compose.animation.AnimatedVisibility(
@@ -1156,12 +1019,9 @@ fun VideoEditorScreen(
                                                     scrubberTarget is VideoScrubberTarget.Effect
                                                 if (isVisualScrubber) {
                                                     liveGradeParams.updateFrom(updated, sourceMeta)
+                                                    glVideoViewRef?.requestRender()
                                                 }
                                                 viewModel.updatePreviewOnly { applyScrubberValue(scrubberTarget, it, next) }
-                                                if (isVisualScrubber && !isPlaying && isFirstFrameReady) {
-                                                    pausedGradeActive = true
-                                                    pausedGradeVersion++
-                                                }
                                             },
                                             onReset = {
                                                 val updated = applyScrubberValue(scrubberTarget, snapshot, scrubberTarget.defaultValue)
@@ -1169,13 +1029,10 @@ fun VideoEditorScreen(
                                                     scrubberTarget is VideoScrubberTarget.Effect
                                                 if (isVisualScrubber) {
                                                     liveGradeParams.updateFrom(updated, sourceMeta)
+                                                    glVideoViewRef?.requestRender()
                                                 }
                                                 viewModel.updatePreviewOnly {
                                                     applyScrubberValue(scrubberTarget, it, scrubberTarget.defaultValue)
-                                                }
-                                                if (isVisualScrubber && !isPlaying && isFirstFrameReady) {
-                                                    pausedGradeActive = true
-                                                    pausedGradeVersion++
                                                 }
                                             },
                                             onCancel = cancelScrubber,
@@ -1186,17 +1043,21 @@ fun VideoEditorScreen(
                                     else -> {
                                         val filmstripBitmaps = remember(filmstrip) { filmstrip.map { it.asImageBitmap() } }
                                         Column(modifier = Modifier.fillMaxWidth()) {
-                                            AnimatedContent(
-                                                targetState = activeTab,
-                                                transitionSpec = {
-                                                    fadeIn(tween(140)) togetherWith fadeOut(tween(90))
-                                                },
+                                            Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .heightIn(min = 126.dp),
-                                                contentAlignment = Alignment.BottomCenter,
-                                                label = "VideoTabPanelSwitch"
-                                            ) { tab ->
+                                                contentAlignment = Alignment.BottomCenter
+                                            ) {
+                                                AnimatedContent(
+                                                    targetState = activeTab,
+                                                    transitionSpec = {
+                                                        fadeIn(tween(140)) togetherWith fadeOut(tween(90))
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentAlignment = Alignment.BottomCenter,
+                                                    label = "VideoTabPanelSwitch"
+                                                ) { tab ->
                                             if (tab == VideoEditorTab.TRIM) {
                                                 VideoMiniTrimmer(
                                                     thumbnails = filmstripBitmaps,
@@ -1225,12 +1086,12 @@ fun VideoEditorScreen(
                                                     onDragStart = {
                                                         isScrubbingTimeline = true
                                                         pauseAndFreeze()
-                                                        pausedGradeActive = false
                                                     },
                                                     onScrub = scrubTo,
                                                     onTrimPreview = { s, e, activeHandleMs ->
                                                         viewModel.updatePreviewOnly { it.copy(trimStartMs = s, trimEndMs = e) }
                                                         currentPosMs = activeHandleMs
+                                                        glVideoViewRef?.updatePlaybackTimeMs(activeHandleMs)
                                                         requestExactSeek(activeHandleMs.coerceIn(0L, safeSourceMeta.durationMs))
                                                     },
                                                     onTrimCommit = { prevS, prevE, newS, newE ->
@@ -1239,8 +1100,8 @@ fun VideoEditorScreen(
                                                         viewModel.updatePreviewOnly { it.copy(trimStartMs = newS, trimEndMs = newE) }
                                                         viewModel.commitPreCapturedSnapshot(latestSnapshot.copy(trimStartMs = prevS, trimEndMs = prevE))
                                                         if (clampedPos != currentPosMs) {
-                                                            pausedRawFramePosMs = -1L
                                                             currentPosMs = clampedPos
+                                                            glVideoViewRef?.updatePlaybackTimeMs(clampedPos)
                                                             requestExactSeek(clampedPos)
                                                         }
                                                     }
@@ -1264,24 +1125,25 @@ fun VideoEditorScreen(
                                                     onFilterIntensityLive = { frac ->
                                                         val updated = snapshot.copy(filterIntensity = frac)
                                                         liveGradeParams.updateFrom(updated, sourceMeta)
-                                                        if (!isPlaying && isFirstFrameReady) {
-                                                            pausedGradeActive = true
-                                                            pausedGradeVersion++
-                                                        }
+                                                        glVideoViewRef?.requestRender()
                                                     },
                                                     onEffectLive = { nextEffects ->
                                                         val updated = snapshot.copy(effects = nextEffects)
                                                         liveGradeParams.updateFrom(updated, sourceMeta)
-                                                        if (!isPlaying && isFirstFrameReady) {
-                                                            pausedGradeActive = true
-                                                            pausedGradeVersion++
-                                                        }
+                                                        glVideoViewRef?.requestRender()
                                                     },
                                                     onAddNewText = { showAddTextDialog = true },
                                                     onEditTextContent = { editingTextTarget = it },
-                                                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                                                    onSeekToMs = { targetMs ->
+                                                        val clamped = targetMs.coerceIn(0L, safeSourceMeta.durationMs)
+                                                        currentPosMs = clamped
+                                                        glVideoViewRef?.updatePlaybackTimeMs((clamped - snapshot.trimStartMs).coerceAtLeast(0L))
+                                                        requestExactSeek(clamped)
+                                                    },
+                                                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
                                                 )
                                             }
+                                                }
                                             }
 
                                             VideoEditorTabSelector(
@@ -1704,6 +1566,27 @@ private fun LiveTextOverlayStage(
         val stageW = with(LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
         val stageH = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
 
+        // Stage-wide pinch-to-resize & rotate so users can easily pinch even small text labels
+        if (activeTab == VideoEditorTab.TEXT && selectedTextId != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(selectedTextId, activeTab, stageW, stageH) {
+                        val targetId = selectedTextId ?: return@pointerInput
+                        var gestureStartSnapshot: VideoEditSnapshot? = null
+                        detectTransformGestures(panZoomLock = false) { _, _, zoom, rotation ->
+                            if (zoom == 1f && rotation == 0f) return@detectTransformGestures
+                            val curItem = latestSnapshot.textOverlays.firstOrNull { it.id == targetId } ?: return@detectTransformGestures
+                            if (gestureStartSnapshot == null) gestureStartSnapshot = latestSnapshot
+                            val nextSize = (curItem.sizeSp * zoom).coerceIn(16f, 72f)
+                            val nextRot = (curItem.rotationDeg + rotation) % 360f
+                            onTransformPreview(targetId, curItem.normalizedX, curItem.normalizedY, nextSize, nextRot)
+                        }
+                        gestureStartSnapshot?.let { onTransformEndCommit(it) }
+                    }
+            )
+        }
+
         // Magnetic center alignment snap guides (visible while dragging near center)
         if (showSnapCenterX || showSnapCenterY) {
             val guideColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
@@ -1734,12 +1617,9 @@ private fun LiveTextOverlayStage(
             if (isInTimingWindow || isSelected) {
 
             var beforeGesture by remember(item.id) { mutableStateOf<VideoEditSnapshot?>(null) }
-            var curX by remember(item.id, item.normalizedX) { mutableStateOf(item.normalizedX) }
-            var curY by remember(item.id, item.normalizedY) { mutableStateOf(item.normalizedY) }
+            val latestItem by rememberUpdatedState(item)
             var unsnappedX by remember(item.id) { mutableStateOf(item.normalizedX) }
             var unsnappedY by remember(item.id) { mutableStateOf(item.normalizedY) }
-            var curSize by remember(item.id, item.sizeSp) { mutableStateOf(item.sizeSp) }
-            var curRot by remember(item.id, item.rotationDeg) { mutableStateOf(item.rotationDeg) }
             var boxW by remember(item.id) { mutableIntStateOf(0) }
             var boxH by remember(item.id) { mutableIntStateOf(0) }
 
@@ -1771,32 +1651,37 @@ private fun LiveTextOverlayStage(
                         boxH = sz.height
                     }
                     .offset {
-                        // True center-anchored layout matching export BitmapOverlay 1:1
+                        // Single source of truth (latestItem) so sizing/cancelling/undo never desyncs drag position!
                         IntOffset(
-                            (curX * stageW - boxW * 0.5f).roundToInt(),
-                            (curY * stageH - boxH * 0.5f).roundToInt()
+                            (latestItem.normalizedX * stageW - boxW * 0.5f).roundToInt(),
+                            (latestItem.normalizedY * stageH - boxH * 0.5f).roundToInt()
                         )
                     }
-                    .graphicsLayer { rotationZ = curRot }
+                    .graphicsLayer {
+                        rotationZ = latestItem.rotationDeg
+                        // Clearly dim selected text when current frame is outside its timing window
+                        alpha = if (isInTimingWindow) 1f else 0.22f
+                    }
                     .pointerInput(item.id) {
                         detectTapGestures(
                             onTap = { onSelect(item.id) },
                             onDoubleTap = {
                                 onSelect(item.id)
-                                onEdit(item)
+                                onEdit(latestItem)
                             }
                         )
                     }
                     .pointerInput(item.id, stageW, stageH) {
                         detectTransformGestures { _, pan, zoom, rotation ->
+                            val cur = latestItem
                             if (beforeGesture == null) {
                                 beforeGesture = latestSnapshot
-                                unsnappedX = curX
-                                unsnappedY = curY
+                                unsnappedX = cur.normalizedX
+                                unsnappedY = cur.normalizedY
                                 onSelect(item.id)
                             }
-                            unsnappedX = (unsnappedX + pan.x / stageW).coerceIn(0.06f, 0.94f)
-                            unsnappedY = (unsnappedY + pan.y / stageH).coerceIn(0.06f, 0.94f)
+                            unsnappedX = (unsnappedX + pan.x / stageW).coerceIn(0.03f, 0.97f)
+                            unsnappedY = (unsnappedY + pan.y / stageH).coerceIn(0.03f, 0.97f)
                             val snapThreshold = 0.014f
                             val snapX = kotlin.math.abs(unsnappedX - 0.5f) < snapThreshold
                             val snapY = kotlin.math.abs(unsnappedY - 0.5f) < snapThreshold
@@ -1807,11 +1692,11 @@ private fun LiveTextOverlayStage(
                             lastSnappedY = snapY
                             showSnapCenterX = snapX
                             showSnapCenterY = snapY
-                            curX = if (snapX) 0.5f else unsnappedX
-                            curY = if (snapY) 0.5f else unsnappedY
-                            if (zoom != 1f) curSize = (curSize * zoom).coerceIn(16f, 54f)
-                            if (rotation != 0f) curRot = (curRot + rotation) % 360f
-                            onTransformPreview(item.id, curX, curY, curSize, curRot)
+                            val nextX = if (snapX) 0.5f else unsnappedX
+                            val nextY = if (snapY) 0.5f else unsnappedY
+                            val nextSize = if (zoom != 1f) (cur.sizeSp * zoom).coerceIn(16f, 72f) else cur.sizeSp
+                            val nextRot = if (rotation != 0f) (cur.rotationDeg + rotation) % 360f else cur.rotationDeg
+                            onTransformPreview(item.id, nextX, nextY, nextSize, nextRot)
                         }
                     }
                     .pointerInput(item.id) {
@@ -1819,8 +1704,8 @@ private fun LiveTextOverlayStage(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 if (event.changes.none { it.pressed } && beforeGesture != null) {
-                                    unsnappedX = curX
-                                    unsnappedY = curY
+                                    unsnappedX = latestItem.normalizedX
+                                    unsnappedY = latestItem.normalizedY
                                     showSnapCenterX = false
                                     showSnapCenterY = false
                                     lastSnappedX = false
@@ -1842,7 +1727,7 @@ private fun LiveTextOverlayStage(
                     text = item.text,
                     style = TextStyle(
                         color = Color(item.colorArgb),
-                        fontSize = (curSize * 0.65f).sp,
+                        fontSize = (latestItem.sizeSp * 0.65f).sp,
                         fontFamily = videoTextFontFamily(item.fontStyle),
                         fontWeight = videoTextFontWeight(item.fontStyle),
                         textAlign = textAlign,

@@ -386,7 +386,9 @@ internal fun OverlayExoPlayerEffects(
             }
             player.release()
             state.exoPlayer = null
-            secureRepository.clearTempPlaybackCache()
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                secureRepository.clearTempPlaybackCache()
+            }
         }
     }
 

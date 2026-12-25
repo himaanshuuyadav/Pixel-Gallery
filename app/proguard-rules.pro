@@ -43,6 +43,9 @@
 -keep class com.awxkee.aire.** { *; }
 -dontwarn com.awxkee.aire.**
 
+# Keep Adjustment subclass names so Adjustment.name (simpleName) matches VariableFilterTypes in release builds
+-keepnames class * implements com.prantiux.pixelgallery.domain.model.editor.Adjustment
+
 # Glide & ZoomImage
 -keep public class * implements com.bumptech.glide.module.GlideModule
 -keep class * extends com.bumptech.glide.module.AppGlideModule {

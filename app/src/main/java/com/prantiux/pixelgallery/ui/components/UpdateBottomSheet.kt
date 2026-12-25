@@ -736,36 +736,20 @@ private fun UpdateAvailableSheetContent(
     )
 
     val launchDownload: () -> Unit = {
-        val asset = apkAsset
-        if (asset == null) {
-            GitHubUpdateManager.openUrl(context, release.htmlUrl)
-            onDismiss()
-        } else {
-            scope.launch {
-                downloadState = UpdateDownloadState.Downloading(
-                    ApkDownloadProgress(0L, asset.size, 0f)
-                )
-                val downloaded = updateManager.downloadApk(asset) { progress ->
-                    downloadState = UpdateDownloadState.Downloading(progress)
-                }
-                if (downloaded == null) {
-                    downloadState = UpdateDownloadState.Failed(
-                        context.getString(R.string.update_download_failed)
-                    )
-                } else if (GitHubUpdateManager.canRequestPackageInstalls(context)) {
-                    downloadState = UpdateDownloadState.ReadyToInstall(downloaded)
-                    GitHubUpdateManager.installApk(context, downloaded)
-                } else {
-                    downloadState = UpdateDownloadState.NeedsPermission(downloaded)
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.update_permission_required_toast),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    GitHubUpdateManager.openInstallUnknownAppsSettings(context)
-                }
-            }
+        val pkg = context.packageName
+        try {
+            val marketIntent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse("market://details?id=$pkg")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(marketIntent)
+        } catch (_: Exception) {
+            GitHubUpdateManager.openUrl(
+                context,
+                "https://play.google.com/store/apps/details?id=$pkg"
+            )
         }
+        onDismiss()
     }
 
     Column(

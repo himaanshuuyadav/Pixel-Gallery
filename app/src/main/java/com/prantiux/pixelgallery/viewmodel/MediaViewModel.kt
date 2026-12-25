@@ -758,11 +758,11 @@ class MediaViewModel : ViewModel() {
                             emit(SearchState.Empty)
                         } else {
                             val matchedAlbums = rawMedia
-                                .groupBy { it.bucketName }
-                                .filter { it.key.isNotEmpty() }
-                                .map { (albumName, items) ->
+                                .groupBy { it.bucketId }
+                                .filter { it.key.isNotEmpty() && it.value.firstOrNull()?.bucketName?.isNotEmpty() == true }
+                                .map { (_, items) ->
                                     SearchEngine.AlbumMatch(
-                                        albumName = albumName,
+                                        albumName = items.first().bucketName,
                                         items = items,
                                         matchPriority = 1
                                     )
@@ -1266,7 +1266,7 @@ class MediaViewModel : ViewModel() {
      * Updates automatically as search query changes.
      */
     fun searchMediaFlow(query: String): kotlinx.coroutines.flow.Flow<List<MediaItem>> {
-        if (query.isBlank()) {
+        if (query.isBlank() || !_databaseReady.value || !::database.isInitialized) {
             return kotlinx.coroutines.flow.flowOf(emptyList())
         }
 
@@ -1705,6 +1705,9 @@ class MediaViewModel : ViewModel() {
         }
         
         if (SmartAlbumGenerator.isSmartAlbum(bucketId)) {
+            if (!_databaseReady.value || !::database.isInitialized) {
+                return flowOf(PagingData.empty())
+            }
             return kotlinx.coroutines.flow.combine(
                 _gridType,
                 database.mediaLabelDao().observeAllLabels(),
@@ -2030,6 +2033,8 @@ class MediaViewModel : ViewModel() {
                 }
                 refresh(appContext, showLoader = true)
             }
+        } else if (granted && context != null && com.prantiux.pixelgallery.ui.utils.PermissionUtils.hasPartialMediaAccess(context)) {
+            refresh(context.applicationContext, showLoader = false, force = true)
         }
     }
 

@@ -123,10 +123,12 @@ class EditActivity : ComponentActivity() {
                 val viewModel: EditViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 
                 LaunchedEffect(intent.data) {
-                    intent.data?.let {
-                        if (viewModel.uri.value != it) {
-                            viewModel.setSourceData(this@EditActivity, it)
-                        }
+                    val dataUri = intent.data
+                    if (dataUri == null) {
+                        Toast.makeText(this@EditActivity, "Unable to open image", Toast.LENGTH_SHORT).show()
+                        finish()
+                    } else if (viewModel.uri.value != dataUri) {
+                        viewModel.setSourceData(this@EditActivity, dataUri)
                     }
                 }
                 val currentImage by viewModel.currentBitmap.collectAsStateWithLifecycle()

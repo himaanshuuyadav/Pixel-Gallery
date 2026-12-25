@@ -24,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -228,7 +229,7 @@ fun VideoEditorTabSelector(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -915,8 +916,8 @@ fun VideoMiniTrimmer(
 private fun usableLeftRightPx(innerWidthPx: Float): Float = innerWidthPx
 
 /**
- * Compact translucent playback bar overlaid at the bottom of the video preview
- * on non-Trim tabs (so users can play, pause, and seek smoothly while editing).
+ * Minimal, transparent playback bar shown above the tool row on non-Trim tabs:
+ * no background pill and a sleek thin slider with a compact circular thumb.
  */
 @Composable
 fun VideoPreviewOverlayControls(
@@ -936,59 +937,109 @@ fun VideoPreviewOverlayControls(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     val displayFrac = if (isDraggingSlider) dragFraction else (relPos.toFloat() / clipDuration.toFloat()).coerceIn(0f, 1f)
     val displayMs = (safeStart + (displayFrac * clipDuration).toLong()).coerceIn(safeStart, safeEnd)
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
 
-    Surface(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.62f)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .size(32.dp)
+                .clip(CircleShape)
+                .bounceClick { onTogglePlay() },
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .bounceClick { onTogglePlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                FontIcon(
-                    unicode = if (isPlaying) FontIcons.Pause else FontIcons.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    size = 20.sp,
-                    filled = true,
-                    tint = Color.White
-                )
-            }
-
-            Slider(
-                value = displayFrac,
-                onValueChange = { frac ->
-                    isDraggingSlider = true
-                    dragFraction = frac
-                    onScrub((safeStart + (frac * clipDuration).toLong()).coerceIn(safeStart, safeEnd), true)
-                },
-                onValueChangeFinished = {
-                    val target = (safeStart + (dragFraction * clipDuration).toLong()).coerceIn(safeStart, safeEnd)
-                    isDraggingSlider = false
-                    onScrub(target, false)
-                },
-                modifier = Modifier.weight(1f)
-            )
-
-            Text(
-                text = "${formatTimeCompact((displayMs - safeStart).coerceAtLeast(0L))} / ${formatTimeCompact(clipDuration)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.92f),
-                modifier = Modifier.padding(end = 6.dp)
+            FontIcon(
+                unicode = if (isPlaying) FontIcons.Pause else FontIcons.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                size = 20.sp,
+                filled = true,
+                tint = MaterialTheme.colorScheme.onSurface
             )
         }
+
+        // Thin custom seek bar (3dp track, 10dp thumb) with comfortable touch target
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp)
+                .pointerInput(safeStart, safeEnd) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onScrub((safeStart + (frac * clipDuration).toLong()).coerceIn(safeStart, safeEnd), false)
+                    }
+                }
+                .pointerInput(safeStart, safeEnd) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDraggingSlider = true
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            onScrub((safeStart + (frac * clipDuration).toLong()).coerceIn(safeStart, safeEnd), true)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            dragFraction = frac
+                            onScrub((safeStart + (frac * clipDuration).toLong()).coerceIn(safeStart, safeEnd), true)
+                        },
+                        onDragEnd = {
+                            val target = (safeStart + (dragFraction * clipDuration).toLong()).coerceIn(safeStart, safeEnd)
+                            isDraggingSlider = false
+                            onScrub(target, false)
+                        },
+                        onDragCancel = {
+                            isDraggingSlider = false
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+            ) {
+                val trackH = 3.dp.toPx()
+                val cy = size.height * 0.5f
+                val thumbR = (if (isDraggingSlider) 6.dp else 5.dp).toPx()
+                val trackStart = thumbR
+                val trackEnd = (size.width - thumbR).coerceAtLeast(trackStart)
+                val thumbX = trackStart + (trackEnd - trackStart) * displayFrac
+
+                drawLine(
+                    color = inactiveColor,
+                    start = Offset(trackStart, cy),
+                    end = Offset(trackEnd, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = activeColor,
+                    start = Offset(trackStart, cy),
+                    end = Offset(thumbX, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = activeColor,
+                    radius = thumbR,
+                    center = Offset(thumbX, cy)
+                )
+            }
+        }
+
+        Text(
+            text = "${formatTimeCompact((displayMs - safeStart).coerceAtLeast(0L))} / ${formatTimeCompact(clipDuration)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 4.dp)
+        )
     }
 }
 
@@ -1295,6 +1346,7 @@ fun VideoEditorToolRow(
     onEffectLive: (VideoEffectsValues) -> Unit = {},
     onAddNewText: () -> Unit,
     onEditTextContent: (VideoTextOverlayItem) -> Unit,
+    onSeekToMs: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val contentPad = remember { PaddingValues(horizontal = 12.dp) }
@@ -1548,6 +1600,12 @@ fun VideoEditorToolRow(
                                                 if (beforeDrag == null) beforeDrag = snapshot
                                                 val sMs = range.start.toLong().coerceIn(0L, safeDur - 200L)
                                                 val eMs = range.endInclusive.toLong().coerceIn(sMs + 200L, safeDur)
+                                                // Seek preview to whichever timing handle the user moved
+                                                if (kotlin.math.abs(sMs - clampedStart.toLong()) > kotlin.math.abs(eMs - clampedEnd.toLong())) {
+                                                    onSeekToMs(sMs)
+                                                } else {
+                                                    onSeekToMs(eMs)
+                                                }
                                                 onPreviewChange { snap ->
                                                     snap.copy(textOverlays = snap.textOverlays.map {
                                                         if (it.id == item.id) it.copy(startMs = sMs, endMs = eMs) else it
@@ -1805,7 +1863,7 @@ fun VideoEditorToolRow(
             Box(
                 modifier = modifier
                     .fillMaxWidth()
-                    .height(104.dp),
+                    .height(92.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 ExternalEditor(
@@ -2053,7 +2111,8 @@ fun VideoExportProgressOverlay(
     onCancel: () -> Unit
 ) {
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
-        skipPartiallyExpanded = true
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden }
     )
     ModalBottomSheet(
         onDismissRequest = {},

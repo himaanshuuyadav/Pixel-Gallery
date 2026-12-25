@@ -112,7 +112,7 @@ fun GalleryViewSettingScreen(
                     CategoryHeader("System Albums", topPadding = 0.dp)
                 }
                 
-                items(systemAlbums.size) { index ->
+                items(systemAlbums.size, key = { systemAlbums[it].id }) { index ->
                     val album = systemAlbums[index]
                     val position = when {
                         systemAlbums.size == 1 -> SettingPosition.SINGLE
@@ -152,7 +152,7 @@ fun GalleryViewSettingScreen(
                     CategoryHeader("User Albums")
                 }
                 
-                items(userAlbums.size) { index ->
+                items(userAlbums.size, key = { userAlbums[it].id }) { index ->
                     val album = userAlbums[index]
                     val position = when {
                         userAlbums.size == 1 -> SettingPosition.SINGLE

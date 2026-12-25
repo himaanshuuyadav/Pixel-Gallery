@@ -103,7 +103,7 @@ fun VideoTextComposerOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
+            .background(Color.Black.copy(alpha = 0.82f))
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()

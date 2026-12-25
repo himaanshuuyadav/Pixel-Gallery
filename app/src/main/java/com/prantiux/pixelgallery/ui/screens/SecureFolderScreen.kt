@@ -186,7 +186,11 @@ fun SecureFolderScreen(
                 subtitle = "Authenticate to view hidden files"
             )
             isDeviceAuthPromptActive = true
-            prompt.authenticate(promptInfo)
+            try {
+                prompt.authenticate(promptInfo)
+            } catch (_: Exception) {
+                isDeviceAuthPromptActive = false
+            }
         }
     }
 
@@ -488,11 +492,13 @@ private fun SecureFolderGrid(
     val autoScrollSpeed = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isSelectionMode) {
         if (!isSelectionMode) return@LaunchedEffect
-        while (isActive) {
-            if (autoScrollSpeed.floatValue != 0f) {
-                gridState.scrollBy(autoScrollSpeed.floatValue)
+        androidx.compose.runtime.snapshotFlow { autoScrollSpeed.floatValue != 0f }.collect { scrolling ->
+            if (scrolling) {
+                while (isActive && autoScrollSpeed.floatValue != 0f) {
+                    gridState.scrollBy(autoScrollSpeed.floatValue)
+                    delay(10)
+                }
             }
-            delay(10)
         }
     }
     

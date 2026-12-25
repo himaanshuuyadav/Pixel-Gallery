@@ -178,7 +178,7 @@ fun ImageViewer(
     }
 
 
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val surfaceColor = Color.Black
     val animatedCornerRadius by animateDpAsState(
         targetValue = if (showMarkup) 0.dp else 16.dp,
         animationSpec = tween(350),

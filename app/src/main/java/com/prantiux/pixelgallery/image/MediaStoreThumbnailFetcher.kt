@@ -20,7 +20,8 @@ import kotlin.coroutines.resumeWithException
 
 data class MediaThumbnailRequest(
     val uri: Uri,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val preferHighQuality: Boolean = false
 )
 
 class MediaStoreThumbnailFetcher(
@@ -41,7 +42,7 @@ class MediaStoreThumbnailFetcher(
                 }
                 try {
                     val bmp = if (!data.isVideo) {
-                        val needsPrimaryDecode = runCatching {
+                        val needsPrimaryDecode = data.preferHighQuality || runCatching {
                             needsPrimaryDecodeForOrientation(data.uri)
                         }.getOrDefault(false)
                         if (needsPrimaryDecode) {

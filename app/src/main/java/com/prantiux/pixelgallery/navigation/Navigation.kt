@@ -115,6 +115,7 @@ import kotlin.math.roundToInt
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import com.prantiux.pixelgallery.ui.animation.bounceScale
 import android.view.HapticFeedbackConstants
@@ -972,8 +973,11 @@ fun ExpressiveStyleFloatingNavBar(
                     ) { targetItems ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxHeight()
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             targetItems.forEachIndexed { index, screen ->
                                 val isLeft = index < targetItems.size / 2
@@ -982,7 +986,7 @@ fun ExpressiveStyleFloatingNavBar(
                                 } else Modifier
 
                                 val selected = selectedRoute == screen.route
-                                
+
                                 val iconScale by animateFloatAsState(
                                     targetValue = if (selected) 1.15f else 1.0f,
                                     animationSpec = spring(
@@ -991,32 +995,51 @@ fun ExpressiveStyleFloatingNavBar(
                                     ),
                                     label = "iconScale"
                                 )
-                                
-                                ShortNavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (confirmationProgress == 0f) {
-                                            onItemSelected(screen)
-                                        }
-                                    },
-                                    enabled = confirmationProgress == 0f,
-                                    icon = {
-                                        Box(
-                                            modifier = Modifier.height(36.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (screen.route == "more") {
-                                                MenuToCloseIcon(
-                                                    isClose = selected,
-                                                    tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier
-                                                        .size(24.dp)
-                                                        .graphicsLayer {
-                                                            scaleX = iconScale
-                                                            scaleY = iconScale
-                                                        }
-                                                )
-                                            } else {
+
+                                val indicatorBg by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent,
+                                    label = "expressiveNavIndicator"
+                                )
+                                val contentTint by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    label = "expressiveNavTint"
+                                )
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .then(iconModifier)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(indicatorBg)
+                                        .clickable(
+                                            enabled = confirmationProgress == 0f,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { onItemSelected(screen) }
+                                        )
+                                        .padding(horizontal = 14.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(28.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (screen.route == "more") {
+                                            MenuToCloseIcon(
+                                                isClose = selected,
+                                                tint = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .graphicsLayer {
+                                                        scaleX = iconScale
+                                                        scaleY = iconScale
+                                                    }
+                                            )
+                                        } else {
+                                            androidx.compose.runtime.CompositionLocalProvider(
+                                                LocalContentColor provides contentTint
+                                            ) {
                                                 FontIcon(
                                                     unicode = screen.iconUnicode,
                                                     contentDescription = screen.title,
@@ -1030,49 +1053,33 @@ fun ExpressiveStyleFloatingNavBar(
                                                 )
                                             }
                                         }
-                                    },
-                                    label = {
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = selected && !isSelectionMode,
-                                            enter = fadeIn() + slideInHorizontally(
-                                                initialOffsetX = { -15 },
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                                    stiffness = Spring.StiffnessLow
-                                                )
-                                            ) + expandHorizontally(expandFrom = Alignment.Start),
-                                            exit = fadeOut() + slideOutHorizontally(
-                                                targetOffsetX = { -15 }) + shrinkHorizontally(
-                                                shrinkTowards = Alignment.Start
+                                    }
+
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = selected && !isSelectionMode,
+                                        enter = fadeIn() + slideInHorizontally(
+                                            initialOffsetX = { -15 },
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessLow
                                             )
-                                        ) {
-                                            Box(
-                                                modifier = Modifier.height(36.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = screen.title,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(start = 2.dp, end = 4.dp)
-                                                )
-                                            }
-                                        }
-                                    },
-                                    iconPosition = NavigationItemIconPosition.Start,
-                                    colors = ShortNavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                        selectedIndicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier
-                                        .then(iconModifier)
-                                        .padding(horizontal = 4.dp)
-                                        .fillMaxHeight()
-                                )
+                                        ) + expandHorizontally(expandFrom = Alignment.Start),
+                                        exit = fadeOut() + slideOutHorizontally(
+                                            targetOffsetX = { -15 }
+                                        ) + shrinkHorizontally(
+                                            shrinkTowards = Alignment.Start
+                                        )
+                                    ) {
+                                        Text(
+                                            text = screen.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(start = 6.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1377,22 +1384,9 @@ fun AppNavigation(
     }
 
     LaunchedEffect(permissionsGranted) {
+        // Play Store build: updates are managed by Google Play rather than GitHub APK downloads.
         if (permissionsGranted && !hasCheckedUpdatesThisSession) {
             hasCheckedUpdatesThisSession = true
-            val autoCheckEnabled = try {
-                settingsDataStore.autoCheckUpdatesFlow.first()
-            } catch (_: Exception) {
-                true
-            }
-            if (autoCheckEnabled) {
-                val manager = com.prantiux.pixelgallery.data.update.GitHubUpdateManager(context)
-                when (val result = manager.checkForUpdates()) {
-                    is com.prantiux.pixelgallery.data.update.UpdateResult.NewUpdate -> {
-                        startupUpdateRelease = result.release
-                    }
-                    else -> Unit
-                }
-            }
         }
     }
 
@@ -1611,7 +1605,10 @@ fun AppNavigation(
                     }
                     isSmartAlbumOverlay -> emptyList()
                     isAlbumOverlay -> {
-                        val albumMediaForOverlay by viewModel.albumMediaFlow(overlayState.albumId).collectAsState(initial = emptyList())
+                        val albumOverlayFlow = remember(overlayState.albumId) {
+                            viewModel.albumMediaFlow(overlayState.albumId)
+                        }
+                        val albumMediaForOverlay by albumOverlayFlow.collectAsState(initial = emptyList())
                         albumMediaForOverlay
                     }
                     overlayState.mediaType == "search" -> {
@@ -1624,7 +1621,10 @@ fun AppNavigation(
                         val searchResults = if (preloadedSearchResults != null) {
                             preloadedSearchResults
                         } else {
-                            val collectedSearch by viewModel.searchMediaFlow(searchQuery).collectAsState(initial = emptyList())
+                            val searchOverlayFlow = remember(searchQuery) {
+                                viewModel.searchMediaFlow(searchQuery)
+                            }
+                            val collectedSearch by searchOverlayFlow.collectAsState(initial = emptyList())
                             collectedSearch
                         }
                         remember(searchResults, overlayState.searchFilter) {
@@ -2206,6 +2206,7 @@ fun AppNavigation(
                                 com.prantiux.pixelgallery.ui.screens.edit.editor.EditActivity::class.java
                             ).apply {
                                 data = item.uri
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             val options = androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
                                 context,

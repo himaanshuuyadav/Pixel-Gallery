@@ -196,7 +196,9 @@ class SecureMediaRepository(private val context: Context) {
         try {
             val secureFile = File(item.path)
             if (!secureFile.exists()) {
-                android.util.Log.e("SecureMediaRepo", "Restore failed: file does not exist ${item.path}")
+                if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                    android.util.Log.e("SecureMediaRepo", "Restore failed: file does not exist ${item.path}")
+                }
                 return@withContext null
             }
 
@@ -219,7 +221,9 @@ class SecureMediaRepository(private val context: Context) {
                 if (timestamp != null) timestamp / 1000 else (System.currentTimeMillis() / 1000)
             }
             
-            android.util.Log.d("SecureMediaRepo", "Restoring to path: $originalRelativePath, date: $originalDateAdded")
+            if (com.prantiux.pixelgallery.BuildConfig.DEBUG) {
+                android.util.Log.d("SecureMediaRepo", "Restoring to path: $originalRelativePath, date: $originalDateAdded")
+            }
 
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, item.displayName)

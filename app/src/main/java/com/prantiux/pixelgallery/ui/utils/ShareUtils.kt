@@ -697,7 +697,7 @@ object ShareUtils {
                 displayName = newName,
                 sizeBytes = destFile.length()
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             destFile.delete()
             null
         } finally {
@@ -715,23 +715,22 @@ object ShareUtils {
     ): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
+                val safeMaxDim = maxDim ?: 4096
                 val source = ImageDecoder.createSource(resolver, uri)
                 return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     decoder.isMutableRequired = false
-                    if (maxDim != null) {
-                        val w = info.size.width
-                        val h = info.size.height
-                        if (w > maxDim || h > maxDim) {
-                            val scale = maxDim.toFloat() / maxOf(w, h).toFloat()
-                            decoder.setTargetSize(
-                                (w * scale).toInt().coerceAtLeast(1),
-                                (h * scale).toInt().coerceAtLeast(1)
-                            )
-                        }
+                    val w = info.size.width
+                    val h = info.size.height
+                    if (w > safeMaxDim || h > safeMaxDim) {
+                        val scale = safeMaxDim.toFloat() / maxOf(w, h).toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
 

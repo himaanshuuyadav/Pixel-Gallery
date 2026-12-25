@@ -182,7 +182,7 @@ fun PreviewsSettingScreen(
                                 settingsDataStore.saveBadgeType("Duration with icon")
                             }
                         },
-                        position = SettingPosition.TOP
+                        position = SettingPosition.MIDDLE
                     )
                     BadgeTypeExpandableOption(
                         label = "Duration only",

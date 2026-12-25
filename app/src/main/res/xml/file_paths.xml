@@ -2,5 +2,4 @@
 <paths>
     <cache-path name="wallpaper_share" path="wallpaper_share/" />
     <cache-path name="share_prepared" path="share_prepared/" />
-    <cache-path name="app_updates" path="app_updates/" />
 </paths>

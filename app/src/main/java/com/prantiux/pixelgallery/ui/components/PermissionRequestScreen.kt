@@ -29,6 +29,19 @@ fun PermissionRequestScreen(onRequestPermission: () -> Unit) {
             Button(onClick = onRequestPermission) {
                 Text(stringResource(R.string.grant_permission))
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            val context = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", context.packageName, null)
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }
+            ) {
+                Text("Open App Settings")
+            }
         }
     }
 }
