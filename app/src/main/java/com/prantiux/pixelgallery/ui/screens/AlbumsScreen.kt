@@ -851,112 +851,86 @@ fun HighlightAlbumSection(
         
         val offset = dragOffset.value
         val progress = if (cardWidth > 0) offset / cardWidth else 0f
-        
-        // Previous card (revealed when swiping right)
-        previousAlbum?.let {
-            AlbumPreviewCard(
-                album = it,
-                viewModel = viewModel,
-                onViewAllClick = onViewAllClick,
-                onAlbumActionsClick = onAlbumActionsClick,
-                isFavorite = it.id in favoriteAlbums,
-                badgeType = badgeType,
-                badgeEnabled = badgeEnabled,
-                thumbnailQuality = thumbnailQuality,
+
+        val isExitingCurrent = currentAlbum.id in exitingIds
+        val exitScale by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isExitingCurrent) 0.9f else 1f,
+            animationSpec = tween(durationMillis = 230),
+            label = "highlight_exit_scale"
+        )
+        val exitAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isExitingCurrent) 0f else 1f,
+            animationSpec = tween(durationMillis = 210),
+            label = "highlight_exit_alpha"
+        )
+
+        // Key cards by album.id so when next/previous becomes current after a swipe or tab tap,
+        // the exact same AlbumPreviewCard + AsyncImage instances stay mounted with zero blank flash.
+        val keyedCards = remember(previousAlbum, currentAlbum, nextAlbum) {
+            buildList {
+                previousAlbum?.let { add(it to -1) }
+                add(currentAlbum to 0)
+                nextAlbum?.let { add(it to 1) }
+            }.distinctBy { it.first.id }
+        }
+
+        keyedCards.forEach { (album, role) ->
+            key(album.id) {
+                val cardZIndex = if (role == 0) 1f else 0f
+                AlbumPreviewCard(
+                    album = album,
+                    viewModel = viewModel,
+                    onViewAllClick = onViewAllClick,
+                    onAlbumActionsClick = onAlbumActionsClick,
+                    isFavorite = album.id in favoriteAlbums,
+                    badgeType = badgeType,
+                    badgeEnabled = badgeEnabled,
+                    thumbnailQuality = thumbnailQuality,
+                    heroLaunchState = if (role == 0) heroLaunchState else null,
+                    modifier = Modifier
+                        .zIndex(cardZIndex)
+                        .graphicsLayer {
+                            when (role) {
+                                -1 -> {
+                                    translationX = -(cardWidth + cardSpacing) + offset
+                                    alpha = if (offset > 0f) 1f else 0f
+                                }
+                                1 -> {
+                                    translationX = (cardWidth + cardSpacing) + offset
+                                    alpha = if (offset < 0f) 1f else 0f
+                                }
+                                else -> {
+                                    translationX = offset
+                                    scaleX = exitScale
+                                    scaleY = exitScale
+                                    alpha = exitAlpha
+                                }
+                            }
+                        }
+                )
+            }
+        }
+
+        // Translucent dimming overlay on revealed neighbor card during swipe/tab slide
+        if (offset > 0f && previousAlbum != null) {
+            Box(
                 modifier = Modifier
-                    .zIndex(0f)
+                    .matchParentSize()
+                    .zIndex(0.5f)
                     .graphicsLayer {
                         translationX = -(cardWidth + cardSpacing) + offset
-                        alpha = if (offset > 0) 1f else 0f
                     }
+                    .background(Color.Black.copy(alpha = (1f - progress).coerceIn(0f, 0.4f)))
             )
-            // Translucent overlay on previous card
-            if (offset > 0) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .zIndex(0.5f)
-                        .graphicsLayer {
-                            translationX = -(cardWidth + cardSpacing) + offset
-                        }
-                        .background(Color.Black.copy(alpha = (1f - progress).coerceIn(0f, 0.4f)))
-                )
-            }
-        }
-        
-        // Next card (revealed when swiping left)
-        nextAlbum?.let {
-            AlbumPreviewCard(
-                album = it,
-                viewModel = viewModel,
-                onViewAllClick = onViewAllClick,
-                onAlbumActionsClick = onAlbumActionsClick,
-                isFavorite = it.id in favoriteAlbums,
-                badgeType = badgeType,
-                badgeEnabled = badgeEnabled,
-                thumbnailQuality = thumbnailQuality,
+        } else if (offset < 0f && nextAlbum != null) {
+            Box(
                 modifier = Modifier
-                    .zIndex(0f)
+                    .matchParentSize()
+                    .zIndex(0.5f)
                     .graphicsLayer {
                         translationX = (cardWidth + cardSpacing) + offset
-                        alpha = if (offset < 0) 1f else 0f
                     }
-            )
-            // Translucent overlay on next card
-            if (offset < 0) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .zIndex(0.5f)
-                        .graphicsLayer {
-                            translationX = (cardWidth + cardSpacing) + offset
-                        }
-                        .background(Color.Black.copy(alpha = (1f + progress).coerceIn(0f, 0.4f)))
-                )
-            }
-        }
-        
-        // Current card (moves with finger and smoothly transitions if active album changes/hides)
-        AnimatedContent(
-            targetState = currentAlbum,
-            transitionSpec = {
-                (fadeIn(animationSpec = tween(260)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)))
-                    .togetherWith(fadeOut(animationSpec = tween(180)))
-            },
-            contentKey = { it.id },
-            modifier = Modifier
-                .zIndex(1f)
-                .graphicsLayer {
-                    translationX = offset
-                },
-            label = "highlight_album_card"
-        ) { targetAlbum ->
-            val isExiting = targetAlbum.id in exitingIds
-            val exitScale by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isExiting) 0.9f else 1f,
-                animationSpec = tween(durationMillis = 230),
-                label = "highlight_exit_scale"
-            )
-            val exitAlpha by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isExiting) 0f else 1f,
-                animationSpec = tween(durationMillis = 210),
-                label = "highlight_exit_alpha"
-            )
-                AlbumPreviewCard(
-                album = targetAlbum,
-                viewModel = viewModel,
-                onViewAllClick = onViewAllClick,
-                onAlbumActionsClick = onAlbumActionsClick,
-                isFavorite = targetAlbum.id in favoriteAlbums,
-                badgeType = badgeType,
-                badgeEnabled = badgeEnabled,
-                thumbnailQuality = thumbnailQuality,
-                heroLaunchState = if (targetAlbum.id == currentAlbum.id) heroLaunchState else null,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = exitScale
-                    scaleY = exitScale
-                    alpha = exitAlpha
-                }
+                    .background(Color.Black.copy(alpha = (1f + progress).coerceIn(0f, 0.4f)))
             )
         }
     }

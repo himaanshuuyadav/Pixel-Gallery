@@ -1815,7 +1815,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(92f)
+                .zIndex(87f)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f * confirmationProgress))
                 .clickable(
                     enabled = showDeleteConfirmation,
@@ -1835,7 +1835,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .zIndex(85f)
+                .zIndex(90f)
                 .fillMaxWidth()
                 .then(barsOverlayModifier)
                 .graphicsLayer {
@@ -2228,6 +2228,7 @@ private fun BoxScope.OverlayMoreAndBottomBar(
                                                     indication = ripple(bounded = false, radius = 32.dp)
                                                 ) {
                                                     view.performHapticFeedback(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
+                                                    onIsRestoreConfirmationChange(false)
                                                     onShowDeleteConfirmationChange(true)
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 2.dp)

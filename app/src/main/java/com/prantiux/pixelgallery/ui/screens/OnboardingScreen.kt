@@ -202,6 +202,8 @@ fun OnboardingScreen(
         initialPage = initialPage,
         pageCount = { ONBOARDING_PAGE_COUNT }
     )
+    val pagerSkipAlpha = remember { Animatable(1f) }
+    var isSkipping by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -283,10 +285,26 @@ fun OnboardingScreen(
                 ) {
                     TextButton(
                         onClick = {
+                            if (isSkipping) return@TextButton
+                            isSkipping = true
                             scope.launch {
-                                pagerState.animateScrollToPage(PERMISSION_PAGE_INDEX)
+                                if (reducedMotion) {
+                                    pagerState.scrollToPage(PERMISSION_PAGE_INDEX)
+                                } else {
+                                    pagerSkipAlpha.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+                                    )
+                                    pagerState.scrollToPage(PERMISSION_PAGE_INDEX)
+                                    pagerSkipAlpha.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                                isSkipping = false
                             }
                         },
+                        enabled = !isSkipping,
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Text(
@@ -304,8 +322,9 @@ fun OnboardingScreen(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                userScrollEnabled = pagerState.currentPage != PERMISSION_PAGE_INDEX || mediaGranted
+                    .weight(1f)
+                    .graphicsLayer { alpha = pagerSkipAlpha.value },
+                userScrollEnabled = (pagerState.currentPage != PERMISSION_PAGE_INDEX || mediaGranted) && !isSkipping
             ) { page ->
                 val rawOffset = pagerState.getOffsetDistanceInPages(page)
                 val absOffset = abs(rawOffset).coerceIn(0f, 1f)
